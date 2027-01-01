@@ -1,5 +1,5 @@
-//! The user's own files in the kept videos' folder, which Settings opens:
-//! nothing that deletes a VOD's video takes one of them for it, whatever
+//! The user's own files in a VOD's folder of kept videos, which Settings
+//! leads to: nothing that deletes a VOD's video takes one of them for it, whatever
 //! number is in its name, and no download does (core pipeline.rs
 //! `own_media`: "no whole video is taken for the VOD's by its name"). And
 //! the app's own there, known by the VOD's row, don't stay for good.
@@ -15,7 +15,7 @@ use crate::testkit::{Folder, TestApp};
 /// What a file of the user's holds, and what's checked it still does.
 const THEIRS: &[u8] = b"theirs";
 
-/// Files of the user's in the kept videos' folder, named with VOD `id`'s
+/// Files of the user's in VOD `id`'s folder of kept videos, named with its
 /// number: a download of their own (yt-dlp's name for one, its parts too),
 /// one numbered by hand, and notes.
 fn theirs(app: &TestApp, id: i64) -> Vec<PathBuf> {
@@ -27,7 +27,7 @@ fn theirs(app: &TestApp, id: i64) -> Vec<PathBuf> {
         format!("{id}. Season one.mkv.part"),
         format!("{id}.notes.txt"),
     ];
-    let media = app.paths().media();
+    let media = app.paths().vod_home(id).media();
     std::fs::create_dir_all(&media).unwrap();
     let files = names.map(|name| media.join(name)).to_vec();
     files.iter().for_each(|file| std::fs::write(file, THEIRS).unwrap());
@@ -38,7 +38,7 @@ fn theirs(app: &TestApp, id: i64) -> Vec<PathBuf> {
 /// for the extension, and one with a height in its name, as a download has.
 fn beside_a_kept_video(app: &TestApp, id: i64) -> Vec<PathBuf> {
     let mut files = theirs(app, id);
-    let named = [app.paths().source_video(id, "webm"), app.paths().media().join(format!("{id}.720p.mp4"))];
+    let named = [app.paths().source_video(id, "webm"), app.paths().vod_home(id).media().join(format!("{id}.720p.mp4"))];
     named.iter().for_each(|file| std::fs::write(file, THEIRS).unwrap());
     files.extend(named);
     files
@@ -143,6 +143,7 @@ fn a_file_put_where_a_removed_vods_video_was_stays() {
     let app = TestApp::on(folder);
     app.erasures_done();
     let folder = app.quit();
+    std::fs::create_dir_all(video.parent().unwrap()).unwrap();
     std::fs::write(&video, THEIRS).unwrap();
     let app = TestApp::on(folder);
     app.erasures_done();
@@ -243,7 +244,7 @@ fn a_file_with_the_name_a_download_would_have_is_not_taken_for_it() {
     for (platform, end) in ["youtube", "rumble"].into_iter().flat_map(|platform| ends.map(|end| (platform, end))) {
         let app = TestApp::new();
         let vod = app.add_site_vod(platform, "noa29qsTc4g", "A talk", 60.0).id;
-        let file = app.paths().media().join(format!("{vod}.{end}"));
+        let file = app.paths().vod_home(vod).media().join(format!("{vod}.{end}"));
         Media::video(30.0).write(&file);
         let was = std::fs::read(&file).unwrap();
         app.invoke("keep_video", json!({ "id": vod })).unwrap();
@@ -297,7 +298,7 @@ fn a_users_file_named_as_a_stream_of_a_vod_is_left_alone() {
     for platform in ["youtube", "rumble"] {
         let app = TestApp::new();
         let vod = app.add_site_vod(platform, "noa29qsTc4g", "A talk", 60.0).id;
-        let files = ["f1.mp4", "temp.mp4"].map(|end| app.paths().media().join(format!("{vod}.{end}")));
+        let files = ["f1.mp4", "temp.mp4"].map(|end| app.paths().vod_home(vod).media().join(format!("{vod}.{end}")));
         files.iter().for_each(|file| Media::video(30.0).write(file));
         app.invoke("keep_video", json!({ "id": vod })).unwrap();
         streams_left_alone(app, vod, &files);
@@ -315,7 +316,7 @@ fn a_picture_0_7_3_left_whole_is_left_alone_and_its_download_made_again() {
     let vod = app.add_site_vod("youtube", "noa29qsTc4g", "A talk", 60.0).id;
     let folder = app.quit();
     library_of(&folder).set_video_wanted(vod, Some(1080)).unwrap();
-    let left = |end: &str| folder.paths().media().join(format!("{vod}.{end}"));
+    let left = |end: &str| folder.paths().vod_home(vod).media().join(format!("{vod}.{end}"));
     let (picture, sound) = (left("f137.mp4"), left("f140.m4a.part"));
     Media::video(30.0).write(&picture);
     std::fs::write(&sound, b"half").unwrap();
@@ -373,7 +374,7 @@ fn a_video_downloaded_but_not_recorded_is_found_again_or_deleted() {
 fn a_file_put_where_a_video_goes_while_the_app_was_closed_stays() {
     for asked in [true, false] {
         let (folder, vod) = quit_as_it_downloads(asked);
-        let files = ["mp4", "f1.mp4"].map(|end| folder.paths().media().join(format!("{vod}.{end}")));
+        let files = ["mp4", "f1.mp4"].map(|end| folder.paths().vod_home(vod).media().join(format!("{vod}.{end}")));
         files.iter().for_each(|file| Media::video(30.0).write(file));
         let was = std::fs::read(&files[0]).unwrap();
         let app = TestApp::on(folder);
@@ -431,7 +432,7 @@ fn a_kept_video_that_couldnt_be_deleted_is_at_the_next_start() {
     let (vod, video) = kept(&app, "noa29qsTc4g");
     let files = beside_a_kept_video(&app, vod);
     let mode = |dir: &std::path::Path, m| std::fs::set_permissions(dir, std::fs::Permissions::from_mode(m)).unwrap();
-    let media = app.paths().media();
+    let media = app.paths().vod_home(vod).media();
     mode(&media, 0o555);
     let deleted = app.invoke("delete_video", json!({ "id": vod }));
     let kept = app.vod(vod).media;

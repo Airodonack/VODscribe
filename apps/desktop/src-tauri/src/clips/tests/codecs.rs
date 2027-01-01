@@ -85,9 +85,7 @@ fn edit_bar_clip(app: &TestApp, vod_id: i64, range: (f64, f64)) -> Clip {
 
 /// The files of footage fetched from sites.
 fn footage(app: &TestApp) -> Vec<std::ffi::OsString> {
-    std::fs::read_dir(app.paths().source_footage())
-        .map(|d| d.flatten().map(|e| e.file_name()).collect())
-        .unwrap_or_default()
+    app.in_homes(|home| home.footage()).iter().filter_map(|file| Some(file.file_name()?.to_owned())).collect()
 }
 
 /// An edit rendered in a codec the ffmpeg in use lacks fails the same way.
@@ -139,7 +137,7 @@ fn an_edit_in_a_codec_ffmpeg_lacks_fetches_no_footage_for_it() {
     let app = TestApp::new();
     let vod = app.add_site_vod("youtube", "noa29qsTc4g", "Test video", 600.0);
     let clip = edit_bar_clip(&app, vod.id, (60.0, 120.0));
-    std::fs::remove_dir_all(app.paths().source_footage()).unwrap();
+    std::fs::remove_dir_all(app.paths().vod_home(vod.id).footage()).unwrap();
     app.ffmpeg.lacks("libx265");
     app.ffmpeg.updated();
     clips_are(&app, ClipCodec::H265);

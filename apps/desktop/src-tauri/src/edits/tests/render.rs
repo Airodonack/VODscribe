@@ -64,10 +64,10 @@ fn jobs(app: &TestApp) -> Vec<(i64, bool)> {
     jobs.as_array().unwrap().iter().map(|j| (j["id"].as_i64().unwrap(), j["running"] == true)).collect()
 }
 
-/// The files edit `id` made in the clips' folder (its renders, finished or
+/// The files edit `id` made in its clips' folder (its renders, finished or
 /// not), by name.
 fn renders_of(app: &TestApp, id: i64) -> Vec<String> {
-    let mut names: Vec<String> = std::fs::read_dir(app.paths().clips())
+    let mut names: Vec<String> = std::fs::read_dir(app.paths().clip_home(id).clips())
         .into_iter()
         .flatten()
         .flatten()
@@ -110,7 +110,7 @@ fn held_halfway(app: &TestApp, edit: i64) -> Gate {
     halfway
 }
 
-/// Pressed, an edit is rendered to one video, in the clips' folder, of what
+/// Pressed, an edit is rendered to one video, in its clips' folder, of what
 /// its pieces play (CHANGELOG.md, 0.4.0: "Edits: put clips and stretches of
 /// your VODs together into one video …, and render it to one video (E)";
 /// edits.rs `render_edit`: "Renders edit `id` into its file").
@@ -120,7 +120,7 @@ fn an_edit_renders_to_one_video_of_its_pieces() {
     let vod = app.add_video_file("Day 3.mp4", 60.0);
     let edit_id = app.edit_of(&[(vod.id, 10.0, 20.0), (vod.id, 30.0, 35.0)]);
     let video = rendered_now(&app, edit_id);
-    assert!(video.starts_with(app.paths().clips()), "rendered to {video:?}");
+    assert!(video.starts_with(app.paths().clip_home(edit_id).clips()), "rendered to {video:?}");
     assert_eq!(edit(&app, edit_id)["current"], true, "just rendered, it says it's changed since");
     assert_eq!(video.extension().and_then(|e| e.to_str()), Some("mp4"));
     let media = Media::read(&video).expect("a video");
@@ -603,7 +603,8 @@ fn a_file_given_away_or_the_user_s_own_stays_after_the_app_was_killed_replacing_
             video
         };
         let was = std::fs::read(&given).unwrap();
-        let theirs = app.paths().clips().join(format!("{edit_id}-7.mp4"));
+        let clips = |app: &TestApp| app.paths().clip_home(edit_id).clips();
+        let theirs = clips(&app).join(format!("{edit_id}-7.mp4"));
         std::fs::write(&theirs, b"the user's own").unwrap();
         add_piece(&app, edit_id, vod.id);
         let next = if links {
@@ -615,7 +616,7 @@ fn a_file_given_away_or_the_user_s_own_stays_after_the_app_was_killed_replacing_
             crate::files::copy_as_killed(&app.paths(), &folder.paths());
             TestApp::on(folder)
         };
-        let there = |file: &Path| next.paths().clips().join(file.strip_prefix(app.paths().clips()).unwrap());
+        let there = |file: &Path| clips(&next).join(file.strip_prefix(clips(&app)).unwrap());
         assert_eq!(std::fs::read(there(&given)).ok(), Some(was), "links {links}: the file another app has went");
         assert!(there(&theirs).is_file(), "links {links}: the user's own file went");
     }
@@ -739,7 +740,12 @@ fn a_replaced_video_stays_unless_the_one_listed_as_replacing_it_is_there_whole()
         rendered_now(&app, edit_id);
         add_piece(&app, edit_id, vod.id);
         let folder = left_replacing_the_video(&app, edit_id);
-        let (old, new) = (folder.paths().clip_make(edit_id, 1, "mp4"), folder.paths().clip_make(edit_id, 2, "mp4"));
+        // (By the app's paths: the copy's know where an edit's files are once it's opened.)
+        let copied = |make| {
+            let file = app.paths().clip_make(edit_id, make, "mp4");
+            folder.paths().local.join(file.strip_prefix(app.paths().local).unwrap())
+        };
+        let (old, new) = (copied(1), copied(2));
         assert!(old.is_file() && new.is_file(), "{how}: not killed in between");
         let list = folder.paths().replaced();
         let mut listed: Value = serde_json::from_slice(&std::fs::read(&list).unwrap()).unwrap();
@@ -927,7 +933,11 @@ fn an_edit_of_a_video_on_a_drive_that_is_away_keeps_the_video_it_has() {
             let removing = json!({ "id": vod.id, "deleteVideo": true, "anyway": false });
             assert_eq!(app.invoke("delete_vod", removing), Ok(Value::Null), "the delete refused");
             app.erasures_done();
-            app.paths().media()
+            // In a folder of its own, as the row it's now of is another.
+            let mut media = app.paths().folders().of(|home| home.media());
+            media.retain(|dir| std::fs::read_dir(dir).is_ok_and(|mut files| files.next().is_some()));
+            assert_eq!(media.len(), 1, "more than the stretch is kept: {media:?}");
+            media.remove(0)
         } else {
             Path::new(vod.source_path.as_deref().unwrap()).parent().unwrap().to_path_buf()
         };
@@ -968,7 +978,7 @@ fn an_edit_of_a_kept_stretch_whose_file_was_deleted_still_renders() {
     let holes: Vec<bool> = view["pieces"].as_array().unwrap().iter().map(|p| p["hole"] == true).collect();
     assert_eq!(holes, [false, true]);
     assert!(rendered_now(&app, edit_id).is_file());
-    let fetched = vodscribe_core::footage::sections(&app.paths().source_footage(), kept);
+    let fetched = vodscribe_core::footage::sections(&app.paths().vod_home(kept).footage(), kept);
     assert!(fetched.is_empty(), "another moment of the VOD fetched for it: {fetched:?}");
 }
 
@@ -980,8 +990,7 @@ fn an_edit_of_a_site_s_vod_fetches_the_footage_it_needs_then_renders() {
     let vod = app.add_site_vod("youtube", "noa29qsTc4g", "Test video", 600.0);
     let edit_id = app.edit_of(&[(vod.id, 60.0, 90.0)]);
     let video = rendered_now(&app, edit_id);
-    let footage = std::fs::read_dir(app.paths().source_footage()).map(|d| d.flatten().count()).unwrap_or(0);
-    assert!(footage > 0, "no footage fetched");
+    assert!(!app.in_homes(|home| home.footage()).is_empty(), "no footage fetched");
     let from = Media::read(&video).unwrap().cut_from.map(|(from, _)| from);
     assert_eq!(from.as_deref(), Some(vod.info.url.as_str()), "not of its VOD");
 }
@@ -1006,7 +1015,7 @@ fn a_piece_added_while_a_render_fetches_footage_is_fetched_and_rendered_too() {
     fetching.open();
     video_of(&app, edit_id);
     assert_eq!(edit(&app, edit_id)["current"], true, "rendered as it was before the change");
-    let fetched = vodscribe_core::footage::sections(&app.paths().source_footage(), vod.id);
+    let fetched = vodscribe_core::footage::sections(&app.paths().vod_home(vod.id).footage(), vod.id);
     let has = |t: f64| fetched.iter().any(|&(_, from, to)| from <= t && t < to);
     assert_eq!((has(75.0), has(455.0), has(305.0)), (true, true, false), "fetched {fetched:?}");
 }
@@ -1069,7 +1078,7 @@ fn show_in_folder_on_an_edit_whose_drive_is_away_says_so() {
     let vod = app.add_video_file("Day 3.mp4", 60.0);
     let edit_id = app.edit_of(&[(vod.id, 10.0, 20.0)]);
     rendered_now(&app, edit_id);
-    let folder = app.paths().clips();
+    let folder = app.paths().clip_home(edit_id).clips();
     std::fs::rename(&folder, folder.with_file_name("clips away")).unwrap();
     let refused = app.invoke("show_edit", json!({ "id": edit_id }));
     assert_eq!(refused, Err(json!("The edit's video isn't there. Its disk may not be connected.")));
@@ -1203,7 +1212,7 @@ fn an_mp4_edit_let_go_on_resolve_on_linux_is_refused_there() {
 /// The picture VOD `vod` shows in the library: `bytes`, its thumbnail.
 fn pictured(app: &TestApp, vod: i64, bytes: &[u8]) {
     let name = format!("{vod}.jpg");
-    std::fs::create_dir_all(app.paths().thumbs()).unwrap();
+    std::fs::create_dir_all(app.paths().vod_home(vod).thumbs()).unwrap();
     std::fs::write(app.paths().source_thumb(&name), bytes).unwrap();
     app.db().set_thumb(vod, &name).unwrap();
 }

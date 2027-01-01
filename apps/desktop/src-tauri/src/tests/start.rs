@@ -156,7 +156,7 @@ fn at_start_footage_a_quit_left_on_its_way_into_place_goes() {
     let app = TestApp::new();
     let vod = app.add_site_vod("twitch", "2901646294", "Day 3", 600.0);
     let folder = app.quit();
-    let kept = folder.paths().source_footage();
+    let kept = folder.paths().vod_home(vod.id).footage();
     let stem = vodscribe_core::footage::section_stem(vod.id, 60.0, 120.0);
     let moving = kept.join(format!("{stem}.part.mkv"));
     let others = [format!("{stem}.mkv"), "holiday.part.mkv".into(), "7-0-060000.part.mkv".into()].map(|n| kept.join(n));
@@ -179,7 +179,7 @@ fn at_start_what_a_clip_being_made_had_written_goes() {
     let vod = app.add_video_file("Day 3.mp4", 60.0);
     let clip = app.make_clip(vod.id, "0:10", "0:20");
     let folder = app.quit();
-    let clips = folder.paths().clips();
+    let clips = folder.paths().clip_home(clip.id).clips();
     let next = library_of(&folder).next_clip_id().unwrap();
     let id = clip.id;
     let left = [format!(".{id}-2.mp4.part"), format!(".{id}-2.mp4.chapters"), format!(".{id}.m4a.part")]
@@ -234,7 +234,7 @@ fn at_start_files_a_quit_left_being_received_go() {
     let arriving = app.db().add_received(&info).unwrap();
     let folder = app.quit();
     let part = incoming.join("Day 4.mp4.part");
-    let saved_first = paths.received().join(".dragndrop-4242-1").join("Day 5.mp4");
+    let saved_first = paths.shared().received().join(".dragndrop-4242-1").join("Day 5.mp4");
     let whole = incoming.join("Day 6.mp4");
     write(&[&part, &saved_first, &whole]);
     let app = TestApp::on(folder);
@@ -257,7 +257,7 @@ fn at_start_files_the_app_didnt_put_where_received_files_are_kept_stay() {
     let app = TestApp::new();
     let vod = app.add_video_file("Day 3.mp4", 60.0);
     let folder = app.quit();
-    let received = folder.paths().received();
+    let received = folder.paths().shared().received();
     let incoming = folder.paths().received_incoming();
     let theirs = [
         received.join("wedding.mp4"),
@@ -290,7 +290,7 @@ fn at_start_files_the_app_didnt_put_where_received_files_are_kept_stay() {
 fn at_start_what_an_older_version_left_being_received_keeps_no_file_from_being_added() {
     let app = TestApp::new();
     let folder = app.quit();
-    let before = folder.paths().received().join("incoming");
+    let before = folder.paths().shared().received().join("incoming");
     write(&[&before.join("Day 1.mp4.part"), &before.join(".DS_Store")]);
     let app = TestApp::on(folder);
     drop(app.drop_files(&[("Day 2.mp4", None)]));
@@ -383,7 +383,7 @@ fn at_start_a_file_received_under_a_hidden_name_is_added() {
 #[test]
 fn a_link_to_an_empty_folder_where_files_are_received_is_not_taken_for_the_apps() {
     let app = TestApp::new();
-    let (received, incoming) = (app.paths().received(), app.paths().received_incoming());
+    let (received, incoming) = (app.paths().shared().received(), app.paths().received_incoming());
     let videos = app.paths().root.join("their videos");
     std::fs::create_dir_all(&videos).unwrap();
     std::fs::create_dir_all(&received).unwrap();
@@ -410,9 +410,9 @@ fn at_start_downloads_left_of_vods_no_longer_in_the_library_go() {
     let gone = an_id_once_given(&app);
     let vod = app.add_site_vod("twitch", "2901646294", "Day 3", 600.0);
     let folder = app.quit();
-    let media = folder.paths().media();
+    let media = folder.paths().shared().media();
     let leftovers = [media.join(format!("{gone}.mp4.ytdl")), media.join(format!("{gone}.f399.mp4.part"))];
-    let kept = media.join(format!("{}.f399.mp4.part", vod.id));
+    let kept = folder.paths().vod_home(vod.id).media().join(format!("{}.f399.mp4.part", vod.id));
     write(&[&leftovers[0], &leftovers[1], &kept]);
     let _app = TestApp::on(folder);
     for file in &leftovers {
@@ -436,7 +436,7 @@ fn an_id_once_given(app: &TestApp) -> i64 {
 fn at_start_a_video_added_from_the_kept_videos_folder_stays() {
     let app = TestApp::new();
     let gone = an_id_once_given(&app);
-    let media = app.paths().media();
+    let media = app.paths().shared().media();
     let names =
         ["71.mp4".to_string(), format!("{gone}.mp4"), format!("My talk [{gone}].mp4"), format!("{gone}.mp4.part")];
     let video = vodscribe_core::testkit::Media::video(60.0);
@@ -457,7 +457,7 @@ fn at_start_a_video_added_from_the_kept_videos_folder_stays() {
 fn at_start_a_file_only_lying_in_the_kept_videos_folder_stays() {
     let app = TestApp::new();
     let gone = an_id_once_given(&app);
-    let media = app.paths().media();
+    let media = app.paths().shared().media();
     let folder = app.quit();
     let names = [
         "71.mp4".to_string(),
@@ -486,7 +486,7 @@ fn at_start_a_link_in_the_kept_videos_folder_stays() {
     write(&[&theirs]);
     let app = TestApp::new();
     let gone = an_id_once_given(&app);
-    let media = app.paths().media();
+    let media = app.paths().shared().media();
     let folder = app.quit();
     std::fs::create_dir_all(&media).unwrap();
     let links = [format!("{gone}.mp4"), format!("{gone}.mp4.part")].map(|name| media.join(name));
@@ -509,20 +509,35 @@ fn at_start_a_link_in_the_kept_videos_folder_stays() {
 fn at_start_files_the_app_didnt_make_stay_in_its_other_folders() {
     let folder = Folder::new();
     let paths = folder.paths();
-    let theirs = [
-        paths.peaks().join("notes.txt"),
-        paths.clip_thumbs().join("holiday.png"),
-        paths.clip_thumbs().join("3.png"),
-        paths.work().join("footage-wedding.mp4"),
-        paths.work().join("footage-2024-10-15.mp4"),
-        paths.work().join("footage-24-12-2024.mp4"),
-        paths.source_footage().join("wedding.mp4"),
-        paths.source_footage().join("2024-10-15.mp4"),
-        paths.source_footage().join("24-12-2024.mp4"),
-        paths.storyboards().join("2024-game.sb"),
-    ];
-    write(&theirs.each_ref().map(PathBuf::as_path));
-    for file in &theirs {
+    let work = paths.work();
+    let mut theirs = not_the_apps(&paths.shared());
+    theirs.extend([
+        work.join("footage-wedding.mp4"),
+        work.join("footage-2024-10-15.mp4"),
+        work.join("footage-24-12-2024.mp4"),
+    ]);
+    stay_through_a_start(folder, &theirs);
+}
+
+/// Files of the user's in each folder of a home, none named as a file the
+/// app makes there for a VOD or clip it has had.
+fn not_the_apps(home: &vodscribe_core::homes::Home) -> Vec<PathBuf> {
+    vec![
+        home.peaks().join("notes.txt"),
+        home.clip_thumbs().join("holiday.png"),
+        home.clip_thumbs().join("371.png"),
+        home.footage().join("wedding.mp4"),
+        home.footage().join("2024-10-15.mp4"),
+        home.footage().join("24-12-2024.mp4"),
+        home.storyboards().join("2024-game.sb"),
+    ]
+}
+
+/// `theirs`, files of the user's, are written, last used long ago, and are
+/// there still once a start on `folder` has tidied all it tidies.
+fn stay_through_a_start(folder: Folder, theirs: &[PathBuf]) {
+    write(&theirs.iter().map(PathBuf::as_path).collect::<Vec<_>>());
+    for file in theirs {
         vodscribe_core::footage::used_at(file, std::time::UNIX_EPOCH);
     }
     let app = TestApp::on(folder);
@@ -550,6 +565,58 @@ fn at_start_a_deleted_clips_picture_goes_and_the_others_stay() {
     assert_eq!((gone.is_file(), kept.is_file()), (false, true), "the deleted clip's, and the other's");
 }
 
+/// Nor does a start take a file of the user's put in a folder a VOD or an
+/// edit has of its own, whole videos and parts named with a number a VOD had
+/// among them: the VOD's still in the library or gone, the same rules hold as
+/// where VODs share one (core homes.rs `Folders`; lib.rs `tidy_at_start`).
+#[test]
+fn at_start_files_the_app_didnt_make_stay_in_vods_own_folders() {
+    let app = TestApp::new();
+    let here = app.add_site_vod("twitch", "2901646294", "Day 3", 600.0).id;
+    let gone = app.add_site_vod("twitch", "2901646295", "Day 4", 600.0).id;
+    let edit = app.edit_of(&[(here, 10.0, 20.0)]);
+    let paths = app.paths();
+    let homes = [paths.vod_home(here), paths.vod_home(gone), paths.clip_home(edit)];
+    assert!(homes.iter().all(|home| *home != paths.shared()), "they share a folder: {homes:?}");
+    app.db().delete_vod(gone).unwrap();
+    let mut theirs = Vec::new();
+    for home in &homes {
+        theirs.extend(not_the_apps(home));
+        theirs.extend([
+            home.media().with_file_name("notes.txt"),
+            home.media().join("wedding.mp4"),
+            home.media().join(format!("{gone}.mp4")),
+            home.media().join(format!("{gone}.notes.txt")),
+            home.media().join(format!("My talk [{gone}].mp4.part")),
+            home.received().join("wedding.mp4"),
+            home.received().join("wedding 2.mp4.part"),
+            home.received().join(format!("{gone}.mp4")),
+            home.received().join(".dragndrop-mine").join("a.mp4"),
+            home.clips().join("wedding.mp4"),
+            home.clips().join("71").join("wedding.mp4"),
+            home.thumbs().join("holiday.jpg"),
+        ]);
+    }
+    stay_through_a_start(app.quit(), &theirs);
+}
+
+/// A received file 0.7.3 left of a VOD removed there, in the VOD's own
+/// folder, goes at the start: no row names it, and it would stay for good,
+/// as someone's own does (core library.rs `finish_removed`; lib.rs
+/// `tidy_at_start`). (0.7.3's erasure ends with the row deleted, as here.)
+#[test]
+fn at_start_a_received_file_of_a_vod_an_older_version_removed_goes() {
+    let app = TestApp::new();
+    let vod = app.add_site_vod("twitch", "2901646294", "Day 3", 600.0).id;
+    let received = app.paths().source_received(vod, "mp4");
+    write(&[&received]);
+    app.db().set_received(vod, &received.to_string_lossy()).unwrap();
+    let folder = app.quit();
+    library_of(&folder).delete_vod(vod).unwrap();
+    let _app = TestApp::on(folder);
+    assert!(!received.exists(), "the removed VOD's file was kept");
+}
+
 /// A folder of the user's that the waveforms' or the clips' pictures'
 /// folder is a link to keeps its files at the start, those named as the
 /// app's are too (core peaks.rs `tidy`, clips.rs `tidy_pictures`: "where the
@@ -565,7 +632,8 @@ fn at_start_files_in_a_folder_linked_to_stay() {
     let folder = app.quit();
     let paths = folder.paths();
     let outside = vodscribe_core::testkit::TempDir::new("outside");
-    let folders = [(paths.peaks(), format!("{}.peaks", vod.id)), (paths.clip_thumbs(), format!("{clip}.png"))];
+    let folders =
+        [(paths.shared().peaks(), format!("{}.peaks", vod.id)), (paths.shared().clip_thumbs(), format!("{clip}.png"))];
     let theirs = folders.map(|(dir, name)| {
         let own = outside.join(dir.file_name().unwrap());
         let _ = std::fs::remove_dir_all(&dir);
@@ -626,7 +694,7 @@ fn at_start_loudness_of_vods_no_longer_in_the_library_goes() {
     let app = TestApp::new();
     let vod = app.add_video_file("Day 3.mp4", 60.0);
     let folder = app.quit();
-    let peaks = folder.paths().peaks();
+    let peaks = folder.paths().vod_home(vod.id).peaks();
     let (kept, gone) = (peaks.join(format!("{}.peaks", vod.id)), peaks.join(format!("{}.peaks", vod.id + 1)));
     write(&[&kept, &gone]);
     let _app = TestApp::on(folder);
@@ -645,7 +713,6 @@ fn at_start_downloads_of_a_vod_a_power_cut_undid_go() {
     let cut = PowerCut::coming(&app.paths());
     let undone = app.add_site_vod("twitch", "2901646295", "Day 4", 600.0).id;
     let paths = app.paths();
-    let folder = app.kill();
     let downloaded = |id: i64| {
         let section = vodscribe_core::footage::section_stem(id, 60.0, 120.0);
         [
@@ -654,19 +721,22 @@ fn at_start_downloads_of_a_vod_a_power_cut_undid_go() {
             paths.source_audio(id, "m4a"),
             paths.source_audio(id, "webm.part"),
             paths.source_section(id, 1, "mkv"),
-            paths.source_footage().join(format!("{section}.mkv")),
+            paths.source_footage(id, &section),
         ]
     };
-    for id in [kept, undone] {
-        write(&downloaded(id).each_ref().map(PathBuf::as_path));
+    // Where they were while the VOD was in the library.
+    let (keeps, undoes) = (downloaded(kept), downloaded(undone));
+    let folder = app.kill();
+    for files in [&keeps, &undoes] {
+        write(&files.each_ref().map(PathBuf::as_path));
     }
     cut.strikes();
     let next = TestApp::on(folder);
-    let left: Vec<_> = downloaded(undone).into_iter().filter(|file| file.exists()).collect();
+    let left: Vec<_> = undoes.into_iter().filter(|file| file.exists()).collect();
     assert!(left.is_empty(), "left for the next VOD: {left:?}");
     let other = next.add_site_vod("twitch", "2901646296", "Day 5", 600.0).id;
     assert_eq!(other, undone, "not given its number, so nothing was at stake");
-    let gone: Vec<_> = downloaded(kept).into_iter().filter(|file| !file.is_file()).collect();
+    let gone: Vec<_> = keeps.into_iter().filter(|file| !file.is_file()).collect();
     assert!(gone.is_empty(), "VOD {kept}'s went: {gone:?}");
 }
 
@@ -822,8 +892,9 @@ fn comes_down_once_beside_a_whole_transcription(height: u32) {
     };
     let paths = folder.paths();
     // Its part file, a fragment and yt-dlp's notes on it.
-    let left = ["1080p.mp4.part", "1080p.mp4.part-Frag3", "1080p.mp4.ytdl"]
-        .map(|end| paths.media().join(format!("{}.{end}", vod.id)));
+    let media = paths.vod_home(vod.id).media();
+    let left =
+        ["1080p.mp4.part", "1080p.mp4.part-Frag3", "1080p.mp4.ytdl"].map(|end| media.join(format!("{}.{end}", vod.id)));
     write(&[&left[0], &left[1], &left[2]]);
     let worker = Gate::new();
     folder.holds_worker_start(&worker);
@@ -925,8 +996,9 @@ fn a_removed_vods_video_download_is_not_carried_on_at_the_next_start() {
         assert!(db.remove_entry(vod.id).unwrap(), "still used");
     }
     let paths = folder.paths();
-    std::fs::create_dir_all(paths.media()).unwrap();
-    std::fs::write(paths.media().join(format!("{}.mp4.part", vod.id)), b"half").unwrap();
+    let media = paths.vod_home(vod.id).media();
+    std::fs::create_dir_all(&media).unwrap();
+    std::fs::write(media.join(format!("{}.mp4.part", vod.id)), b"half").unwrap();
     let app = TestApp::on(folder);
     assert!(!video_queue_took(&app, vod.id), "the download of a removed VOD was carried on");
     eventually("the removed VOD erased", || app.db().vod(vod.id).unwrap().is_none());
@@ -1123,7 +1195,7 @@ fn a_linked_folder_where_files_are_received_or_kept_leaves_the_users_files_alone
         let app = TestApp::new();
         let folder = app.quit();
         let paths = folder.paths();
-        let at = if linked == "incoming" { paths.received_incoming() } else { paths.received() };
+        let at = if linked == "incoming" { paths.received_incoming() } else { paths.shared().received() };
         std::fs::create_dir_all(at.parent().unwrap()).unwrap();
         let _ = std::fs::remove_dir_all(&at);
         std::os::unix::fs::symlink(&videos, &at).unwrap();
@@ -1353,7 +1425,7 @@ fn files_left_to_delete_are_tried_again_as_the_app_quits() {
     let vod = app.add_video_file("Day 3.mp4", 60.0);
     let clip = app.make_clip(vod.id, "0:10", "0:20");
     let file = PathBuf::from(clip.file_path.clone().unwrap());
-    let clips = app.paths().clips();
+    let clips = app.paths().vod_home(vod.id).clips();
     let mode = |m| std::fs::set_permissions(&clips, std::fs::Permissions::from_mode(m)).unwrap();
     mode(0o555);
     app.invoke("delete_clip", json!({ "id": clip.id })).unwrap();

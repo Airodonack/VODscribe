@@ -170,7 +170,8 @@ fn a_file_being_received_is_written_where_files_are_received_as_a_part_file() {
     let mut file = app.drop_files(&[("Day 3.mp4", None)]).remove(0);
     file.give(&Media::video(60.0).to_bytes()).unwrap();
     assert_eq!(incoming(&app), ["Day 3.mp4.part"]);
-    let received: Vec<_> = std::fs::read_dir(app.paths().received()).unwrap().map(|e| e.unwrap().file_name()).collect();
+    let received: Vec<_> =
+        std::fs::read_dir(app.paths().shared().received()).unwrap().map(|e| e.unwrap().file_name()).collect();
     assert_eq!(received, ["arriving"], "written elsewhere in the kept videos' folder");
 }
 
@@ -726,7 +727,7 @@ fn at_start_an_archive_managers_folder_goes_with_a_read_only_one_in_it() {
     let folder = Folder::new();
     let paths = folder.paths();
     paths.ensure().unwrap();
-    let staged = paths.received().join(".dragndrop-4242-1");
+    let staged = paths.shared().received().join(".dragndrop-4242-1");
     let disc = staged.join("disc");
     std::fs::create_dir_all(&disc).unwrap();
     std::fs::write(disc.join("Day 5.mp4"), b"left").unwrap();
@@ -744,7 +745,7 @@ fn at_start_an_archive_managers_folder_goes_with_a_read_only_one_in_it() {
 fn on_linux_an_archive_managers_files_are_saved_first_where_received_files_are_kept() {
     use crate::drop_target::Target;
     let app = TestApp::new();
-    assert_eq!(crate::receive::target(app.handle(), "main").stage(), Some(app.paths().received()));
+    assert_eq!(crate::receive::target(app.handle(), "main").stage(), Some(app.paths().shared().received()));
 }
 
 /// At the start, where received files are kept, only the folders an archive
@@ -759,7 +760,7 @@ fn at_start_only_an_archive_managers_folders_go_where_received_files_are_kept() 
     give_whole(file, &Media::video(60.0).to_bytes());
     let vod = opened(&app, 1);
     let folder = app.quit();
-    let received = folder.paths().received();
+    let received = folder.paths().shared().received();
     let staged = received.join(".dragndrop-4242-1").join("Day 5.mp4");
     let stay = [
         received.join(format!("{}.mp4", vod.id + 1)),
@@ -788,7 +789,7 @@ fn at_start_a_library_whose_vods_cannot_be_read_keeps_its_received_files() {
     let app = TestApp::new();
     let folder = app.quit();
     let paths = folder.paths();
-    let (kept, part) = (paths.received().join("4.mp4"), paths.received_incoming().join("Day 3.mp4.part"));
+    let (kept, part) = (paths.shared().received().join("4.mp4"), paths.received_incoming().join("Day 3.mp4.part"));
     crate::receive::make_incoming(&paths).unwrap();
     std::fs::write(&kept, b"a VOD's?").unwrap();
     std::fs::write(&part, b"left").unwrap();

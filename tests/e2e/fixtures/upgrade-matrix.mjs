@@ -4,7 +4,7 @@
 // each; `expect` says what differs between releases' shapes:
 //
 //   - the library is at this version's format, a copy of the old one kept
-//     beside it (library-v<old format>.sqlite) with its four VODs;
+//     beside it (library-kept-v<old format>.sqlite) with its four VODs;
 //   - the library lists every VOD, with its transcription (the paused one's
 //     stretches as that release's shape becomes: one request for all of it,
 //     or, as of 0.5.2's development, a done minute and a paused rest);
@@ -87,7 +87,7 @@ export function upgradeScenario(version, expect) {
       // The migration ran: this version's format, the old library kept.
       const dir = dataDirs()[0];
       const format = checkFormat(version, expect.from);
-      const copy = path.join(dir, `library-v${expect.from}.sqlite`);
+      const copy = path.join(dir, `library-kept-v${expect.from}.sqlite`);
       if (!existsSync(copy)) fail(`no copy of the old library at ${copy}`);
       const kept = new DatabaseSync(copy, { readOnly: true });
       const old = kept.prepare("SELECT count(*) AS n FROM vods").get().n;

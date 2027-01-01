@@ -219,7 +219,7 @@ fn an_edits_pieces_are_covered_by_one_look_for_a_vods_files() {
     let asked = [(vod, 20.0, 140.0), (own, 0.0, 600.0), (vod, 55.0, 58.0), (none, 0.0, 10.0), (vod, 300.0, 310.0)];
     let one_by_one = asked.map(|(vod, a, b)| cover(&db, &dir, vod, a, b, Some(&growing)).unwrap());
     assert_eq!(one_by_one[0].len(), 3, "the section's, the clip's and the one downloading");
-    let covering = covering(&db, dir.to_path_buf(), Some(growing));
+    let covering = covering(&db, |_| dir.to_path_buf(), Some(growing));
     assert_eq!(asked.map(|(vod, a, b)| covering(vod, a, b).unwrap()), one_by_one);
 
     [clip, section, video].iter().for_each(|file| fs::remove_file(file).unwrap());

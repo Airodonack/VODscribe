@@ -18,7 +18,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 import { Failed, MINUTE, SAVED, until } from "../lib/app.mjs";
-import { dataDirs, keptVideo, libraryPath, recordVideo } from "../lib/data.mjs";
+import { dataDirs, keptVideo, libraryPath, recordVideo, vodHome } from "../lib/data.mjs";
 import { videos } from "../lib/fixtures.mjs";
 
 /** Chat messages the removed VOD has: enough that its erasure, 1000 at a time, outlasts the add. */
@@ -54,19 +54,20 @@ function leftOf(id) {
 
 /** VOD `id`'s storyboards (`<id>-<hash>.sb`). */
 const storyboards = (id) => {
-  const dir = path.join(dataDirs().at(-1), "storyboards");
-  return existsSync(dir) ? readdirSync(dir).filter((n) => n.startsWith(`${id}-`) && n.endsWith(".sb")) : [];
+  const dir = path.join(vodHome(id), "storyboards");
+  const names = existsSync(dir) ? readdirSync(dir) : [];
+  return names.filter((n) => n.startsWith(`${id}-`) && n.endsWith(".sb")).map((n) => path.join(dir, n));
 };
 
 /** A file of each kind erase_source deletes for VOD `id`, by the names the app gives them. */
 function filesOf(id) {
-  const local = dataDirs().at(-1);
+  const home = vodHome(id);
   return [
-    path.join(local, "work", `${id}.info.json`),
+    path.join(dataDirs().at(-1), "work", `${id}.info.json`),
     keptVideo(id, "mp4"),
-    path.join(local, "thumbs", `${id}.jpg`),
-    path.join(local, "peaks", `${id}.peaks`),
-    path.join(local, "footage", `${id}-0-5000.mkv`),
+    path.join(home, "thumbs", `${id}.jpg`),
+    path.join(home, "peaks", `${id}.peaks`),
+    path.join(home, "footage", `${id}-0-5000.mkv`),
   ];
 }
 
@@ -102,7 +103,7 @@ export default {
     await app.toLibrary();
     const missing = planted.filter((at) => !existsSync(at));
     if (missing.length) throw new Error(`gone at the start, before the removal: ${missing.join(", ")}`);
-    const boards = storyboards(old.id).map((n) => path.join(dataDirs().at(-1), "storyboards", n));
+    const boards = storyboards(old.id);
 
     // Removed, added again at once, and transcribed at once: in one script,
     // with nothing between.

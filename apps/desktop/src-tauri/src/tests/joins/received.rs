@@ -154,22 +154,25 @@ fn a_received_file_removed_with_its_video_leaves_only_the_stretch_an_edit_uses()
     assert!(cut_of(&media, &copy, 40.0) && near(media.duration, 10.0), "kept as {media:?}");
 }
 
-/// A received file that couldn't be moved to its place, another file being
-/// there, plays where it arrived, and removed with its video it's erased all
-/// the same, not in the library again at the next start (vods.rs
-/// `add_received`: "it's erased with its VOD (`erase_source`)"; `add_local`:
-/// "Never over another file (one a VOD has, or an older VOD's leftover)").
+/// A received file that couldn't be moved to its place, its VOD's folder
+/// not having been made, plays where it arrived, and removed with its video
+/// it's erased all the same, not in the library again at the next start
+/// (vods.rs `add_received`: "it's erased with its VOD (`erase_source`)";
+/// `add_local`: "Played where it arrived").
+#[cfg(unix)]
 #[test]
 fn a_received_file_left_where_it_arrived_is_erased_with_its_video() {
+    use std::os::unix::fs::PermissionsExt;
     let app = TestApp::new();
     let before = received(&app, "Day 3.mp4");
-    // Files in the way of the next VOD's, whichever id it gets.
-    for id in before.id + 1..before.id + 10 {
-        std::fs::write(app.paths().source_received(id, "mp4"), b"another's").unwrap();
-    }
+    // The folder VODs added from files have theirs in: `sources/local/1` is this one's.
+    let around = app.paths().vod_home(before.id).received().ancestors().nth(3).unwrap().to_path_buf();
+    let mode = |m| std::fs::set_permissions(&around, std::fs::Permissions::from_mode(m)).unwrap();
+    mode(0o555);
     let vod = received(&app, "Day 4.mp4");
+    mode(0o755);
     let arrived = app.paths().received_incoming().join("Day 4.mp4");
-    assert!(arrived.is_file(), "moved over another file");
+    assert!(arrived.is_file() && !kept(&app, &vod).exists(), "moved to its place");
     assert_eq!(app.invoke("delete_vod", json!({ "id": vod.id, "deleteVideo": true })), Ok(Value::Null));
     let left = arrived.exists();
     let app = TestApp::on(app.quit());
@@ -251,7 +254,10 @@ fn a_received_file_that_cannot_be_deleted_is_erased_once_it_can_be() {
         let vod = received(&app, "Day 4.mp4");
         let arrived = left_where_it_arrived(&app, &vod, "Day 4.mp4", both);
         let (paths, place) = (app.paths(), kept(&app, &vod));
-        let folder = if held == "incoming" { paths.received_incoming() } else { paths.received() };
+        let folder = match held {
+            "incoming" => paths.received_incoming(),
+            _ => place.parent().unwrap().to_path_buf(),
+        };
         let mode = |m| std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(m)).unwrap();
         mode(0o555);
         let answer = app.invoke("delete_vod", json!({ "id": vod.id, "deleteVideo": true }));
@@ -284,8 +290,8 @@ fn a_received_file_an_edit_uses_that_cannot_be_deleted_goes_once_it_can_be() {
     let vod = received(&app, "Day 4.mp4");
     let place = kept(&app, &vod);
     let edit = app.edit_of(&[(vod.id, 10.0, 20.0)]);
-    let received = app.paths().received();
-    let mode = |m| std::fs::set_permissions(&received, std::fs::Permissions::from_mode(m)).unwrap();
+    let own = place.parent().unwrap().to_path_buf();
+    let mode = |m| std::fs::set_permissions(&own, std::fs::Permissions::from_mode(m)).unwrap();
     mode(0o555);
     let answer = app.invoke("delete_vod", json!({ "id": vod.id, "deleteVideo": true, "anyway": true }));
     let there = place.is_file();

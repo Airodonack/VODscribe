@@ -3,7 +3,7 @@
 //! and clips are exact to the frame, and clips are cut from it at once; one
 //! from another site (`pipeline::keeps_video`) plays only that way (or is
 //! kept once it's transcribed).
-//! Kept like other sites' videos, in `Paths::media`, at the Storage quality,
+//! Kept like other sites' videos (`Paths::source_video`), at the Storage quality,
 //! in a format that plays here; "Delete video" removes it.
 //!
 //! One download at a time, in a queue of its own, beside transcription's.
@@ -282,9 +282,10 @@ fn left_unfinished(app: &AppHandle) -> Result<Vec<(i64, u32)>> {
     Ok(db.ordered_as_asked(Queue::Video, wanted, |&(id, _)| id))
 }
 
-/// Downloads VOD `id`'s whole video, at most `height` tall, into
-/// `Paths::media`, resuming any part already there of that height
-/// (`Paths::source_video_part_stem`), and records it as the VOD's kept video.
+/// Downloads VOD `id`'s whole video, at most `height` tall, to where it's
+/// kept (`Paths::source_video`), resuming any part already there of that
+/// height (`Paths::source_video_part_stem`), and records it as the VOD's kept
+/// video.
 fn download(app: &AppHandle, id: i64, height: u32, stop: &AtomicBool) -> Result<()> {
     let state = app.state::<AppState>();
     let paths = &state.paths;
@@ -298,7 +299,7 @@ fn download(app: &AppHandle, id: i64, height: u32, stop: &AtomicBool) -> Result<
     let yt_dlp = tools::find_yt_dlp(&bin).context(fetch::NO_YT_DLP)?;
     let ffmpeg = tools::find_ffmpeg(&bin).context(crate::worker::NO_FFMPEG)?;
     std::fs::create_dir_all(paths.work())?;
-    std::fs::create_dir_all(paths.media())?;
+    std::fs::create_dir_all(paths.vod_home(id).media())?;
     // A site without its own player: its video comes as a section of all
     // of it, which plays as it comes in (player.rs `streamed`), then is kept.
     // Where the site's streams can't be read in sections (ffmpeg reads only
@@ -640,7 +641,7 @@ pub(crate) fn let_go_parts(db: &Db, paths: &Paths, id: i64) -> Result<()> {
 }
 
 /// Who writes each VOD's kept video file (`Paths::source_video_stem`) now,
-/// by the media folder it's in (`Paths::media`): Play's download (or Keep
+/// by the library it's in (`Paths::local`): Play's download (or Keep
 /// video's), or transcribing all of a VOD from a site without its own
 /// player, which downloads the same file (`pipeline::audio_for`), or a
 /// delete of it (`turn_to_delete`); and which of them were passed over for
@@ -654,7 +655,7 @@ pub(crate) fn let_go_parts(db: &Db, paths: &Paths, id: i64) -> Result<()> {
 /// page is sent word under it (`waiting_progress`), which waits for nothing.
 static TURNS: Mutex<Turns> = Mutex::new(Turns { writing: Vec::new(), passed: Vec::new() });
 
-/// `TURNS`: each a media folder, a VOD, and what writes its file or waits to.
+/// `TURNS`: each a library's folder, a VOD, and what writes its file or waits to.
 struct Turns {
     writing: Vec<(PathBuf, i64, Writer)>,
     passed: Vec<(PathBuf, i64, Writer)>,
@@ -678,7 +679,7 @@ enum Writer {
 /// then look again for what waited for it.
 pub(crate) struct Turn {
     app: AppHandle,
-    media: PathBuf,
+    library: PathBuf,
     id: i64,
     who: Writer,
 }
@@ -688,7 +689,7 @@ impl Drop for Turn {
         {
             // One, its own: two deletes may each have a turn at the file.
             let mut turns = turns();
-            let own = |(m, v, w): &(PathBuf, i64, Writer)| *m == self.media && *v == self.id && *w == self.who;
+            let own = |(l, v, w): &(PathBuf, i64, Writer)| *l == self.library && *v == self.id && *w == self.who;
             if let Some(at) = turns.writing.iter().position(own) {
                 turns.writing.swap_remove(at);
             }
@@ -708,20 +709,20 @@ impl Drop for Turn {
 /// `Err`, saying whether it's newly passed over. A transcription waits so
 /// for a delete of the file too (`turn_to_delete`).
 fn try_turn(app: &AppHandle, id: i64, who: Writer) -> std::result::Result<Turn, bool> {
-    let media = app.state::<AppState>().paths.media();
+    let library = app.state::<AppState>().paths.local.clone();
     let mut turns = turns();
-    let here = |(m, v, w): &(PathBuf, i64, Writer)| *m == media && *v == id && *w == who;
+    let here = |(l, v, w): &(PathBuf, i64, Writer)| *l == library && *v == id && *w == who;
     let in_the_way = |w: Writer| !(who == Writer::Play && w == Writer::Delete);
-    if turns.writing.iter().any(|(m, v, w)| *m == media && *v == id && in_the_way(*w)) {
+    if turns.writing.iter().any(|(l, v, w)| *l == library && *v == id && in_the_way(*w)) {
         let newly = !turns.passed.iter().any(here);
         if newly {
-            turns.passed.push((media.clone(), id, who));
+            turns.passed.push((library.clone(), id, who));
         }
         return Err(newly);
     }
     turns.passed.retain(|t| !here(t));
-    turns.writing.push((media.clone(), id, who));
-    Ok(Turn { app: app.clone(), media, id, who })
+    turns.writing.push((library.clone(), id, who));
+    Ok(Turn { app: app.clone(), library, id, who })
 }
 
 /// A delete's turn at VOD `id`'s kept video file, from before it looks
@@ -730,9 +731,9 @@ fn try_turn(app: &AppHandle, id: i64, who: Writer) -> std::result::Result<Turn, 
 /// what it downloads there deleted under it. A transcription's download
 /// under way isn't waited for: the look finds it.
 pub(crate) fn turn_to_delete(app: &AppHandle, id: i64) -> Turn {
-    let media = app.state::<AppState>().paths.media();
-    turns().writing.push((media.clone(), id, Writer::Delete));
-    Turn { app: app.clone(), media, id, who: Writer::Delete }
+    let library = app.state::<AppState>().paths.local.clone();
+    turns().writing.push((library.clone(), id, Writer::Delete));
+    Turn { app: app.clone(), library, id, who: Writer::Delete }
 }
 
 /// Transcribing all of VOD `id`, from a site without its own player,
@@ -747,8 +748,7 @@ pub(crate) fn turn_to_transcribe(app: &AppHandle, id: i64) -> Option<Turn> {
 
 /// Whether `who` writes VOD `id`'s kept video file, in the library at `paths`.
 fn writes(paths: &Paths, id: i64, who: Writer) -> bool {
-    let media = paths.media();
-    turns().writing.iter().any(|(m, v, w)| *m == media && *v == id && *w == who)
+    turns().writing.iter().any(|(l, v, w)| *l == paths.local && *v == id && *w == who)
 }
 
 /// Whether Play's download (or Keep video's) is writing VOD `id`'s kept
@@ -767,8 +767,7 @@ fn transcribing(paths: &Paths, id: i64) -> bool {
 /// its video (`try_turn`), in the library at `paths`.
 #[cfg(test)]
 pub(crate) fn play_waits(paths: &Paths, id: i64) -> bool {
-    let media = paths.media();
-    turns().passed.iter().any(|(m, v, w)| *m == media && *v == id && *w == Writer::Play)
+    turns().passed.iter().any(|(l, v, w)| *l == paths.local && *v == id && *w == Writer::Play)
 }
 
 /// Forgets the turns of the library at `paths` (`TURNS`), its queues
@@ -776,18 +775,16 @@ pub(crate) fn play_waits(paths: &Paths, id: i64) -> bool {
 /// process does.
 #[cfg(test)]
 pub(crate) fn forget_turns(paths: &Paths) {
-    let media = paths.media();
     let mut turns = turns();
-    turns.writing.retain(|(m, _, _)| *m != media);
-    turns.passed.retain(|(m, _, _)| *m != media);
+    turns.writing.retain(|(l, _, _)| *l != paths.local);
+    turns.passed.retain(|(l, _, _)| *l != paths.local);
 }
 
 /// Play of VOD `id` no longer waits: taken out of the queue. The page is
 /// told it's over after this, and nothing of its waiting since
 /// (`waiting_progress`).
 fn unpass(paths: &Paths, id: i64) {
-    let media = paths.media();
-    turns().passed.retain(|(m, v, w)| !(*m == media && *v == id && *w == Writer::Play));
+    turns().passed.retain(|(l, v, w)| !(*l == paths.local && *v == id && *w == Writer::Play));
 }
 
 /// Play of VOD `id`, waiting for transcribing all of it to download its
@@ -796,9 +793,9 @@ fn unpass(paths: &Paths, id: i64) {
 /// page would show it downloading again. The turns are held as it's told, so
 /// a stop comes before the look, or tells the page it's over after this.
 pub(crate) fn waiting_progress(app: &AppHandle, id: i64, progress: f64) -> bool {
-    let media = app.state::<AppState>().paths.media();
+    let library = app.state::<AppState>().paths.local.clone();
     let turns = turns();
-    let waits = turns.passed.iter().any(|(m, v, w)| *m == media && *v == id && *w == Writer::Play);
+    let waits = turns.passed.iter().any(|(l, v, w)| *l == library && *v == id && *w == Writer::Play);
     if waits {
         let waiting = VideoProgress { id, progress: Some(progress), error: None, streamed: false };
         crate::page::emit(app, "video-progress", waiting);
@@ -980,11 +977,21 @@ pub(crate) async fn delete_all_videos(app: AppHandle, state: State<'_, AppState>
     failed.map(|()| left)
 }
 
-/// Opens the folder of downloaded videos in the system file manager. It
-/// takes no path, so the interface can't open anything else with it.
+/// Opens the folder the downloaded videos are in, in the system file manager:
+/// the one VODs' own folders are in (`Paths::sources`), once there is one, or
+/// the one VODs added before 0.7.5 share. Where both have videos it's the
+/// library's own, which they're in, and only then: its database is there too.
+/// It takes no path, so the interface can't open anything else with it.
 #[tauri::command]
 pub(crate) async fn open_videos_dir(app: AppHandle, state: State<'_, AppState>) -> CmdResult<()> {
-    let dir = state.paths.media();
+    let (own, shared) = (state.paths.sources(), state.paths.shared().media());
+    let is_file = |entry: std::fs::DirEntry| entry.file_type().is_ok_and(|t| t.is_file());
+    let from_before = std::fs::read_dir(&shared).into_iter().flatten().flatten().any(is_file);
+    let dir = match (own.is_dir(), from_before) {
+        (true, true) => state.paths.local.clone(),
+        (true, false) => own,
+        (false, _) => shared,
+    };
     std::fs::create_dir_all(&dir).map_err(err)?;
     crate::system::open(&app, &dir)
 }

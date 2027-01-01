@@ -175,57 +175,59 @@ pub(crate) struct TestApp {
 /// (`TestApp::on`); once that app has quit or was killed (`TestApp::quit`,
 /// `TestApp::kill`), the test does, and starts the app on it again. Removed
 /// when it's dropped.
-pub(crate) struct Folder(TempDir);
+pub(crate) struct Folder {
+    dir: TempDir,
+    paths: vodscribe_core::Paths,
+}
 
 impl Folder {
     /// An empty one.
     pub(crate) fn new() -> Self {
-        Folder(TempDir::new("app"))
+        let dir = TempDir::new("app");
+        let paths = vodscribe_core::Paths::new(dir.join("data")).with_old_clips(dir.join("Videos").join("VODscribe"));
+        Folder { dir, paths }
     }
 
     /// An empty one whose clips and videos are in a folder of their own beside
     /// the library's, as on Windows (`Paths::split`).
     pub(crate) fn in_two() -> Self {
-        let folder = Self::new();
-        std::fs::create_dir(folder.local()).unwrap();
+        let mut folder = Self::new();
+        let (data, local) = (folder.dir.join("data"), folder.dir.join("local"));
+        std::fs::create_dir(&local).unwrap();
+        let paths = vodscribe_core::Paths::split(data, local);
+        folder.paths = paths.with_old_clips(folder.dir.join("Videos").join("VODscribe"));
         folder
-    }
-
-    /// Where the clips and videos of one `in_two` are.
-    fn local(&self) -> PathBuf {
-        self.0.join("local")
     }
 
     /// The library's paths in it, with 0.7.1's clip folder (`Paths::old_clips`)
     /// beside them, as in the user's Videos folder: not there till a test
-    /// puts a clip 0.7.1 made in it.
+    /// puts a clip 0.7.1 made in it. The same for each app started on it, so
+    /// where a VOD's files are (`vodscribe_core::homes`) is known here too.
     pub(crate) fn paths(&self) -> vodscribe_core::Paths {
-        let (data, local) = (self.0.join("data"), self.local());
-        let local = if local.is_dir() { local } else { data.clone() };
-        vodscribe_core::Paths::split(data, local).with_old_clips(self.0.join("Videos").join("VODscribe"))
+        self.paths.clone()
     }
 
     fn files(&self) -> PathBuf {
-        self.0.join("files")
+        self.dir.join("files")
     }
 
     /// Where everything of it is.
     fn root(&self) -> PathBuf {
-        self.0.to_path_buf()
+        self.dir.to_path_buf()
     }
 
     /// The next app started on it holds its transcription back till `gate`
     /// opens (`Worker::run_at`), as a busy start does: the other queues
     /// take up what was left first.
     pub(crate) fn holds_worker_start(&self, gate: &Gate) {
-        held().push((Held::WorkerStart, self.paths().clips(), gate.clone()));
+        held().push((Held::WorkerStart, self.paths().local, gate.clone()));
     }
 
     /// The next app started on it holds each erasure of a removed VOD
     /// between its parts at `gate` (`TestApp::holds_erasures`), from its
     /// start: the erasures left are taken up, the first held.
     pub(crate) fn holds_erasures(&self, gate: &Gate) {
-        held().push((Held::BetweenParts, self.paths().clips(), gate.clone()));
+        held().push((Held::BetweenParts, self.paths().local, gate.clone()));
     }
 
     /// The next app started on it holds its storyboards' sweep
@@ -233,7 +235,7 @@ impl Folder {
     /// VODs, before it goes through the storyboards: `TestApp::on` returns
     /// with the sweep held, and a VOD can be added meanwhile.
     pub(crate) fn holds_sweeps(&self, gate: &Gate) {
-        held().push((Held::Sweep, self.paths().clips(), gate.clone()));
+        held().push((Held::Sweep, self.paths().local, gate.clone()));
     }
 }
 
@@ -263,7 +265,7 @@ impl Drop for TestApp {
             crate::player::close(self.handle());
             // The GPU add-on's download, setup's (Deno's, behind the
             // library) and the speech model's end too, their threads joined.
-            lets_addon_end(&self.paths().clips());
+            lets_addon_end(&self.paths().local);
             self.state().gpu.end();
             self.state().setup.end();
             self.state().speech_model.end();
@@ -283,9 +285,9 @@ impl Drop for TestApp {
         if started {
             self.state().searches.lets_go();
         }
-        no_links().retain(|dir| *dir != self.paths().clips());
+        no_links().retain(|dir| *dir != self.paths().local);
         held().retain(|(_, dir, gate)| {
-            let ours = *dir == self.paths().clips();
+            let ours = *dir == self.paths().local;
             if ours {
                 gate.open();
             }
@@ -403,7 +405,7 @@ impl TestApp {
             chats = Some(crate::open_library(app.handle(), paths.clone(), db).expect("the app runs on its library"));
             // The storyboards' sweep, which runs beside the start, has asked
             // for what's left, unless the test holds it (`Folder::holds_sweeps`).
-            let sweep_held = held().iter().any(|(h, dir, _)| *h == Held::Sweep && *dir == paths.clips());
+            let sweep_held = held().iter().any(|(h, dir, _)| *h == Held::Sweep && *dir == paths.local);
             if !sweep_held {
                 app.state::<AppState>().storyboards.swept();
             }
@@ -472,10 +474,10 @@ impl TestApp {
     }
 
     /// The library's disk takes no hard links, as exFAT and FAT don't: a link
-    /// made in its clips folder fails (`clips::hard_link`), as the system's
-    /// does there.
+    /// made in its folder fails (`clips::hard_link`), as the system's does
+    /// there.
     pub(crate) fn takes_no_hard_links(&self) {
-        no_links().push(self.paths().clips());
+        no_links().push(self.paths().local);
     }
 
     /// A pasted clip's copy of its file waits at `gate` once it's copied,
@@ -613,7 +615,7 @@ impl TestApp {
     /// `gate` opens, as a download stuck on the network would
     /// (`Worker::busy_while`). The app's end opens it.
     pub(crate) fn busy_till(&self, vod_id: i64, gate: &Gate) {
-        held().push((Held::Busy, self.paths().clips(), gate.clone()));
+        held().push((Held::Busy, self.paths().local, gate.clone()));
         let gate = gate.clone();
         self.state().worker.busy_while(vod_id, move || gate.wait());
     }
@@ -661,7 +663,7 @@ impl TestApp {
     /// The app's own code waits at `gate` at `at` from now, in place of any
     /// gate it waited at there before (`Gate::opened()` to hold no more).
     fn holds(&self, at: Held, gate: &Gate) {
-        let dir = self.paths().clips();
+        let dir = self.paths().local;
         let mut held = held();
         held.retain(|(h, d, _)| !(*h == at && *d == dir));
         held.push((at, dir, gate.clone()));
@@ -848,6 +850,13 @@ impl TestApp {
 
     pub(crate) fn paths(&self) -> vodscribe_core::Paths {
         self.paths.clone()
+    }
+
+    /// What's in the folder `kind` gives of each VOD's and edit's home, and of
+    /// the one those from before 0.7.5 share (`vodscribe_core::homes`).
+    pub(crate) fn in_homes(&self, kind: fn(&vodscribe_core::homes::Home) -> PathBuf) -> Vec<PathBuf> {
+        let folders = self.paths.folders().of(kind);
+        folders.iter().flat_map(std::fs::read_dir).flatten().flatten().map(|e| e.path()).collect()
     }
 
     /// What the system's desktop was asked (`Desktop`).
@@ -1229,7 +1238,7 @@ pub(crate) fn stop_tracked(app: &AppHandle) {
     // here, the library's writes stopped already, as they are when the
     // process ends.
     if let Some(state) = app.try_state::<AppState>() {
-        lets_addon_end(&state.paths.clips());
+        lets_addon_end(&state.paths.local);
         state.gpu.end();
         state.setup.end();
         state.speech_model.end();
@@ -1500,15 +1509,15 @@ enum Held {
 }
 
 /// The gates the app's own code waits at, each with where (`Held`) and the
-/// clips folder it's for: the tests run at once, in one process.
+/// library's folder it's for: the tests run at once, in one process.
 static HELD: Mutex<Vec<(Held, PathBuf, Gate)>> = Mutex::new(Vec::new());
 
 fn held() -> MutexGuard<'static, Vec<(Held, PathBuf, Gate)>> {
     HELD.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Waits at the gate `at` is held at for file `file`'s clips folder, if its
-/// test holds it there.
+/// Waits at the gate `at` is held at in the library `file` is in (or whose
+/// folder it is), if its test holds it there.
 fn hold(at: Held, file: &Path) {
     let gate = held().iter().find(|(h, dir, _)| *h == at && file.starts_with(dir)).map(|(_, _, gate)| gate.clone());
     if let Some(gate) = gate {
@@ -1555,122 +1564,123 @@ pub(crate) fn recording(out: &Path, writes: usize) {
     hold(Held::Recording(writes), out);
 }
 
-/// `forget_gone_clips` has looked at the files in `clips`: it waits there if
-/// its test holds those looks (`TestApp::holds_gone_looks`).
-pub(crate) fn gone_looked(clips: &Path) {
-    hold(Held::GoneLooks, clips);
+/// `forget_gone_clips` has looked at the clips' files in the library whose
+/// folder is `library`: it waits there if its test holds those looks
+/// (`TestApp::holds_gone_looks`).
+pub(crate) fn gone_looked(library: &Path) {
+    hold(Held::GoneLooks, library);
 }
 
 /// An erasure has erased a part and let go of the library: it waits there
 /// if its test holds erasures (`TestApp::holds_erasures`).
 pub(crate) fn between_parts(app: &AppHandle) {
-    hold(Held::BetweenParts, &app.state::<AppState>().paths.clips());
+    hold(Held::BetweenParts, &app.state::<AppState>().paths.local);
 }
 
 /// An erasure has erased a part, the library still held: it waits there if
 /// its test holds erasures' parts (`TestApp::holds_erasure_parts`).
 pub(crate) fn in_a_part(app: &AppHandle) {
-    hold(Held::InAPart, &app.state::<AppState>().paths.clips());
+    hold(Held::InAPart, &app.state::<AppState>().paths.local);
 }
 
 /// A wait for a VOD's work to stop has found it still running: it waits
 /// there if its test holds those waits (`TestApp::holds_work_waits`).
 pub(crate) fn work_waits(app: &AppHandle) {
-    hold(Held::WorkWaits, &app.state::<AppState>().paths.clips());
+    hold(Held::WorkWaits, &app.state::<AppState>().paths.local);
 }
 
 /// A queue has passed over a download of a VOD's kept video, the other
 /// writing it: it waits there if its test holds those
 /// (`TestApp::holds_video_waits`).
 pub(crate) fn video_waits(app: &AppHandle) {
-    hold(Held::VideoWaits, &app.state::<AppState>().paths.clips());
+    hold(Held::VideoWaits, &app.state::<AppState>().paths.local);
 }
 
 /// Transcription's download stage couldn't read its queue: it waits there if
 /// its test holds those looks (`TestApp::holds_failed_looks`).
 pub(crate) fn look_failed(app: &AppHandle) {
-    hold(Held::FailedLooks, &app.state::<AppState>().paths.clips());
+    hold(Held::FailedLooks, &app.state::<AppState>().paths.local);
 }
 
 /// The GPU add-on's install is over, not yet settled: it waits there if its
 /// test holds those ends (`TestApp::holds_addon_ends`).
 pub(crate) fn addon_settles(app: &AppHandle) {
-    hold(Held::AddonEnds, &app.state::<AppState>().paths.clips());
+    hold(Held::AddonEnds, &app.state::<AppState>().paths.local);
 }
 
 /// A VOD is about to be taken out of the list: its removal waits there if
 /// its test holds that (`TestApp::holds_removals`).
 pub(crate) fn removes(app: &AppHandle) {
-    hold(Held::Removals, &app.state::<AppState>().paths.clips());
+    hold(Held::Removals, &app.state::<AppState>().paths.local);
 }
 
 /// A VOD was just taken out of the list: the rest of its removal waits
 /// there if its test holds that (`TestApp::holds_removed`).
 pub(crate) fn removed(app: &AppHandle) {
-    hold(Held::Removed, &app.state::<AppState>().paths.clips());
+    hold(Held::Removed, &app.state::<AppState>().paths.local);
 }
 
 /// The videos' queue has passed over what waits for a transcription's
 /// download: it waits there if its test holds that
 /// (`TestApp::holds_video_passed`).
 pub(crate) fn video_passed(app: &AppHandle) {
-    hold(Held::VideoPassed, &app.state::<AppState>().paths.clips());
+    hold(Held::VideoPassed, &app.state::<AppState>().paths.local);
 }
 
 /// A video was asked for, its download queued: it waits there if its test
 /// holds that (`TestApp::holds_video_asked`).
 pub(crate) fn video_asked(app: &AppHandle) {
-    hold(Held::VideoAsked, &app.state::<AppState>().paths.clips());
+    hold(Held::VideoAsked, &app.state::<AppState>().paths.local);
 }
 
 /// Video downloads of the library at `paths` are being stopped, the one
 /// running about to be: it waits there if its test holds that
 /// (`TestApp::holds_video_stops`).
 pub(crate) fn video_stops(paths: &vodscribe_core::Paths) {
-    hold(Held::VideoStops, &paths.clips());
+    hold(Held::VideoStops, &paths.local);
 }
 
 /// A video download of the library at `paths` is over, the page told: its
 /// job waits there if its test holds that (`TestApp::holds_video_ends`).
 pub(crate) fn video_ends(paths: &vodscribe_core::Paths) {
-    hold(Held::VideoEnds, &paths.clips());
+    hold(Held::VideoEnds, &paths.local);
 }
 
 /// A video of the library at `paths` is no longer kept, its files about to
 /// be deleted: it waits there if its test holds those deletes
 /// (`TestApp::holds_video_deletes`).
 pub(crate) fn deletes_video(paths: &vodscribe_core::Paths) {
-    hold(Held::VideoDeletes, &paths.clips());
+    hold(Held::VideoDeletes, &paths.local);
 }
 
 /// An edit's plan is worked out: it waits there if its test holds plans
 /// (`TestApp::holds_plans`).
 pub(crate) fn planned(app: &AppHandle) {
-    hold(Held::Planned, &app.state::<AppState>().paths.clips());
+    hold(Held::Planned, &app.state::<AppState>().paths.local);
 }
 
 /// What's in of a VOD's footage has been read, for the player open: it waits
 /// there if its test holds that (`TestApp::holds_growth`).
 pub(crate) fn growth_read(app: &AppHandle) {
-    hold(Held::Growth, &app.state::<AppState>().paths.clips());
+    hold(Held::Growth, &app.state::<AppState>().paths.local);
 }
 
 /// The storyboards' sweep has read the library's VODs: it waits there if
 /// its test holds sweeps (`Folder::holds_sweeps`).
 pub(crate) fn sweep_read(app: &AppHandle) {
-    hold(Held::Sweep, &app.state::<AppState>().paths.clips());
+    hold(Held::Sweep, &app.state::<AppState>().paths.local);
 }
 
 /// The storyboards are about to look at a VOD's files: they wait there if
 /// the test holds that (`TestApp::holds_file_looks`).
 pub(crate) fn looks_at_files(app: &AppHandle) {
-    hold(Held::FileLooks, &app.state::<AppState>().paths.clips());
+    hold(Held::FileLooks, &app.state::<AppState>().paths.local);
 }
 
-/// The gate the worker's start waits at in the library whose clips folder
-/// is `clips`, if its test holds it there (`Folder::holds_worker_start`).
-pub(crate) fn worker_start_held(clips: &Path) -> Option<Gate> {
-    held().iter().find(|(h, dir, _)| *h == Held::WorkerStart && dir == clips).map(|(_, _, gate)| gate.clone())
+/// The gate the worker's start waits at in the library whose folder is
+/// `library`, if its test holds it there (`Folder::holds_worker_start`).
+pub(crate) fn worker_start_held(library: &Path) -> Option<Gate> {
+    held().iter().find(|(h, dir, _)| *h == Held::WorkerStart && dir == library).map(|(_, _, gate)| gate.clone())
 }
 
 /// The app's clock in a test (`TestApp::clock`): it stands still till the

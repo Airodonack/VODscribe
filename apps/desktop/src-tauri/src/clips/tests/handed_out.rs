@@ -298,7 +298,7 @@ fn a_file_another_app_was_given_is_never_left_to_delete_later() {
     let clip = app.make_clip(vod.id, "0:10", "0:20");
     let given = app.dragged_out(&clip);
     // A folder that can't be written to holds its files, as Windows holds one open.
-    let clips = app.paths().clips();
+    let clips = app.paths().vod_home(vod.id).clips();
     let mode = |m| std::fs::set_permissions(&clips, std::fs::Permissions::from_mode(m)).unwrap();
     mode(0o555);
     let deleted = app.invoke("delete_clip", json!({ "id": clip.id }));
@@ -356,7 +356,7 @@ fn a_clip_made_again_from_0_7_1_s_folder_is_the_app_s_own_though_the_old_file_wa
     // As a drag notes it where no name could be made.
     hand_out(&db, &paths, id, &old).unwrap();
     let new = db.next_clip_file(id, "mp4").unwrap();
-    std::fs::create_dir_all(paths.clips()).unwrap();
+    std::fs::create_dir_all(new.parent().unwrap()).unwrap();
     std::fs::write(&new, b"made again").unwrap();
     let made_of = db.made_of_now(id).unwrap();
     let recorded = record_made(&db, id, &new, &made_of, None, |db, path| {
@@ -589,7 +589,7 @@ fn a_make_the_library_did_not_record_goes() {
         let (running, waiting) = app.state().clips.listed();
         running.is_none() && waiting.is_empty()
     });
-    let left = files_in(&app.paths().clips());
+    let left = files_in(&app.paths().vod_home(vod.id).clips());
     assert!(!second.exists(), "a make never recorded, nobody's, stays after its clip is deleted: {left:?}");
 }
 
@@ -612,7 +612,7 @@ fn a_clip_deleted_as_its_make_ends_leaves_no_file() {
     app.invoke("delete_clip", json!({ "id": clip.id })).unwrap();
     ended.open();
     eventually("the clips' queue idle", || app.state().clips.listed() == (None, Vec::new()));
-    let left = files_in(&app.paths().clips());
+    let left = files_in(&app.paths().vod_home(vod.id).clips());
     assert!(!made.exists(), "the make of a clip deleted as it ended stays: {left:?}");
 }
 
@@ -737,10 +737,10 @@ fn copied_out(app: &TestApp, clip: &Clip) -> PathBuf {
     given[0].clone()
 }
 
-/// Every file left in the library's clips folder, at any depth.
+/// Every clip's file left in the library, at any depth of its clips' folders.
 fn left_in_clips(app: &TestApp) -> Vec<PathBuf> {
     let mut left = Vec::new();
-    let mut dirs = vec![app.paths().clips()];
+    let mut dirs = app.paths().folders().of(|home| home.clips());
     while let Some(dir) = dirs.pop() {
         for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
             if entry.file_type().is_ok_and(|t| t.is_dir()) {

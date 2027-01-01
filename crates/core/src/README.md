@@ -4,8 +4,10 @@ One module per subject.
 
 - `lib.rs`: the crate's root, and `Paths`, where the data folder's parts live and every file of the library's is built.
 - `tests.rs`, `tests/`: the specs of `lib.rs`.
-- `library.rs`: moves files recorded by full path before 0.7.2 to where `Paths` builds them.
+- `library.rs`: moves files recorded by full path before 0.7.2 to where `Paths` builds them, and deletes what older versions left of VODs removed there.
 - [`library`](library): its tests.
+- `homes.rs`: the folder each VOD and edit has its files in, named on its row.
+- [`homes`](homes): its tests.
 - `db.rs`: the library, one SQLite file with full-text indexes over transcripts and chat.
 - [`db`](db): its tests, the migrations' among them.
 - `stretches.rs`: what of each VOD is transcribed, and what is asked to be.

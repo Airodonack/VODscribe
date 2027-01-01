@@ -1,11 +1,12 @@
 //! Footage (`vodscribe_core::footage`): where a stretch of a VOD plays from,
 //! and a queue that downloads, one at a time, the sections of VODs from sites
-//! that edits need, into the app's data (`footage/`), telling the page how far each is (`footage-progress`)
-//! and when it's in (`footage`). What's in of the one downloading plays
-//! already (`footage::Growing`). Sections no edit uses go about an hour after
-//! their last use (`tidy`), but never while something is made from them.
+//! that edits need, into their VODs' folders (`Home::footage`), telling the
+//! page how far each is (`footage-progress`) and when it's in (`footage`).
+//! What's in of the one downloading plays already (`footage::Growing`).
+//! Sections no edit uses go about an hour after their last use (`tidy`), but
+//! never while something is made from them.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -18,6 +19,7 @@ use vodscribe_core::asked::Queue;
 use vodscribe_core::db::{Db, Vod};
 pub(crate) use vodscribe_core::footage::lost;
 use vodscribe_core::footage::{self, Growing, Source};
+use vodscribe_core::homes::Home;
 use vodscribe_core::looks::{self, Seen};
 use vodscribe_core::settings::Settings;
 use vodscribe_core::{Paths, clips, fetch, gone, mkv, tools};
@@ -106,6 +108,10 @@ pub(crate) struct Footage {
     /// The VODs whose sites are being asked about them ahead of a download
     /// (`look_ahead`), and what stops each.
     looking: Mutex<Vec<(i64, Arc<AtomicBool>)>>,
+    /// The folders there may be sections in: those there were at the start,
+    /// and each VOD's that one was fetched into since. `tidy` goes through
+    /// these now and then, not through every VOD's.
+    dirs: Mutex<BTreeSet<PathBuf>>,
     /// Ended (`close`): its threads stop; the tidying waits on `ended`.
     closed: Mutex<bool>,
     ended: Condvar,
@@ -136,13 +142,21 @@ struct Fetched {
 /// VOD `vod_id`'s footage, to go with it (it's erased), and what the site
 /// said of it, kept for its sections.
 pub(crate) fn to_erase(app: &AppHandle, vod_id: i64) -> Vec<PathBuf> {
-    let mut files = footage::files(&dir(app), vod_id);
-    files.push(app.state::<AppState>().paths.source_footage_info(vod_id));
+    let paths = &app.state::<AppState>().paths;
+    let homes = paths.homes_left(vod_id);
+    let mut files: Vec<PathBuf> = homes.iter().flat_map(|home| footage::files(&home.footage(), vod_id)).collect();
+    files.push(paths.source_footage_info(vod_id));
     files
 }
 
-fn dir(app: &AppHandle) -> PathBuf {
-    app.state::<AppState>().paths.source_footage()
+/// Where VOD `vod_id`'s footage is.
+fn dir(app: &AppHandle, vod_id: i64) -> PathBuf {
+    app.state::<AppState>().paths.vod_home(vod_id).footage()
+}
+
+/// Every folder of footage there is, looked for on the disk.
+fn dirs(paths: &vodscribe_core::Paths) -> Vec<PathBuf> {
+    paths.folders().of(Home::footage)
 }
 
 /// What's said of a video on this computer that can't be found, after its title.
@@ -210,7 +224,7 @@ pub(crate) fn keep_used(app: &AppHandle, vod_id: i64) -> Result<()> {
         Seen::Gone | Seen::Away => bail!("Its video isn't there. Its disk may not be connected."),
     }
     let ffmpeg = tools::find_ffmpeg(&state.paths.bin()).context(crate::worker::NO_FFMPEG)?;
-    footage::keep(&ffmpeg, &video, &dir(app), vod_id, &used, vod.info.duration)
+    footage::keep(&ffmpeg, &video, &dir(app, vod_id), vod_id, &used, vod.info.duration)
 }
 
 /// Tells the page VOD `vod_id`'s footage isn't where it was: the edits that
@@ -222,7 +236,7 @@ pub(crate) fn moved(app: &AppHandle, vod_id: i64) {
 /// The footage of `start`..`end` of VOD `vod_id`, if it's here (or in already
 /// of the section downloading).
 pub(crate) fn find(app: &AppHandle, db: &Db, vod_id: i64, start: f64, end: f64) -> Option<Source> {
-    footage::find(db, &dir(app), vod_id, start, end).ok().flatten().or_else(|| {
+    footage::find(db, &dir(app, vod_id), vod_id, start, end).ok().flatten().or_else(|| {
         let state = app.state::<AppState>();
         let source = state.footage.coming(vod_id, start, end)?;
         Some(served(&state, source))
@@ -263,7 +277,15 @@ impl Drop for Using {
 /// copy left. A file that's no section isn't touched.
 fn tidy(app: &AppHandle, now: bool) -> Result<()> {
     let state = app.state::<AppState>();
-    let gone = {
+    // Found before the library's held, and only those with something in them:
+    // there may be thousands. (One whose first section comes in meanwhile has
+    // none unused yet.)
+    let mut dirs = match now {
+        true => dirs(&state.paths),
+        false => state.footage.dirs.lock().unwrap().iter().cloned().collect(),
+    };
+    dirs.retain(|dir| std::fs::read_dir(dir).is_ok_and(|mut files| files.next().is_some()));
+    let gone: Vec<PathBuf> = {
         // Held till they're out of use: what's to read a section finds it
         // under the same lock (`find`), so it's either counted here, or
         // looks after and finds the section gone.
@@ -273,11 +295,12 @@ fn tidy(app: &AppHandle, now: bool) -> Result<()> {
         let mut using = state.footage.using.lock().unwrap().clone();
         using.extend(db.wanted_videos()?.into_iter().map(|(id, _)| id));
         let (age, cap) = if now { (Duration::ZERO, 0) } else { (UNUSED_FOR, u64::MAX) };
-        footage::tidy(&dir(app), age, cap, |path| {
+        let kept = |path: &std::path::Path| {
             footage::section_of(path).is_none_or(|(vod, from, to)| {
                 using.contains(&vod) || used.iter().any(|&(v, start, end)| v == vod && from < end && to > start)
             })
-        })
+        };
+        dirs.iter().flat_map(|dir| footage::tidy(dir, age, cap, kept)).collect()
     };
     // Deleted with the library let go: many big files can take a while.
     for path in gone {
@@ -297,13 +320,10 @@ fn tidy_unused(app: &AppHandle) {
 /// (`stretches_bytes`).
 #[tauri::command]
 pub(crate) async fn footage_bytes(app: AppHandle) -> u64 {
-    let dir = dir(&app);
+    let paths = app.state::<AppState>().paths.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let sections: u64 = std::fs::read_dir(dir)
-            .map(|entries| {
-                entries.flatten().filter_map(|e| e.metadata().ok()).filter(|m| m.is_file()).map(|m| m.len()).sum()
-            })
-            .unwrap_or(0);
+        let entries = dirs(&paths).into_iter().flat_map(std::fs::read_dir).flatten().flatten();
+        let sections: u64 = entries.filter_map(|e| e.metadata().ok()).filter(|m| m.is_file()).map(|m| m.len()).sum();
         sections + stretches_bytes(&app)
     })
     .await
@@ -338,10 +358,10 @@ pub(crate) async fn clear_footage(app: AppHandle) -> crate::CmdResult<()> {
 /// however many of an edit's pieces are asked), the section downloading as
 /// far as it's in (read through the media server, as `served`).
 pub(crate) fn covering<'a>(app: &AppHandle, db: &'a Db) -> impl Fn(i64, f64, f64) -> Vec<footage::Covered> + 'a {
-    let app = app.clone();
+    let (app, of) = (app.clone(), app.clone());
     let growing = app.state::<AppState>().footage.growing.lock().unwrap().clone();
     let downloading = growing.as_ref().map(|g| g.path.clone());
-    let cover = footage::covering(db, dir(&app), growing);
+    let cover = footage::covering(db, move |vod_id| dir(&of, vod_id), growing);
     move |vod_id, start, end| {
         let found = cover(vod_id, start, end).unwrap_or_default();
         found
@@ -375,9 +395,10 @@ pub(crate) fn went(app: &AppHandle, vod_id: i64, start: f64, end: f64, source: &
 
 /// The file footage section `name` is in now (`footage::section_stem`): the
 /// part file while it downloads, then yt-dlp's finished file beside it, then
-/// that moved beside its place in the footage folder, then the one kept there.
+/// that moved beside its place in its VOD's footage folder, then the one kept there.
 pub(crate) fn section_file(app: &AppHandle, name: &str) -> Option<PathBuf> {
     let state = app.state::<AppState>();
+    let (vod_id, ..) = footage::section_of(std::path::Path::new(name))?;
     let growing = state
         .footage
         .growing
@@ -399,8 +420,8 @@ pub(crate) fn section_file(app: &AppHandle, name: &str) -> Option<PathBuf> {
         .filter(|p| p.is_file())
         .or_else(finished)
         // Moved beside its place, not yet into it.
-        .or_else(|| Some(dir(app).join(format!("{name}.part.mkv"))).filter(|p| p.is_file()))
-        .or_else(|| Some(dir(app).join(format!("{name}.mkv"))).filter(|p| p.is_file()))
+        .or_else(|| Some(state.paths.source_footage_part(vod_id, name)).filter(|p| p.is_file()))
+        .or_else(|| Some(state.paths.source_footage(vod_id, name)).filter(|p| p.is_file()))
 }
 
 /// The frame of VOD `vod_id` at `at` seconds, a JPEG `width` wide (at most
@@ -455,16 +476,17 @@ impl Footage {
     }
 
     /// Starts fetching what's asked, once the app's state is in place;
-    /// first, tidies the folder, then asks for what it was fetching when the
-    /// app last stopped (`left`: the sections the start found downloading,
-    /// `tidy_work`).
-    pub(crate) fn run(&self, app: AppHandle, left: Vec<Ask>) -> Result<()> {
+    /// first, tidies `dirs`, the folders of footage there are, then asks for
+    /// what it was fetching when the app last stopped (`left`: the sections
+    /// the start found downloading, `tidy_work`).
+    pub(crate) fn run(&self, app: AppHandle, left: Vec<Ask>, dirs: Vec<PathBuf>) -> Result<()> {
+        self.dirs.lock().unwrap().extend(dirs.iter().cloned());
         let thread = std::thread::Builder::new().name("footage".into()).spawn(move || {
             let state = app.state::<AppState>();
             // What a tidying cut short left; not through a link, where the
             // files would be the user's.
-            if crate::receive::own_folder(&dir(&app)) {
-                footage::delete_left_aside(&dir(&app));
+            for dir in dirs.iter().filter(|dir| dir.exists() && crate::receive::own_folder(dir)) {
+                footage::delete_left_aside(dir);
             }
             tidy_unused(&app);
             for (edit, stretches) in left_unfinished(&app, &left) {
@@ -941,7 +963,7 @@ pub(crate) fn ensure_as(
 ) -> Result<bool> {
     let state = app.state::<AppState>();
     // On the disk already, it waits for no download: another VOD's can take hours.
-    if footage::find(&state.db.lock().unwrap(), &dir(app), vod_id, start, end)?.is_some() {
+    if footage::find(&state.db.lock().unwrap(), &dir(app, vod_id), vod_id, start, end)?.is_some() {
         return Ok(false);
     }
     // After its site has answered, if it's being asked about already
@@ -1058,13 +1080,14 @@ pub(crate) fn ensure_as(
                 stop,
                 report,
             )?;
-            let dir = dir(app);
-            std::fs::create_dir_all(&dir)?;
-            let out = dir.join(format!("{name}.mkv"));
+            let kept = dir(app, vod_id);
+            std::fs::create_dir_all(&kept)?;
+            state.footage.dirs.lock().unwrap().insert(kept);
+            let out = paths.source_footage(vod_id, &name);
             // Beside its place first (copied, if it can't be moved: a long
             // while), then into place, only while the VOD's still there
             // (removing it deletes its footage, a part file too).
-            let part = dir.join(format!("{name}.part.mkv"));
+            let part = paths.source_footage_part(vod_id, &name);
             if std::fs::rename(&file, &part).is_err() {
                 vodscribe_core::fresh::copy(&file, &part)?;
                 // The copy too, as the download was (`fetch::download_or_reprobe`).
@@ -1157,7 +1180,7 @@ pub(crate) fn drop_section(path: &std::path::Path) {
 }
 
 /// Removes footage sections' files from `work`: a section downloads there,
-/// and moves to the footage folder once done, so at startup any there are
+/// and moves to its VOD's footage folder once done, so at startup any there are
 /// left by a quit or a crash mid-download. They're of no use to the next
 /// download, which ffmpeg writes afresh. Any other file there, whatever
 /// its name begins with, stays. Returns the sections they were of, which

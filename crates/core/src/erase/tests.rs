@@ -55,6 +55,8 @@ fn start(paths: &Paths) -> Option<(Outcome, Db)> {
 
 /// `start`, for what the app does with it while it runs.
 fn started(paths: &Paths) -> (Option<Resumed>, Db) {
+    // (As a start has them: no library has told them its homes yet.)
+    let paths = &Paths { old_clips: paths.old_clips.clone(), ..Paths::split(&paths.root, &paths.local) };
     let mut resumed = resume(paths);
     paths.ensure().unwrap();
     let db = Db::open_in(paths).unwrap();
@@ -133,7 +135,9 @@ fn a_video_added_from_this_computer_stays() {
 #[test]
 fn a_video_added_inside_the_apps_folders_has_to_be_moved_out_first() {
     let lib = library();
-    let places = [lib.paths.root.clone(), lib.paths.media(), lib.paths.clips(), lib.paths.work()];
+    let shared = lib.paths.shared();
+    let own = lib.paths.vod_home(1).media();
+    let places = [lib.paths.root.clone(), shared.media(), shared.clips(), lib.paths.work(), own];
     let mut inside = Vec::new();
     for (n, folder) in places.iter().enumerate() {
         let file = folder.join(format!("{}.mp4", 70 + n));
@@ -201,7 +205,7 @@ fn a_clips_file_the_user_added_too_is_said_before_as_after() {
 fn a_folder_that_cant_be_looked_in_is_said_to_stay() {
     use std::os::unix::fs::PermissionsExt;
     let lib = library();
-    let folders = [lib.paths.work(), lib.paths.storyboards().join("1")];
+    let folders = [lib.paths.work(), lib.paths.shared().storyboards().join("1")];
     for folder in &folders {
         write(&folder.join("1.m4a"), "sound");
     }
@@ -234,7 +238,7 @@ fn a_folder_that_cant_be_looked_in_is_said_to_stay() {
 #[test]
 fn a_video_on_another_computer_isnt_looked_at() {
     let lib = library();
-    let file = lib.paths.media().join("Holiday.mp4");
+    let file = lib.paths.shared().media().join("Holiday.mp4");
     write(&file, "the user's");
     let id = lib.db.listed_vods().unwrap().into_iter().find(|v| v.source_path.is_some()).unwrap().id;
     lib.db.set_source_path(id, &format!("/{}", real(&file).display())).unwrap();
@@ -246,7 +250,8 @@ fn a_video_on_another_computer_isnt_looked_at() {
 }
 
 /// "Any other file stays" (erase.rs): in the data folder, which Settings
-/// opens, and in the app's own folders, though named much as the app names
+/// opens, and in the app's own folders, those all VODs share and those one
+/// has of its own (`homes`), though named much as the app names
 /// its files there, or as a download's whole file, for a VOD whose video
 /// isn't here nor on its way. Those in the app's folders are named, before
 /// and after, and so are copies of the library ("a copy of the library this
@@ -254,9 +259,16 @@ fn a_video_on_another_computer_isnt_looked_at() {
 /// open.
 #[test]
 fn a_file_the_app_didnt_name_stays() {
+    for own in [false, true] {
+        a_file_the_app_didnt_name_stays_in(own);
+    }
+}
+
+fn a_file_the_app_didnt_name_stays_in(own: bool) {
     let lib = library();
     let (clip, _) = made_clip(&lib);
-    let (media, footage) = (lib.paths.media(), lib.paths.source_footage());
+    let home = if own { lib.paths.vod_home(1) } else { lib.paths.shared() };
+    let (media, footage) = (home.media(), home.footage());
     let beside = ["notes.txt", "hsts-storage.sqlite", "My videos/1.mp4"].map(|name| lib.paths.root.join(name));
     let copies = ["library copy.sqlite", "library-backup-2026-12-24.sqlite", "library-v47.sqlite-journal"]
         .map(|name| lib.paths.root.join(name));
@@ -273,14 +285,14 @@ fn a_file_the_app_didnt_name_stays() {
         media.join("received").join("Old [7].mov"),
         media.join("received").join("incoming").join("Talk.mp4.part"),
         lib.paths.received_incoming().join("Talk.mp4"),
-        lib.paths.thumbs().join("mine.mp4"),
-        lib.paths.storyboards().join("x").join("mine.mp4"),
+        home.thumbs().join("mine.mp4"),
+        home.storyboards().join("x").join("mine.mp4"),
         footage.join("mine.mp4"),
         footage.join("1-12-2024.mkv"),
         lib.paths.work().join("01.mp4"),
         lib.paths.models().join("mine.onnx"),
         lib.paths.bin().join("mine"),
-        lib.paths.clips().join("Best of.mp4"),
+        home.clips().join("Best of.mp4"),
     ];
     let project = lib.paths.clip_names(clip).join("my project.drp");
     beside.iter().chain(&copies).chain(&inside).chain([&project]).for_each(|f| write(f, "the user's"));
@@ -359,9 +371,10 @@ fn nothing_goes_through_a_link() {
     for file in ["1.mp4", "deep/1.peaks"] {
         write(&own.join(file), "the user's");
     }
-    std::fs::create_dir_all(lib.paths.clips()).unwrap();
-    std::fs::create_dir_all(lib.paths.peaks()).unwrap();
-    let links = [lib.paths.clips().join("1.mp4"), lib.paths.peaks().join("deep")];
+    let shared = lib.paths.shared();
+    std::fs::create_dir_all(shared.clips()).unwrap();
+    std::fs::create_dir_all(shared.peaks()).unwrap();
+    let links = [shared.clips().join("1.mp4"), shared.peaks().join("deep")];
     symlink(own.join("1.mp4"), &links[0]).unwrap();
     symlink(own.join("deep"), &links[1]).unwrap();
     let named: Vec<String> = links.iter().map(|l| shown(l)).collect();
@@ -396,14 +409,14 @@ fn a_link_beside_the_library_is_named() {
 #[test]
 fn a_folder_that_is_a_link_is_named() {
     use std::os::unix::fs::symlink;
-    for since in [false, true] {
+    // The folder all VODs share, and one a VOD has of its own.
+    for (since, shared) in [(false, true), (false, false), (true, true), (true, false)] {
         let lib = library();
-        let video = downloaded(&lib);
         let own = lib.files.join("mine");
         write(&own.join("1.mp4"), "the user's");
-        let media = lib.paths.media();
+        let media = if shared { lib.paths.shared().media() } else { lib.paths.vod_home(1).media() };
+        std::fs::create_dir_all(&media).unwrap();
         let link = || {
-            std::fs::remove_file(&video).unwrap();
             std::fs::remove_dir(&media).unwrap();
             symlink(&own, &media).unwrap();
         };
@@ -423,6 +436,25 @@ fn a_folder_that_is_a_link_is_named() {
     }
 }
 
+/// So is one anywhere on the way to a VOD's own files (homes.rs
+/// `Folders::links`), or one in place of the folder of all of them.
+#[cfg(unix)]
+#[test]
+fn a_link_anywhere_on_the_way_to_a_vods_files_is_named() {
+    for level in ["sources", "sources/twitch.tv", "sources/twitch.tv/2901646294", "edits", "edits/7"] {
+        let lib = library();
+        let video = downloaded(&lib);
+        write(&lib.paths.edits().join("7/clips/notes.txt"), "the user's");
+        let (folder, away) = (lib.paths.local.join(level), lib.files.join("away"));
+        std::fs::rename(&folder, &away).unwrap();
+        std::os::unix::fs::symlink(&away, &folder).unwrap();
+        let blocked = list(&lib.paths, &lib.db).unwrap().blocked;
+        assert!(blocked.len() == 1 && blocked[0].starts_with(&shown(&folder)), "{level}: {blocked:?}");
+        assert!(ask(&lib.paths, &lib.db).is_err(), "{level}");
+        assert!(start(&lib.paths).is_none() && video.is_file(), "{level}");
+    }
+}
+
 /// "Each is asked again just before its file is deleted" (erase.rs
 /// `Guard`): a folder swapped for a link to one of the user's after its
 /// files were listed.
@@ -436,8 +468,9 @@ fn a_folder_swapped_for_a_link_while_deleting_isnt_gone_through() {
     let asked = Erasure::of(&lib.paths, &lib.db).unwrap();
     let found = asked.find(&lib.paths);
     assert!(found.goes.iter().any(|f| f.path == video));
-    std::fs::rename(lib.paths.media(), lib.files.join("away")).unwrap();
-    std::os::unix::fs::symlink(&own, lib.paths.media()).unwrap();
+    let media = lib.paths.vod_home(1).media();
+    std::fs::rename(&media, lib.files.join("away")).unwrap();
+    std::os::unix::fs::symlink(&own, &media).unwrap();
     let left = Guard::new(&lib.paths, &asked.spared).delete_all(found.goes);
     assert_eq!(left.iter().map(|(f, _)| &f.path).collect::<Vec<_>>(), [&video]);
     assert!(own.join("1.mp4").is_file(), "it went through the link");
@@ -486,7 +519,7 @@ fn a_clips_file_another_app_was_given_stays() {
     let bytes = size(&name) + size(&given);
     assert_eq!((listed.given, listed.given_bytes, listed.made), (2, bytes, 0));
     let outcome = erase(&lib.paths, lib.db);
-    assert_eq!(said(&outcome), [(Why::Given, shown(&lib.paths.clips()), 2)]);
+    assert_eq!(said(&outcome), [(Why::Given, shown(&lib.paths.sources()), 2)]);
     assert!(name.is_file(), "the name another app was given went");
     assert!(given.is_file(), "the file another app was given went");
     assert!(!own.exists(), "the clip's own file stayed");
@@ -503,7 +536,7 @@ fn a_file_a_deleted_clip_left_another_app_stays() {
     write(&name, "given");
     lib.db.delete_clip(clip).unwrap();
     let outcome = erase(&lib.paths, lib.db);
-    assert_eq!(said(&outcome), [(Why::Given, shown(&lib.paths.clips()), 2)]);
+    assert_eq!(said(&outcome), [(Why::Given, shown(&lib.paths.sources()), 2)]);
     assert!(name.is_file() && own.is_file());
 }
 
@@ -536,7 +569,7 @@ fn what_was_asked_cant_name_a_file_elsewhere() {
     let mut asked = Erasure::of(&lib.paths, &lib.db).unwrap();
     asked.clips.insert(mine.clone());
     asked.videos.insert(mine.clone());
-    asked.clips.insert(lib.paths.clips().join("..").join("..").join("files").join("mine.mp4"));
+    asked.clips.insert(lib.paths.shared().clips().join("..").join("..").join("files").join("mine.mp4"));
     asked.write(&lib.paths).unwrap();
     drop(lib.db);
     assert_eq!(start(&lib.paths).unwrap().0, GONE);
@@ -691,9 +724,10 @@ fn not_asked_nothing_goes() {
 // What goes.
 
 /// Every kind of file the app keeps at `paths`, written, for the library
-/// `db` whose VOD 1 is a site's.
+/// `db` whose VOD 1 is a site's: in the folder it has of its own, an edit's,
+/// and the one all shared before 0.7.5.
 fn everything(paths: &Paths, db: &Db) -> Vec<PathBuf> {
-    let (video, clips) = (paths.source_video(1, "mp4"), paths.clips());
+    let video = paths.source_video(1, "mp4");
     db.set_media_path(1, Some(&video.to_string_lossy())).unwrap();
     let mut info = db.vod(1).unwrap().unwrap().info;
     info.platform = crate::local::PLATFORM.into();
@@ -702,6 +736,8 @@ fn everything(paths: &Paths, db: &Db) -> Vec<PathBuf> {
     let received = paths.source_received(vod.id, "mp4");
     db.set_received(vod.id, &received.to_string_lossy()).unwrap();
     let clip = db.add_clip(1, 1.0, 2.0, "", true).unwrap().id;
+    let edit = db.add_edit("Best of").unwrap().id;
+    let (own, shared) = (paths.vod_home(1), paths.shared());
     let files = vec![
         paths.settings(),
         paths.settings().with_extension("tmp"),
@@ -722,8 +758,8 @@ fn everything(paths: &Paths, db: &Db) -> Vec<PathBuf> {
         paths.gpu_pack().join("lib").join("cuda.so"),
         crate::gpu::staging_dir(&paths.gpu_pack()).join("pack.part"),
         paths.source_thumb("1-1700000000000.jpg"),
-        paths.peaks().join("1.peaks"),
-        paths.peaks().join("1.peaks.of"),
+        own.peaks().join("1.peaks"),
+        own.peaks().join("1.peaks.of"),
         paths.source_storyboard(1, Path::new("/videos/Day 3.mp4")),
         paths.emotes().join("0123456789abcdef0123456789abcdef.webp"),
         paths.cache_word_emotes().join("twitch-video-2901646294.channel.json"),
@@ -734,15 +770,19 @@ fn everything(paths: &Paths, db: &Db) -> Vec<PathBuf> {
         paths.temp_probe(1700000000000),
         paths.temp_chat(1).with_extension("live_chat.json"),
         video,
-        paths.media().join("1.f399.mp4.part"),
+        own.media().join("1.f399.mp4.part"),
+        shared.media().join("1.f399.mp4.part"),
+        shared.peaks().join("1.peaks"),
         received,
         paths.received_incoming_note(),
         crate::model::turned_down_mark(&paths.models()),
         paths.received_incoming().join("Day 5.mp4.part"),
-        paths.source_footage().join("1-0-60000.mkv"),
+        paths.source_footage(1, "1-0-60000"),
         paths.clip_thumb(clip),
+        paths.clip_thumb(edit),
         paths.trashed(1).join("0"),
-        clips.join(format!(".{clip}-2.mp4.part")),
+        own.clips().join(format!(".{clip}-2.mp4.part")),
+        paths.clip_home(edit).clips().join(format!(".{edit}-1.mp4.part")),
         paths.annotations_filter(),
         paths.annotations_filter().with_extension("etag"),
         paths.root.join("library-kept-v41.sqlite"),
@@ -770,7 +810,7 @@ fn everything_the_app_made_goes() {
         crate::testkit::library::add_site_vod(&db, "twitch", "2901646294", "Day 3", 600.0);
         let files = everything(&paths, &db);
         let listed = list(&paths, &db).unwrap();
-        assert_eq!((listed.videos, listed.tools), (35, 45), "split: {split}");
+        assert_eq!((listed.videos, listed.tools), (40, 45), "split: {split}");
         assert_eq!((listed.added, listed.others), (0, vec![]), "split: {split}");
         ask(&paths, &db).unwrap();
         drop(db);
@@ -810,19 +850,35 @@ fn a_video_being_deleted_or_downloading_goes() {
     let mine = [file(on_its_way, "mp4"), file(on_its_way, "temp.mp4"), file(put_there, "webm")];
     goes.iter().chain(&mine).for_each(|f| write(f, "12345"));
     let listed = list(&lib.paths, &lib.db).unwrap();
-    assert_eq!((listed.videos, listed.others.len(), listed.others[0].files), (40, 1, mine.len()));
+    assert_eq!((listed.videos, listed.others.iter().map(|s| s.files).sum::<usize>()), (40, mine.len()));
     ask(&lib.paths, &lib.db).unwrap();
     drop(lib.db);
     let late = lib.paths.source_video(on_its_way, "1080p.f251.webm");
     write(&late, "12345");
     goes.push(late);
-    assert_eq!(said(&start(&lib.paths).unwrap().0), [(Why::Other, shown(&lib.paths.media()), mine.len())]);
+    let stay = [(Why::Other, shown(&lib.paths.vod_home(on_its_way).media()), 2), (Why::Other, shown(&mine[2]), 1)];
+    assert_eq!(said(&start(&lib.paths).unwrap().0), stay);
     for file in &goes {
         assert!(!file.exists(), "{} stayed", file.display());
     }
     for file in &mine {
         assert!(file.is_file(), "{} went", file.display());
     }
+}
+
+/// So does one 0.7.3 moved to the shared folder, which couldn't be moved back
+/// before it was let go of (`VideoLeft::Moved`).
+#[test]
+fn a_video_being_deleted_where_073_left_it_goes() {
+    let lib = library();
+    let video = lib.paths.shared().media().join("1.mp4");
+    write(&video, "12345");
+    let sql = "UPDATE vods SET video_ext = 'mp4', media_path = ?1 WHERE id = 1";
+    lib.db.conn.execute(sql, [video.to_string_lossy()]).unwrap();
+    lib.db.set_media_path(1, None).unwrap();
+    assert_eq!(list(&lib.paths, &lib.db).unwrap().videos, 5);
+    assert_eq!(erase(&lib.paths, lib.db), GONE);
+    assert!(!video.exists(), "left in the shared folder");
 }
 
 /// The clips' and edits' files go, those a crash left unrecorded too, and
@@ -841,7 +897,7 @@ fn clips_no_other_app_was_given_go() {
     assert_eq!(listed.made, size(&own) + size(&unrecorded), "the clip's file once, and the one made again");
     assert_eq!(erase(&lib.paths, lib.db), GONE);
     assert!(!own.exists() && !name.exists() && !unrecorded.exists());
-    assert!(!lib.paths.clips().exists());
+    assert!(!lib.paths.sources().exists());
 }
 
 /// A clip's file that a new one replaced, kept for an undo and so in no clip
@@ -858,7 +914,7 @@ fn a_clips_file_kept_for_an_undo_goes() {
     lib.db.hand_out_clip_file(itself).unwrap();
     let kept = lib.paths.clip_make(clip, 90, "mp4");
     let since = lib.paths.clip_make(clip, 91, "mp4");
-    let other = lib.paths.clips().join("mine too.mp4");
+    let other = lib.paths.clip_home(clip).clips().join("mine too.mp4");
     for file in [&kept, &since, &other] {
         write(file, &file.to_string_lossy().repeat(9));
     }
@@ -904,47 +960,54 @@ fn of_a_library_set_aside_what_may_be_the_users_stays() {
     let aside = lib.paths.aside("library-broken-2026-11-08-2");
     let gone = [
         aside.db(),
-        aside.media().join("1.mp4.part"),
-        aside.peaks().join("1.peaks"),
+        aside.shared().media().join("1.mp4.part"),
+        aside.shared().peaks().join("1.peaks"),
+        aside.sources().join("twitch.tv/v1/peaks/1.peaks"),
         aside.leftovers(),
         aside.replaced(),
     ];
     gone.iter().for_each(|f| write(f, "12345"));
-    let given = [aside.clip_make(3, 2, "mp4"), aside.clip_names(3).join("Day 3 clip.mp4")];
-    let videos = [aside.source_video(71, "mp4"), aside.source_audio(2, "m4a")];
+    let edit = aside.edits().join("4").join("clips").join("4-1.mp4");
+    let given = [aside.clip_make(3, 2, "mp4"), aside.clip_names(3).join("Day 3 clip.mp4"), edit.clone()];
+    let own = aside.sources().join("twitch.tv/v1/media/1.mp4");
+    let videos = [aside.source_video(71, "mp4"), aside.source_audio(2, "m4a"), own];
     given.iter().chain(&videos).for_each(|f| write(f, "perhaps the user's"));
     let users = lib.paths.root.join("library-broken-notes").join("library.sqlite");
     write(&users, "the user's");
     let listed = list(&lib.paths, &lib.db).unwrap();
-    assert_eq!((listed.aside, listed.aside_bytes, listed.given), (1, 25, 2));
+    assert_eq!((listed.aside, listed.aside_bytes, listed.given), (1, 30, 3));
     let outcome = erase(&lib.paths, lib.db);
-    let stay = [(Why::Given, shown(&aside.clips()), 2), (Why::Aside, shown(&aside.local), 2)];
+    let stay = [
+        (Why::Given, shown(&aside.shared().clips()), 2),
+        (Why::Given, shown(&edit), 1),
+        (Why::Aside, shown(&aside.local), 3),
+    ];
     assert_eq!(said(&outcome), stay);
     assert!(gone.iter().all(|f| !f.exists()));
     assert!(given.iter().chain(&videos).chain([&users]).all(|f| f.is_file()));
 }
 
-/// "What's in a newer version's folders [...] stays: this version can't tell
-/// a video or clip of the user's there from the app's" (erase.rs;
-/// `Paths::newer_folders`). They're named, each folder in one line however
-/// many are in it, or with the library set aside that they went with. Empty
-/// ones go.
+/// "What's in a newer version's folder [...] stays: this version can't tell
+/// a file of the user's there from the app's" (erase.rs;
+/// `Paths::newer_folders`). It's named, in one line however many files are in
+/// it, or with the library set aside that it went with. An empty one goes.
 #[test]
-fn whats_in_a_newer_versions_folders_stays() {
+fn whats_in_a_newer_versions_folder_stays() {
     let lib = library();
     let aside = lib.paths.aside("library-broken-2026-12-24");
     write(&aside.db(), "not a database");
-    let [sources, edits, texts] = lib.paths.newer_folders();
-    let [kept, .., emptied] = aside.newer_folders();
-    let mut files = Vec::new();
-    for folder in [&sources, &edits, &texts, &kept] {
-        files.extend(["1/1.mp4", "2/clips/2.mp4"].map(|name| folder.join(name)));
-    }
+    let [texts] = lib.paths.newer_folders();
+    let [kept] = aside.newer_folders();
+    let other = lib.paths.aside("library-broken-2026-12-25");
+    write(&other.db(), "not a database");
+    let [emptied] = other.newer_folders();
+    let files: Vec<PathBuf> =
+        [&texts, &kept].into_iter().flat_map(|folder| ["1/1.txt", "2/2.txt"].map(|name| folder.join(name))).collect();
     files.iter().for_each(|f| write(f, "perhaps the user's"));
     std::fs::create_dir_all(&emptied).unwrap();
     let listed = list(&lib.paths, &lib.db).unwrap().others;
     let outcome = erase(&lib.paths, lib.db);
-    let stay = [(Why::Aside, &aside.local), (Why::Other, &texts), (Why::Other, &edits), (Why::Other, &sources)];
+    let stay = [(Why::Aside, &aside.local), (Why::Other, &texts)];
     assert_eq!(said(&outcome), stay.map(|(why, folder)| (why, shown(folder), 2)));
     assert_eq!(outcome.stays, listed, "it's said before it's confirmed too");
     assert!(files.iter().all(|f| f.is_file()), "a file went");
@@ -1005,7 +1068,7 @@ fn killed_partway_the_next_start_goes_on() {
         let files = everything(&lib.paths, &lib.db);
         let (clip, given) = made_clip(&lib);
         lib.db.hand_out_clip_file(clip).unwrap();
-        let mine = lib.paths.media().join("70.mp4");
+        let mine = lib.paths.shared().media().join("70.mp4");
         write(&mine, "the user's");
         ask(&lib.paths, &lib.db).unwrap();
         drop(lib.db);
@@ -1106,7 +1169,7 @@ fn a_power_cut_doesnt_undo_where_the_new_ids_start() {
         let lib = library();
         let (clip, _) = made_clip(&lib);
         if stays {
-            write(&lib.paths.media().join("Holiday.mp4"), "the user's");
+            write(&lib.paths.shared().media().join("Holiday.mp4"), "the user's");
         }
         ask(&lib.paths, &lib.db).unwrap();
         drop(lib.db);
@@ -1131,7 +1194,7 @@ fn a_power_cut_doesnt_undo_where_the_new_ids_start() {
 #[test]
 fn whats_left_is_said_till_its_seen() {
     let lib = library();
-    let mine = lib.paths.media().join("Holiday.mp4");
+    let mine = lib.paths.shared().media().join("Holiday.mp4");
     write(&mine, "the user's");
     ask(&lib.paths, &lib.db).unwrap();
     drop(lib.db);
@@ -1152,7 +1215,7 @@ fn whats_left_is_said_till_its_seen() {
     let mut resumed = resumed.unwrap();
     assert!(!resumed.clears_web());
     assert_eq!(said(&resumed.outcome().unwrap()), told);
-    assert_eq!(resumed.folder_of(&shown(&mine)), Some(lib.paths.media()));
+    assert_eq!(resumed.folder_of(&shown(&mine)), Some(lib.paths.shared().media()));
     assert_eq!(resumed.folder_of(&shown(&lib.files)), None, "a path it didn't say");
     drop(db);
     // Quit without a look; then seen.
@@ -1169,7 +1232,7 @@ fn whats_left_is_said_till_its_seen() {
 #[test]
 fn whats_left_is_said_by_a_later_version() {
     let lib = library();
-    let mine = lib.paths.media().join("mine.mp4");
+    let mine = lib.paths.shared().media().join("mine.mp4");
     write(&mine, "the user's");
     let outcome = erase(&lib.paths, lib.db);
     let mut asked: serde_json::Value = serde_json::from_slice(&std::fs::read(lib.paths.erasing()).unwrap()).unwrap();
@@ -1184,7 +1247,7 @@ fn whats_left_is_said_by_a_later_version() {
 #[test]
 fn whats_left_and_gone_since_isnt_said() {
     let lib = library();
-    let mine = lib.paths.media().join("Holiday.mp4");
+    let mine = lib.paths.shared().media().join("Holiday.mp4");
     write(&mine, "the user's");
     assert!(!erase(&lib.paths, lib.db).is_all());
     std::fs::remove_file(&mine).unwrap();
@@ -1196,7 +1259,7 @@ fn whats_left_and_gone_since_isnt_said() {
 #[cfg(unix)]
 fn undeletable(lib: &Library) -> PathBuf {
     let video = downloaded(lib);
-    read_only(&lib.paths.media(), true);
+    read_only(video.parent().unwrap(), true);
     video
 }
 
@@ -1225,7 +1288,7 @@ fn a_file_that_couldnt_be_deleted_is_tried_again() {
         if seen {
             resumed.seen(&lib.paths);
         }
-        read_only(&lib.paths.media(), false);
+        read_only(video.parent().unwrap(), false);
         if seen {
             drop(db);
             assert!(start(&lib.paths).is_none(), "said again");
@@ -1269,7 +1332,7 @@ fn a_file_an_earlier_time_couldnt_delete_is_tried_after_a_request_taken_back() {
         }
         let _ = std::fs::remove_dir(&part);
         assert!(video.is_file());
-        read_only(&lib.paths.media(), false);
+        read_only(video.parent().unwrap(), false);
         assert!(start(&lib.paths).is_none(), "{why}: said again");
         assert!(!video.exists(), "{why}: forgotten");
         assert!(!lib.paths.erasing().exists(), "{why}");
@@ -1288,7 +1351,7 @@ fn a_file_that_couldnt_be_deleted_and_is_the_users_since_stays() {
         ask(&lib.paths, &lib.db).unwrap();
         drop(lib.db);
         let (_, db) = started(&lib.paths);
-        read_only(&lib.paths.media(), false);
+        read_only(video.parent().unwrap(), false);
         if replaced {
             write(&video, "the user's own, since");
         } else {
@@ -1310,9 +1373,10 @@ fn whats_left_of_a_library_put_back_stays() {
     for left in [true, false] {
         let lib = library();
         let video = downloaded(&lib);
-        let mine = lib.paths.media().join("Holiday.mp4");
+        let media = lib.paths.vod_home(1).media();
+        let mine = media.join("Holiday.mp4");
         write(&mine, "the user's");
-        read_only(&lib.paths.media(), left);
+        read_only(&media, left);
         ask(&lib.paths, &lib.db).unwrap();
         drop(lib.db);
         let copy = lib.files.join("library.sqlite");
@@ -1320,7 +1384,7 @@ fn whats_left_of_a_library_put_back_stays() {
         let outcome = start(&lib.paths).unwrap().0;
         assert_eq!((outcome.left.len(), outcome.stays.len()), (usize::from(left), 1));
         std::fs::copy(&copy, lib.paths.db()).unwrap();
-        read_only(&lib.paths.media(), false);
+        read_only(&media, false);
         let (resumed, db) = started(&lib.paths);
         assert_eq!(resumed.unwrap().outcome(), None, "left: {left}");
         assert_eq!(db.listed_vods().unwrap().len(), 2);

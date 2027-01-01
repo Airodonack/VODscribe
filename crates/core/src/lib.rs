@@ -23,6 +23,7 @@ pub mod footage;
 pub mod fresh;
 pub mod gone;
 pub mod gpu;
+pub mod homes;
 pub mod kept;
 pub mod kick;
 pub mod layers;
@@ -56,6 +57,7 @@ pub mod word_emotes;
 pub mod youtube;
 
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, RwLock};
 
 /// Removes folder `dir` and all in it; one that isn't there is no error.
 pub(crate) fn remove_folder(dir: &std::path::Path) -> std::io::Result<()> {
@@ -161,6 +163,9 @@ pub fn is_canceled(e: &anyhow::Error) -> bool {
 /// Layout of the app's data. The library and settings live in `root`; what can be
 /// downloaded again (tools, models, the GPU pack, audio) lives in `local`, which is
 /// the same directory except on Windows, where `root` roams and `local` doesn't.
+/// Each VOD's and each edit's files are in a folder of their own (`homes`),
+/// which its row names: the library opened with these paths (`Db::open_in`)
+/// tells them, and their clones, its rows' folders.
 #[derive(Clone, Debug)]
 pub struct Paths {
     pub root: PathBuf,
@@ -170,6 +175,8 @@ pub struct Paths {
     /// takes files from, and where a clip's file it couldn't link in is
     /// read from (`db::clip_file_of`).
     pub old_clips: Option<PathBuf>,
+    /// The folders its rows name, the same for every clone.
+    homes: Arc<RwLock<homes::Homes>>,
 }
 
 /// Bytes in `path`: a file's, or everything under a folder (not following links).
@@ -185,11 +192,11 @@ impl Paths {
     /// Everything in one directory.
     pub fn new(root: impl Into<PathBuf>) -> Self {
         let root = root.into();
-        Self { local: root.clone(), root, old_clips: None }
+        Self::split(root.clone(), root)
     }
 
     pub fn split(root: impl Into<PathBuf>, local: impl Into<PathBuf>) -> Self {
-        Self { root: root.into(), local: local.into(), old_clips: None }
+        Self { root: root.into(), local: local.into(), old_clips: None, homes: Default::default() }
     }
 
     /// These paths, with 0.7.1's clip folder at `dir` (`old_clips`).
@@ -264,23 +271,14 @@ impl Paths {
         self.local.join("gpu")
     }
 
-    /// Local copies of VOD thumbnails. They could be fetched again, but they belong
-    /// with the library, so Clear downloads (`cache_dirs`) leaves them.
-    pub fn thumbs(&self) -> PathBuf {
-        self.local.join("thumbs")
+    /// VODs' own folders, each site's in one (`homes`).
+    pub fn sources(&self) -> PathBuf {
+        self.local.join("sources")
     }
 
-    /// Each VOD's loudness over time (`peaks`). Read from audio that may be
-    /// gone since, so not a cache.
-    pub fn peaks(&self) -> PathBuf {
-        self.local.join("peaks")
-    }
-
-    /// Small frames of each file here, for the timeline's thumbnail and a
-    /// file's picture (crates/player `storyboard`). Made again if gone, but
-    /// slowly, so not a cache either.
-    pub fn storyboards(&self) -> PathBuf {
-        self.local.join("storyboards")
+    /// Edits' own folders (`homes`).
+    pub fn edits(&self) -> PathBuf {
+        self.local.join("edits")
     }
 
     /// Chat emote images (see `emotes`).
@@ -288,27 +286,18 @@ impl Paths {
         self.cache().join("emotes")
     }
 
-    /// Scratch space for in-flight downloads.
+    /// Scratch space for in-flight downloads, every VOD's: nothing in it is
+    /// kept once what it's for is done.
     pub fn work(&self) -> PathBuf {
         self.local.join("work")
     }
 
-    /// The videos kept from sites other than YouTube, Twitch and Kick, to play
-    /// here (`pipeline::keeps_video`), as `<vod id>.<ext>`. Not a cache: a VOD's
-    /// stays until it's deleted, or removed from the VOD. Beside the work dir,
-    /// never in it, so clearing a VOD's work files after transcribing can't
-    /// take its video.
-    pub fn media(&self) -> PathBuf {
-        self.local.join("media")
-    }
-
     // The library's own files, one function per kind, each built from its
-    // row's id (and an extension, where what's made decides it). Nothing
-    // in the library stores where a file is: a copy of the library opened
-    // from another folder, or on another computer, finds them all. Named
-    // for the folders the library will have (`source_`: a VOD's files;
-    // `clip_`: a clip's or an edit's; `temp_`: emptied at every start), so
-    // a new layout changes only these bodies.
+    // row's id, the folder its row names (`homes`), and an extension, where
+    // what's made decides it. Nothing in the library stores where a file is
+    // on this computer: a copy of the library opened from another folder, or
+    // on another computer, finds them all. (`source_`: a VOD's files;
+    // `clip_`: a clip's or an edit's; `temp_`: emptied at every start.)
 
     /// What VOD `vod_id`'s kept video is named, before its extension
     /// (`pipeline::keeps_video`); what downloads of it write starts the same
@@ -317,7 +306,7 @@ impl Paths {
     /// `<title> [<id>]`, and are renamed at the start (`library::settle`). A
     /// name alone doesn't say a file is the VOD's (`pipeline::own_media`).
     pub fn source_video_stem(&self, vod_id: i64) -> PathBuf {
-        self.media().join(vod_id.to_string())
+        self.vod_home(vod_id).media().join(vod_id.to_string())
     }
 
     /// Where VOD `vod_id`'s whole video, at most `height` tall, downloads to,
@@ -339,6 +328,12 @@ impl Paths {
     /// VOD `vod_id`'s kept video, once it's here (`Db::set_video`).
     pub fn source_video(&self, vod_id: i64, ext: &str) -> PathBuf {
         with_ext(self.source_video_stem(vod_id), ext)
+    }
+
+    /// A kept video that isn't in its place, by the name it has in the shared
+    /// folder (`VideoLeft::Moved`).
+    pub(crate) fn source_video_moved(&self, name: &str) -> PathBuf {
+        self.shared().media().join(name)
     }
 
     /// Where VOD `vod_id`'s whole audio downloads to, before its extension.
@@ -372,26 +367,20 @@ impl Paths {
         with_ext(self.source_section_stem(vod_id, stretch_id), ext)
     }
 
-    /// Where files dropped from another app are kept (`source_received`);
-    /// they arrive in a folder of its own, "arriving", as `<name>.part`,
-    /// till each is added (desktop receive.rs).
-    pub fn received(&self) -> PathBuf {
-        self.media().join("received")
-    }
-
-    /// Where files being received are written, and wait to be added: a
+    /// Where files dropped from another app are written, as `<name>.part`,
+    /// and wait to be added, before they have a VOD (desktop receive.rs): a
     /// folder of their own, so a name one comes with ("1.mp4") is never the
     /// one a VOD's file is kept under (`source_received`). It was "incoming"
     /// till 0.7.3 (`received_incoming_before`): that folder may be there
     /// already with anything in it, and nothing says the app made it.
     pub fn received_incoming(&self) -> PathBuf {
-        self.received().join("arriving")
+        self.shared().received().join("arriving")
     }
 
     /// Where they were written and waited till 0.7.3: a VOD's file may be
     /// there still, by its row. Nothing else in it is known to be the app's.
     pub(crate) fn received_incoming_before(&self) -> PathBuf {
-        self.received().join("incoming")
+        self.shared().received().join("incoming")
     }
 
     /// The empty file in `received_incoming` which says the app made that
@@ -404,29 +393,32 @@ impl Paths {
     /// VOD `vod_id`'s file, received from another app's drop: the app's own
     /// copy, which it plays as a file on this computer.
     pub fn source_received(&self, vod_id: i64, ext: &str) -> PathBuf {
-        with_ext(self.received().join(vod_id.to_string()), ext)
+        with_ext(self.vod_home(vod_id).received().join(vod_id.to_string()), ext)
     }
 
-    /// Stretches of VODs downloaded for clips and edits (`footage`).
-    pub fn source_footage(&self) -> PathBuf {
-        self.local.join("footage")
+    /// Section `name` (`footage::section_stem`) of VOD `vod_id`, downloaded
+    /// for clips and edits.
+    pub fn source_footage(&self, vod_id: i64, name: &str) -> PathBuf {
+        self.vod_home(vod_id).footage().join(format!("{name}.mkv"))
     }
 
-    /// A VOD's picture, `name` as `Vod::thumb` has it.
+    /// `source_footage` as it's moved into place.
+    pub fn source_footage_part(&self, vod_id: i64, name: &str) -> PathBuf {
+        self.source_footage(vod_id, name).with_extension("part.mkv")
+    }
+
+    /// A VOD's picture, `name` as `Vod::thumb` has it, which begins with the
+    /// VOD's id (`thumbs::vod_of`).
     pub fn source_thumb(&self, name: &str) -> PathBuf {
-        self.thumbs().join(name)
+        thumbs::vod_of(name).map_or_else(|| self.shared(), |id| self.vod_home(id)).thumbs().join(name)
     }
 
     /// The storyboard of `file`, one of VOD `vod_id`'s files, named for its
     /// path. (Its header holds the path too, so one of a file that moved is
     /// made again: a cache, slow to make, but never wrong.)
     pub fn source_storyboard(&self, vod_id: i64, file: &Path) -> PathBuf {
-        self.storyboards().join(format!("{vod_id}-{:016x}.sb", fnv1a(file.to_string_lossy().as_bytes())))
-    }
-
-    /// Clips' and edits' files, and the names they're handed out by.
-    pub fn clips(&self) -> PathBuf {
-        self.local.join("clips")
+        let name = format!("{vod_id}-{:016x}.sb", fnv1a(file.to_string_lossy().as_bytes()));
+        self.vod_home(vod_id).storyboards().join(name)
     }
 
     /// Clip `clip_id`'s file as made before 0.7.3, when a clip had one file,
@@ -434,7 +426,7 @@ impl Paths {
     /// (`clip_make`). A clip made before then keeps it until it's made again.
     /// Edits are clips (the listed ones), so an edit's render is here too.
     pub fn clip_file(&self, clip_id: i64, ext: &str) -> PathBuf {
-        with_ext(self.clips().join(clip_id.to_string()), ext)
+        with_ext(self.clip_names(clip_id), ext)
     }
 
     /// Clip `clip_id`'s file of its `make`th make (`Db::next_clip_file`), cut
@@ -446,7 +438,7 @@ impl Paths {
         if make == 0 {
             return self.clip_file(clip_id, ext);
         }
-        with_ext(self.clips().join(format!("{clip_id}-{make}")), ext)
+        with_ext(self.clip_home(clip_id).clips().join(format!("{clip_id}-{make}")), ext)
     }
 
     /// Whether `file` is named as a make of clip `clip_id` is (`clip_make`).
@@ -457,22 +449,24 @@ impl Paths {
         clip == clip_id.to_string() && make.is_none_or(|make| make.parse::<u32>().is_ok())
     }
 
-    /// The file in `clips` named as `file` is, wherever that was: the library
-    /// may have moved, or its folder be spelled another way, since.
-    pub fn clip_moved(&self, file: &Path) -> PathBuf {
-        self.clips().join(file.file_name().unwrap_or_default())
+    /// The file of clip `clip_id` named as `file` is, wherever that was: the
+    /// library may have moved, or its folder be spelled another way, since.
+    /// If the clip is gone, and no row says which home it had, it's in the one
+    /// `file` was in (`clip_home_as`).
+    pub fn clip_moved(&self, clip_id: i64, file: &Path) -> PathBuf {
+        self.clip_home_as(clip_id, file).clips().join(file.file_name().unwrap_or_default())
     }
 
     /// Where clip `clip_id`'s file is handed out under the names it's known
     /// by (dragged to another app, copied, shown in its folder): beside its
     /// own, and gone with it.
     pub fn clip_names(&self, clip_id: i64) -> PathBuf {
-        self.clips().join(clip_id.to_string())
+        self.clip_home(clip_id).clips().join(clip_id.to_string())
     }
 
     /// The files the app couldn't delete as it last ran (Windows had them
-    /// open), to try again at the next start: beside the clips folder they're
-    /// in, on this computer.
+    /// open), to try again at the next start: beside the folders they're in,
+    /// on this computer.
     pub fn leftovers(&self) -> PathBuf {
         self.local.join("leftovers.json")
     }
@@ -503,14 +497,9 @@ impl Paths {
         self.trash().join(vod_id.to_string())
     }
 
-    /// Clips' first frames (`clip_thumb`).
-    pub fn clip_thumbs(&self) -> PathBuf {
-        self.local.join("clip-thumbs")
-    }
-
     /// Clip `clip_id`'s first frame, shown while it's dragged out.
     pub fn clip_thumb(&self, clip_id: i64) -> PathBuf {
-        self.clip_thumbs().join(format!("{clip_id}.png"))
+        self.clip_home(clip_id).clip_thumbs().join(format!("{clip_id}.png"))
     }
 
     /// What VOD `vod_id`'s site said of it, for its audio (`pipeline::fresh_info`).
@@ -529,7 +518,7 @@ impl Paths {
     }
 
     /// Where footage section `name` (`footage::section_stem`) downloads to,
-    /// before its extension, till it goes to `source_footage`.
+    /// before its extension, till it's whole (`source_footage`).
     pub fn source_footage_download(&self, name: &str) -> PathBuf {
         self.work().join(format!("footage-{name}"))
     }
@@ -594,32 +583,32 @@ impl Paths {
     /// which no row names. A newer version's go too: one that can't be read
     /// can't say it's a newer version's.
     pub fn library_files(&self) -> [PathBuf; 14] {
-        let [sources, edits, clip_texts] = self.newer_folders();
+        let shared = self.shared();
+        let [clip_texts] = self.newer_folders();
         [
-            self.media(),
-            self.thumbs(),
-            self.peaks(),
-            self.storyboards(),
-            self.source_footage(),
-            self.clips(),
-            sources,
-            edits,
+            self.sources(),
+            self.edits(),
+            shared.media(),
+            shared.thumbs(),
+            shared.peaks(),
+            shared.storyboards(),
+            shared.footage(),
+            shared.clips(),
             clip_texts,
             self.leftovers(),
             self.replaced(),
-            self.clip_thumbs(),
+            shared.clip_thumbs(),
             self.trash(),
             self.work(),
         ]
     }
 
-    /// The folders a newer version's library has besides these: its VODs'
-    /// files, its edits' and its clips' texts. This version puts nothing in
-    /// them and doesn't know the names there, so it never deletes what they
-    /// hold: they go with their library when it's set aside
-    /// (`library_files`), and `erase` says what's in them.
-    pub fn newer_folders(&self) -> [PathBuf; 3] {
-        ["sources", "edits", "clip-texts"].map(|name| self.local.join(name))
+    /// The folder a newer version's library has besides these: its clips'
+    /// texts. This version puts nothing in it and doesn't know the names
+    /// there, so it never deletes what it holds: it goes with its library
+    /// when it's set aside (`library_files`), and `erase` says what's in it.
+    pub fn newer_folders(&self) -> [PathBuf; 1] {
+        ["clip-texts"].map(|name| self.local.join(name))
     }
 
     /// The layout of this library set aside as `name` (`db::set_aside`): a
@@ -633,11 +622,13 @@ impl Paths {
         self.cache_dirs().iter().map(|d| size_on_disk(d)).sum()
     }
 
-    /// Bytes used by the videos downloaded (`media`), which Delete all
-    /// downloaded videos deletes: not the files received from other apps
-    /// (`received`), which it leaves.
+    /// Bytes used by the videos downloaded (`homes::Home::media`), which
+    /// Delete all downloaded videos deletes: not the files received from
+    /// other apps (`homes::Home::received`), which it leaves.
     pub fn media_size(&self) -> u64 {
-        size_on_disk(&self.media()).saturating_sub(size_on_disk(&self.received()))
+        let folders = self.folders();
+        let size = |kind| -> u64 { folders.of(kind).iter().map(|dir| size_on_disk(dir)).sum() };
+        size(homes::Home::media).saturating_sub(size(homes::Home::received))
     }
 
     /// Deletes `cache_dirs`, and makes those the app always needs again, empty.
@@ -675,7 +666,7 @@ impl Paths {
             use std::os::unix::fs::PermissionsExt;
             keep_private(dir, |dir| std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)))?;
         }
-        [self.bin(), self.models(), self.work(), self.thumbs(), self.cache()].into_iter().try_for_each(made)
+        [self.bin(), self.models(), self.work(), self.cache()].into_iter().try_for_each(made)
     }
 }
 

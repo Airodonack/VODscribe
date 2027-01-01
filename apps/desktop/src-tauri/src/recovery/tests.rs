@@ -38,8 +38,9 @@ fn set_aside_and_start(paths: &Paths) -> Paths {
     let aside = vodscribe_core::db::set_aside(paths).unwrap();
     paths.ensure().unwrap();
     let fresh = Db::open_in(paths).unwrap();
-    crate::tidy_at_start(paths, &fresh);
-    crate::clips::tidy_at_start(paths, &fresh).unwrap();
+    let folders = paths.folders();
+    crate::tidy_at_start(paths, &folders, &fresh);
+    crate::clips::tidy_at_start(paths, &folders, &fresh).unwrap();
     Paths::new(aside)
 }
 
@@ -62,20 +63,23 @@ fn kept_aside(paths: &Paths, aside: &Paths, files: &[PathBuf]) {
 /// Starting a new library "sets the old one aside, never deleting it"
 /// (recovery.rs; the screen says "Nothing has been deleted"): its VODs'
 /// kept videos, a site's that the site may have taken down since, and the
-/// files it received from other apps' drops are kept at the next start.
+/// files it received from other apps' drops are kept at the next start, in
+/// the folder of its VOD's own where it has one.
 #[test]
 fn a_library_set_aside_keeps_its_videos_at_the_next_start() {
-    let (_dir, paths, files) =
-        broken_library("aside-videos", |p| vec![p.source_video(1, "mp4"), p.source_received(1, "mp4")]);
+    let (_dir, paths, files) = broken_library("aside-videos", |p| {
+        let own = p.sources().join("rumble").join("v2").join("media");
+        vec![p.source_video(1, "mp4"), p.source_received(1, "mp4"), own.join("2.mp4")]
+    });
     let aside = set_aside_and_start(&paths);
     kept_aside(&paths, &aside, &files);
 }
 
 /// The same for its VODs' loudness over time, read from audio that may be
-/// gone since (`Paths::peaks`).
+/// gone since (`Home::peaks`).
 #[test]
 fn a_library_set_aside_keeps_its_loudness_at_the_next_start() {
-    let (_dir, paths, files) = broken_library("aside-peaks", |p| vec![p.peaks().join("1.peaks")]);
+    let (_dir, paths, files) = broken_library("aside-peaks", |p| vec![p.shared().peaks().join("1.peaks")]);
     let aside = set_aside_and_start(&paths);
     kept_aside(&paths, &aside, &files);
 }
@@ -117,7 +121,7 @@ fn a_library_set_aside_keeps_its_pictures_and_footage_at_the_next_start() {
         vec![
             p.source_thumb("1-1700000000000.jpg"),
             p.source_storyboard(1, Path::new("/videos/Day 3.mp4")),
-            p.source_footage().join(format!("{}.mkv", vodscribe_core::footage::section_stem(1, 0.0, 60.0))),
+            p.source_footage(1, &vodscribe_core::footage::section_stem(1, 0.0, 60.0)),
             p.clip_thumb(1),
             p.source_audio(1, "m4a.part"),
         ]
@@ -304,7 +308,7 @@ fn quit_with_a_vod() -> Folder {
 /// before: `SOMEDAY`), and a copy from before an upgrade 40 days ago.
 fn left_to_tidy(paths: &Paths) -> [PathBuf; 3] {
     let copy = paths.root.join("library-v20.sqlite");
-    let left = [paths.temp_embed().join("1").join("1-3.mp4"), paths.media().join("9.mp4.part"), copy];
+    let left = [paths.temp_embed().join("1").join("1-3.mp4"), paths.shared().media().join("9.mp4.part"), copy];
     for file in &left {
         write_left(file);
     }
@@ -354,7 +358,7 @@ fn a_library_marked_for_a_newer_version_is_left_as_it_is() {
     vodscribe_core::testkit::newer_only(&paths.db(), SOMEDAY);
     let mut left = left_to_tidy(&paths).to_vec();
     let theirs = [
-        paths.media().join("9.mp4"),
+        paths.shared().media().join("9.mp4"),
         paths.source_received(9, "mp4"),
         paths.received_incoming().join("Day 4.mp4.part"),
         paths.models().join("someday").join("encoder.onnx"),

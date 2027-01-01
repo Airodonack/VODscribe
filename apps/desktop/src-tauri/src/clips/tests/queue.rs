@@ -559,7 +559,7 @@ fn removing_a_vod_stops_its_clip_being_made_and_makes_none_of_its_others() {
     let other = app.made(other);
     assert_eq!(other.status, ClipStatus::Ready);
     assert!(app.clips(removed.id).is_empty(), "its clips gone");
-    let files: Vec<PathBuf> = std::fs::read_dir(app.paths().clips()).unwrap().map(|e| e.unwrap().path()).collect();
+    let files = app.in_homes(|home| home.clips());
     assert_eq!(files, [PathBuf::from(other.file_path.unwrap())], "only the other VOD's clip has a file");
 }
 
@@ -824,10 +824,10 @@ fn a_drag_clip_stays_listed_till_its_last_drag_out_is_over() {
     assert_eq!(job_ids(&app), Vec::<i64>::new(), "made, and both drags over");
 }
 
-/// The part files in the clips' folder (`.<name>.part`, core clips.rs `cut`).
+/// The part files in the clips' folders (`.<name>.part`, core clips.rs `cut`).
 fn part_files(app: &TestApp) -> Vec<PathBuf> {
-    let entries = std::fs::read_dir(app.paths().clips()).unwrap().map(|e| e.unwrap().path());
-    entries.filter(|p| p.to_string_lossy().ends_with(".part")).collect()
+    let files = app.in_homes(|home| home.clips());
+    files.into_iter().filter(|p| p.to_string_lossy().ends_with(".part")).collect()
 }
 
 /// A clip canceled while it's made leaves no part file (app `clips.rs`

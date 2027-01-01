@@ -20,7 +20,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 import { MINUTE, SAVED, until } from "../lib/app.mjs";
-import { clipsDir, dataDirs, keptVideo, libraryPath, makeSiteVod } from "../lib/data.mjs";
+import { dataDirs, keptVideo, libraryPath, makeSiteVod } from "../lib/data.mjs";
 import { longVideo, TWITCH_VOD, videos } from "../lib/fixtures.mjs";
 import * as os from "../lib/os.mjs";
 
@@ -31,7 +31,7 @@ const LIST = '[role="dialog"][aria-label="Jobs"]';
 /** "N more" in it, past three. */
 const MORE = `${LIST} button.more`;
 
-/** The part files of clips being made (`.<name>.part`), in the clips' folder or anywhere in the app's data. */
+/** The part files of clips being made (`.<name>.part`), anywhere in the app's data. */
 function partFiles() {
   const found = [];
   const walk = (dir) => {
@@ -41,7 +41,7 @@ function partFiles() {
       else if (entry.name.startsWith(".") && entry.name.endsWith(".part")) found.push(at);
     }
   };
-  for (const dir of new Set([clipsDir(), ...dataDirs()])) if (existsSync(dir)) walk(dir);
+  for (const dir of dataDirs()) if (existsSync(dir)) walk(dir);
   return found;
 }
 
@@ -278,8 +278,8 @@ export default {
     const [site] = await app.addFiles([videos(dir).video]);
     await ctx.quit();
     const title = "A stream with chat";
-    // Kept videos are beside the downloads' work folder (Paths::media): in
-    // the local data on Windows, not the roaming data the library is in.
+    // Kept videos are in their VOD's folder (Paths::vod_home): in the local
+    // data on Windows, not the roaming data the library is in.
     const kept = keptVideo(site.id, "mp4");
     makeSiteVod(site.id, "twitch", TWITCH_VOD, {
       title,

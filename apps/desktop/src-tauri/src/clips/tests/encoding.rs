@@ -518,5 +518,5 @@ fn a_clip_within_another_of_a_lower_quality_is_cut_from_the_vods_footage() {
     let runs = app.ffmpeg.runs();
     let encode = runs.iter().rfind(|args| args.iter().any(|a| a == "-crf")).expect("an encode");
     let input = encode.iter().skip_while(|a| *a != "-i").nth(1).expect("its input");
-    assert!(Path::new(input).starts_with(app.paths().source_footage()), "cut from {input}");
+    assert!(Path::new(input).starts_with(app.paths().vod_home(vod.id).footage()), "cut from {input}");
 }

@@ -14,7 +14,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 import { MINUTE, SAVED, until } from "../lib/app.mjs";
-import { dataDirs, keptVideo, libraryPath, recordVideo } from "../lib/data.mjs";
+import { dataDirs, keptVideo, libraryPath, recordVideo, vodHome } from "../lib/data.mjs";
 import { videos } from "../lib/fixtures.mjs";
 
 /** How long the old VOD's work won't stop: past the add's wait, short of the sweep's after it. */
@@ -35,13 +35,13 @@ function rows() {
 
 /** A file of each kind erase_source deletes for VOD `id`, by the names the app gives them. */
 function filesOf(id) {
-  const local = dataDirs().at(-1);
+  const home = vodHome(id);
   return [
-    path.join(local, "work", `${id}.info.json`),
+    path.join(dataDirs().at(-1), "work", `${id}.info.json`),
     keptVideo(id, "mp4"),
-    path.join(local, "thumbs", `${id}.jpg`),
-    path.join(local, "peaks", `${id}.peaks`),
-    path.join(local, "footage", `${id}-0-5000.mkv`),
+    path.join(home, "thumbs", `${id}.jpg`),
+    path.join(home, "peaks", `${id}.peaks`),
+    path.join(home, "footage", `${id}-0-5000.mkv`),
   ];
 }
 

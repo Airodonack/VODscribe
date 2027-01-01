@@ -24,10 +24,11 @@ fn a_video_deleted_while_its_storyboard_is_made_is_deleted() {
         N.fetch_add(1, Ordering::Relaxed)
     ));
     let paths = vodscribe_core::Paths::new(&root);
-    std::fs::create_dir_all(paths.media()).unwrap();
-    let db = Db::open(&paths.db()).unwrap();
+    paths.ensure().unwrap();
+    let db = Db::open_in(&paths).unwrap();
     let id = vodscribe_core::testkit::library::add_site_vod(&db, "youtube", "x", "t", 60.0).id;
-    let kept = db.files().source_video(id, "mp4");
+    let kept = paths.source_video(id, "mp4");
+    std::fs::create_dir_all(kept.parent().unwrap()).unwrap();
     std::fs::write(&kept, b"video").unwrap();
     db.set_media_path(id, Some(&kept.to_string_lossy())).unwrap();
     let db = std::sync::Mutex::new(db);
@@ -141,7 +142,7 @@ fn a_files_storyboard_is_named_by_its_vod_and_path() {
     let name = a.file_name().unwrap().to_str().unwrap();
     assert_eq!(vod_of(name), Some(7));
     // FNV-1a's own check value: the name mustn't change between versions.
-    assert_eq!(paths.source_storyboard(7, Path::new("a")), paths.storyboards().join("7-af63dc4c8601ec8c.sb"));
+    assert_eq!(paths.source_storyboard(7, Path::new("a")), paths.shared().storyboards().join("7-af63dc4c8601ec8c.sb"));
     assert_eq!(vod_of("7-1.peaks"), None);
     assert_eq!(vod_of("2024-game.sb"), None, "a file of another program's");
 }
@@ -295,8 +296,7 @@ fn an_edits_timeline_shows_its_pieces_footage_at_the_edits_time() {
 fn a_footage_section_has_its_own_storyboard_and_shows_its_vods_moments() {
     let app = TestApp::new();
     let vod = app.add_site_vod("youtube", "x", "Their stream", 120.0);
-    let section =
-        app.paths().source_footage().join(format!("{}.mkv", vodscribe_core::footage::section_stem(vod.id, 9.0, 39.0)));
+    let section = app.paths().source_footage(vod.id, &vodscribe_core::footage::section_stem(vod.id, 9.0, 39.0));
     Media { container: "matroska".into(), ..Media::video(30.0) }.write(&section);
     app.invoke("set_view", json!({ "view": vod_doc(vod.id) })).unwrap();
     board_of(&app, vod.id, &section);
@@ -314,7 +314,7 @@ fn a_storyboard_asked_for_while_the_vods_others_are_made_is_made_after_them() {
     let vod = app.add_site_vod("youtube", "x", "Their stream", 120.0);
     let section = |from: f64, to: f64| {
         let name = vodscribe_core::footage::section_stem(vod.id, from, to);
-        let path = app.paths().source_footage().join(format!("{name}.mkv"));
+        let path = app.paths().source_footage(vod.id, &name);
         Media { container: "matroska".into(), ..Media::video(to - from) }.write(&path);
         path
     };
@@ -421,8 +421,7 @@ fn a_deleted_kept_video_takes_its_storyboard_and_the_others_stay() {
     let kept = app.paths().source_video(vod.id, "mp4");
     Media::video(120.0).write(&kept);
     app.db().set_media_path(vod.id, Some(&kept.to_string_lossy())).unwrap();
-    let section =
-        app.paths().source_footage().join(format!("{}.mkv", vodscribe_core::footage::section_stem(vod.id, 9.0, 39.0)));
+    let section = app.paths().source_footage(vod.id, &vodscribe_core::footage::section_stem(vod.id, 9.0, 39.0));
     Media { container: "matroska".into(), ..Media::video(30.0) }.write(&section);
     app.invoke("set_view", json!({ "view": vod_doc(vod.id) })).unwrap();
     let (video_board, section_board) = (board_of(&app, vod.id, &kept), board_of(&app, vod.id, &section));
@@ -685,10 +684,9 @@ fn a_site_vods_picture_is_left_alone_by_the_storyboard_of_its_kept_video() {
         app.add_site_vod("peertube", "without", "Their other stream", 60.0),
         app.add_site_vod("peertube", "bare", "Their third stream", 60.0),
     );
-    let thumbs = app.paths().thumbs();
-    std::fs::create_dir_all(&thumbs).unwrap();
     let name = format!("{}-5.jpg", with.id);
-    std::fs::write(thumbs.join(&name), b"the site's picture").unwrap();
+    std::fs::create_dir_all(app.paths().vod_home(with.id).thumbs()).unwrap();
+    std::fs::write(app.paths().source_thumb(&name), b"the site's picture").unwrap();
     app.db().set_thumb(with.id, &name).unwrap();
     let keep = |vod: &vodscribe_core::db::Vod, media: &Media| {
         let kept = app.paths().source_video(vod.id, "mp4");
@@ -886,7 +884,7 @@ fn a_section_shows_nothing_before_its_first_keyframe_nor_past_its_end() {
     let app = TestApp::new();
     let vod = app.add_site_vod("youtube", "x", "Their stream", 120.0);
     let stem = vodscribe_core::footage::section_stem(vod.id, 9.0, 39.0);
-    let section = app.paths().source_footage().join(format!("{stem}.mkv"));
+    let section = app.paths().source_footage(vod.id, &stem);
     Media { container: "matroska".into(), ..Media::video(30.0) }.write(&section);
     app.invoke("set_view", json!({ "view": vod_doc(vod.id) })).unwrap();
     board_of(&app, vod.id, &section);
@@ -995,8 +993,9 @@ fn a_files_old_picture_stays_until_the_library_names_the_new_one() {
     let named = || app.db().vod(vod.id).unwrap().unwrap().thumb.unwrap();
     let old = named();
     let pictures = || -> Vec<String> {
-        let names = std::fs::read_dir(app.paths().thumbs()).unwrap();
-        names.map(|e| e.unwrap().file_name().into_string().unwrap()).filter(|n| n.ends_with(".jpg")).collect()
+        let files = app.in_homes(|home| home.thumbs());
+        let names = files.iter().map(|f| f.file_name().unwrap().to_str().unwrap().to_owned());
+        names.filter(|n| n.ends_with(".jpg")).collect()
     };
     assert_eq!(pictures(), [old.as_str()]);
     let library = app.db();

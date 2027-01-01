@@ -30,12 +30,14 @@
 //!   left as 0.7.1 wrote it and the clip is read from there
 //!   (`db::clip_file_of`): a first start isn't held up copying them all.
 //! - Not where the row says, or where `settle` doesn't take files from, it's
-//!   looked for in this library's folder of its kind by its name (a library
-//!   copied or moved: the rows say the old folder). This library's own copy
-//!   is taken over the other's, so a copied library holds each file once.
+//!   looked for in this library's shared folder of its kind by its name (a
+//!   library copied or moved: the rows say the old folder). This library's own
+//!   copy is taken over the other's, so a copied library holds each file once.
 //!   Not one the row has in this library or in 0.7.1's clip folder: gone from
-//!   one of these folders, it isn't one of its name in another. A received
-//!   file still where it arrived is looked for in that folder (`waiting_here`).
+//!   one of these folders, it isn't one of its name in another. Nor one the
+//!   row has in the folder of its own: it's there here too, or gone, and one
+//!   of its name in the shared folder is someone else's. A received file still
+//!   where it arrived is looked for in that folder (`waiting_here`).
 //! - Nowhere, the row forgets it, as the app does a file gone missing; a
 //!   clip's or an edit's row is left as it was, so the app sees its file
 //!   gone, as before 0.7.2 (`forget_gone_clips`). Not known to be gone (its
@@ -50,6 +52,15 @@
 //! Any other, as one still where files received from another app's drop
 //! arrive, waits there as long as another file is in its place, which may be
 //! someone's own.
+//!
+//! A VOD or edit with a folder of its own (`homes`) had its files built there
+//! from the start, and they stay: only a version from before 0.7.5, opened on
+//! this library since, moves its video and clips to the shared folders, where
+//! it builds them, and records them there; they come back the same way. Till
+//! one can (another program has it open), it's read from there
+//! (`db::moved_or_built`), and deleted there (`VideoLeft::Moved`). Where a file
+//! is in the row's own folder already, that version took someone's in the
+//! shared one for it, by its name, and that one stays.
 //!
 //! Files are taken only from those folders. A row naming any other (a
 //! library from someone else, a network path) is left as it was, its path
@@ -81,8 +92,9 @@ enum Placed {
 }
 
 /// A kind of file a row records: how its rows are read (id, its VOD's id,
-/// the old column, the extension), where its files go, and how a row is
-/// written once its file is there.
+/// the old column, the extension), the shared folder versions before 0.7.5
+/// have its files in, where each goes, and how a row is written once its
+/// file is there.
 struct Kind {
     what: &'static str,
     rows: &'static str,
@@ -106,7 +118,7 @@ const KINDS: [Kind; 5] = [
         what: "kept video",
         rows: "SELECT id, id, media_path, video_ext FROM vods
                WHERE media_path IS NOT NULL OR video_ext IS NOT NULL",
-        folder: crate::Paths::media,
+        folder: |p| p.shared().media(),
         built: |p, id, _, ext| p.source_video(id, ext),
         write: "UPDATE vods SET video_ext = ?2, media_path = ?3 WHERE id = ?1",
     },
@@ -114,7 +126,7 @@ const KINDS: [Kind; 5] = [
         what: "received file",
         rows: "SELECT id, id, source_path, received_ext FROM vods
                WHERE source_path IS NOT NULL OR received_ext IS NOT NULL",
-        folder: crate::Paths::received,
+        folder: |p| p.shared().received(),
         built: |p, id, _, ext| p.source_received(id, ext),
         write: "UPDATE vods SET received_ext = ?2, source_path = ?3 WHERE id = ?1",
     },
@@ -131,7 +143,7 @@ const KINDS: [Kind; 5] = [
         // file is: `Paths::clip_make`.)
         rows: "SELECT clip_id, coalesce(make, 0), file_path, file_ext FROM renders
                WHERE file_path IS NOT NULL OR file_ext IS NOT NULL",
-        folder: crate::Paths::clips,
+        folder: |p| p.shared().clips(),
         built: |p, id, make, ext| p.clip_make(id, make, ext),
         write: "UPDATE renders SET file_ext = ?2, file_path = ?3 WHERE clip_id = ?1",
     },
@@ -165,7 +177,7 @@ fn step(files: &crate::Paths, kind: &Kind, (id, vod_id, old, ext): &Row, own: &[
             Step::Forget
         }
         // A file of the user's own stays where it is, its path kept.
-        (Some(old), _) if kind.what == "received file" && !received(files, Path::new(old)) => Step::Leave,
+        (Some(old), _) if kind.what == "received file" && !received(files, *id, Path::new(old)) => Step::Leave,
         (Some(old), _) => Step::Move(old.clone()),
     }
 }
@@ -239,7 +251,7 @@ pub fn settle(db: &Db) -> Result<()> {
                             // seen as gone (`db::clip_file_of`), in a folder
                             // that's there, as the clip bar looks for one.
                             (Placed::Gone | Placed::Kept, _) if kind.what == "file" => {
-                                std::fs::create_dir_all(files.clips())?;
+                                std::fs::create_dir_all(files.clip_home(id).clips())?;
                                 keep(&old)?;
                             }
                             (Placed::Gone, _) => {
@@ -262,9 +274,11 @@ pub fn settle(db: &Db) -> Result<()> {
 }
 
 /// Links a crash cut short (`place`, `<name>.settling`), in the folders
-/// files are put in.
+/// files are put in, all but those VODs and edits have of their own: there,
+/// `place` takes one away as it comes to the same row again.
 fn remove_leftovers(files: &crate::Paths) {
-    for dir in [files.work(), files.media(), files.received(), files.clips()] {
+    let shared = files.shared();
+    for dir in [shared.media(), shared.received(), shared.clips(), files.work()] {
         for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
             let path = entry.path();
             if path.extension().is_some_and(|e| e == "settling") && entry.file_type().is_ok_and(|t| t.is_file()) {
@@ -306,9 +320,15 @@ fn settle_file(
     // (The app writes none without one: whoever's it is, it's not to be forgotten.)
     let Some(ext) = ext else { return Ok((Placed::Kept, None)) };
     let to = built(&ext);
+    // The row's own is there, in its own folder: one of the same name in the
+    // shared one is someone else's.
+    let shared = (kind.folder)(files);
+    if to != old && to.is_file() && to.file_name().is_some_and(|name| old == shared.join(name)) {
+        return Ok((Placed::There, Some((ext, to))));
+    }
     // Clips and edits only: 0.7.1 made nothing else there.
     let clips = files.old_clips.as_deref().filter(|_| kind.what == "file");
-    let placed = place(old, &(kind.folder)(files), &to, own == Some(ext.as_str()), &files.local, clips)?;
+    let placed = place(old, &shared, &to, own == Some(ext.as_str()), &files.local, clips)?;
     if kind.what == "received file" && matches!(placed, Placed::There) {
         one_name(old, &to, files)?;
     }
@@ -321,15 +341,22 @@ fn settle_file(
 /// by its name if `old` is in neither. Over a file at `to` only if that's the
 /// row's (`own`).
 fn place(old: &Path, folder: &Path, to: &Path, own: bool, library: &Path, clips: Option<&Path>) -> Result<Placed> {
+    // One a crash left as this row's file was linked, whatever is done now.
+    let part = to.with_extension("settling");
+    let _ = std::fs::remove_file(&part);
     // Not even looked at elsewhere (a network path would be reached).
     let in_library = may_take(old, library);
     let in_clips = !in_library && clips.is_some_and(|dir| may_take(old, dir));
     let from = if in_library || in_clips {
         Some(old.to_path_buf())
     } else {
-        // By its name, if that isn't one the library gives: this row's would be `to`.
-        let here = old.file_name().map(|name| folder.join(name));
-        here.filter(|p| p != to && !named_for_an_id(p) && may_take(p, library))
+        // By its name, if that isn't one the library gives another row: where
+        // this one has a folder of its own, 0.7.3 may have moved it from there
+        // to the shared one (not if it's recorded in its own).
+        let in_its_own = to.strip_prefix(library).is_ok_and(|own| old.ends_with(own));
+        let here = old.file_name().filter(|_| !in_its_own).map(|name| folder.join(name));
+        let others = |p: &Path| named_for_an_id(p) && p.file_name() != to.file_name();
+        here.filter(|p| p != to && !others(p) && may_take(p, library))
     };
     let Some(from) = from.filter(|p| p.is_file()) else {
         return Ok(if to.is_file() {
@@ -362,8 +389,6 @@ fn place(old: &Path, folder: &Path, to: &Path, own: bool, library: &Path, clips:
     // Linked under a name of its own first, then put in place, so a file
     // there already is replaced in one step (and a link a crash left is
     // removed at the next start: `remove_leftovers`).
-    let part = to.with_extension("settling");
-    let _ = std::fs::remove_file(&part);
     if hard_link(&from, &part).is_err() {
         return Ok(Placed::Kept);
     }
@@ -447,7 +472,7 @@ pub(crate) fn named_inside(path: &Path, dir: &Path) -> bool {
 
 /// A path's name as the filesystem compares it: without regard to case on
 /// Windows and macOS.
-fn name_of(name: &std::ffi::OsStr) -> String {
+pub(crate) fn name_of(name: &std::ffi::OsStr) -> String {
     let name = name.to_string_lossy();
     if cfg!(any(windows, target_os = "macos")) { name.to_lowercase() } else { name.into_owned() }
 }
@@ -552,13 +577,49 @@ fn waiting_here(db: &Db, id: i64, old: &Path) -> Result<Option<PathBuf>> {
     Ok(added.is_some_and(|added| written <= added + 2).then_some(here))
 }
 
-/// Whether the file a VOD's row recorded at `old` is one received from
-/// another app's drop: in this library's folder for them, or (the library
-/// moved) in a folder of that name, its file now in this library's. One on
-/// another computer isn't looked for there: it's only the row's to name.
-fn received(files: &crate::Paths, old: &Path) -> bool {
-    let folder = files.received();
-    if may_take(old, &folder) {
+/// At start: deletes what's left in their own folders of the VODs removed
+/// since the last (`Db::removed_vods`): the picture, kept video and received
+/// file of each, by the names they have there. A version from before 0.7.5
+/// leaves the picture and the received file, as it looks for them in the
+/// shared folders, and a power cut may bring back any; no row names them, and
+/// a whole video or received file no row names is otherwise taken for
+/// someone's own, and stays.
+///
+/// Never a file a VOD was added from, nor through a link. A VOD some of
+/// whose files can't be deleted yet (on Windows, something has one open), or
+/// whose folder is reached through a link, is left to the next start.
+pub fn finish_removed(db: &Db) -> Result<()> {
+    let files = db.files();
+    for removed in db.removed_vods()? {
+        let id = removed.id;
+        // (An id is never given again; these are deleted for good.)
+        if db.vod(id)?.is_none() {
+            let Some(home) = files.own_home(&removed.folder) else { continue };
+            files.set_vod_home(id, Some(removed.folder));
+            let mut left = crate::thumbs::files(&home.thumbs(), id);
+            left.extend(removed.video_ext.map(|ext| files.source_video(id, &ext)));
+            left.extend(removed.received_ext.map(|ext| files.source_received(id, &ext)));
+            left.retain(|file| std::fs::symlink_metadata(file).is_ok_and(|m| m.is_file()));
+            let theirs = crate::pipeline::sources_among(db, left.iter().map(PathBuf::as_path))?;
+            left.retain(|file| !theirs.contains(file));
+            if !crate::trash::take(files, id, &left).is_empty() {
+                continue;
+            }
+            files.remove_emptied(id);
+        }
+        db.forget_removed(id)?;
+    }
+    Ok(())
+}
+
+/// Whether the file VOD `vod_id`'s row recorded at `old` is one received from
+/// another app's drop: in this library's folders for them (the VOD's own, or
+/// the shared one, where it arrived), or (the library moved) in a folder of
+/// that name, its file now in one of this library's. One on another computer
+/// isn't looked for there: it's only the row's to name.
+fn received(files: &crate::Paths, vod_id: i64, old: &Path) -> bool {
+    let folders = [files.vod_home(vod_id).received(), files.shared().received()];
+    if folders.iter().any(|folder| may_take(old, folder)) {
         return true;
     }
     let named = |p: Option<&Path>, name: &str| p.and_then(|p| p.file_name()).is_some_and(|n| n == name);
@@ -567,7 +628,7 @@ fn received(files: &crate::Paths, old: &Path) -> bool {
         && named(parent.and_then(|p| p.parent()), "media")
         && !crate::local::is_remote(old)
         && !old.is_file()
-        && old.file_name().is_some_and(|name| folder.join(name).is_file())
+        && old.file_name().is_some_and(|name| folders.iter().any(|folder| folder.join(name).is_file()))
 }
 
 #[cfg(test)]

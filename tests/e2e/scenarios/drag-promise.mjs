@@ -42,7 +42,7 @@ import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
 import { MINUTE, resizeInner, SAVED, until } from "../lib/app.mjs";
-import { clipsDir, dataDirs, ffmpegAside } from "../lib/data.mjs";
+import { dataDirs, ffmpegAside } from "../lib/data.mjs";
 import {
   FINISHED_ONLY_MAC_NAME,
   clearDropped,
@@ -200,9 +200,10 @@ exec '${real}' "$@"
       const stretchFrom = (start) => Math.min(...cuts.filter((c) => c > start + 0.01)) - start;
       // The app's clip files, and the names they're handed out by beside them
       // (all in its data); on macOS only those written since this began.
-      const clipDirs = [...new Set([clipsDir(), ...dataDirs()])];
       const appFiles = () =>
-        clipDirs.flatMap(filesUnder).filter((f) => /\.(mov|mp4)(\.part)?$/.test(f) && (!mac || mtimeOf(f) >= started));
+        dataDirs()
+          .flatMap(filesUnder)
+          .filter((f) => /\.(mov|mp4)(\.part)?$/.test(f) && (!mac || mtimeOf(f) >= started));
       /** Whether `file` dropped is whole: Dolphin's copy is renamed into place
        *  once written; Nautilus copies ours in as it goes, so it's whole at our size. */
       const whole = (file) => {
@@ -843,10 +844,11 @@ async function onWindows(app, ctx) {
     `Add-Type -TypeDefinition (Get-Content -Raw '${source}') -OutputAssembly '${ffmpeg}' -OutputType ConsoleApplication`,
   ]);
   encodes("slow");
-  // The clips folder (in the local data), as it was: what the test adds there goes after.
-  const clips = clipsDir();
+  // The videos in the app's data, as they were: what the test adds there goes after.
   const appFiles = () =>
-    [...filesUnder(clips), ...filesUnder(dataDirs()[0])].filter((f) => /\.(mov|mp4)(\.part)?$/.test(f));
+    dataDirs()
+      .flatMap(filesUnder)
+      .filter((f) => /\.(mov|mp4)(\.part)?$/.test(f));
   const had = new Set(appFiles());
   let target = null;
   let taker = null;

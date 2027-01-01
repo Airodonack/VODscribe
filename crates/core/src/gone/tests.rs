@@ -12,7 +12,7 @@ use crate::testkit::TempDir;
 fn library_and_file(name: &str) -> (TempDir, Paths, PathBuf) {
     let dir = TempDir::new("gone");
     let paths = Paths::new(dir.join("data"));
-    fs::create_dir_all(paths.clips()).unwrap();
+    fs::create_dir_all(paths.shared().clips()).unwrap();
     let file = dir.join("Videos").join(name);
     fs::create_dir_all(file.parent().unwrap()).unwrap();
     fs::write(&file, "a video").unwrap();

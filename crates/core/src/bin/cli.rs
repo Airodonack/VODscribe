@@ -28,7 +28,7 @@ fn main() -> Result<()> {
         ["add" | "add-file", source] => {
             let yt_dlp = tools::find_yt_dlp(&paths.bin());
             let ffmpeg = tools::find_ffmpeg(&paths.bin()).context("ffmpeg not found")?;
-            let mut db = Db::open(&paths.db())?;
+            let mut db = Db::open_in(&paths)?;
             let vod = if args[0] == "add-file" {
                 // A file on this computer, transcribed where it is.
                 let info = vodscribe_core::local::probe(&ffmpeg, std::path::Path::new(source), &cancel)?;
@@ -79,7 +79,7 @@ fn main() -> Result<()> {
             // An annotations file (and its chat: the one given, or the one beside it).
             let chat = rest.first().map(std::path::Path::new);
             let (annotations, chat) = vodscribe_core::annotations::read(std::path::Path::new(file), chat)?;
-            let db = Db::open(&paths.db())?;
+            let db = Db::open_in(&paths)?;
             let (vod, created) = db.import_annotations(&annotations, chat.as_deref())?;
             println!("#{} {} ({})", vod.id, vod.info.title, if created { "added" } else { "updated" });
         }
@@ -122,12 +122,12 @@ fn main() -> Result<()> {
             }
         }
         ["list"] => {
-            for v in Db::open(&paths.db())?.vods()? {
+            for v in Db::open_in(&paths)?.vods()? {
                 println!("#{} [{:?}] {} — {}", v.id, v.status, v.info.title, v.info.url);
             }
         }
         ["search", query @ ..] => {
-            let r = Db::open(&paths.db())?.search(&query.join(" "), &Default::default(), 50)?;
+            let r = Db::open_in(&paths)?.search(&query.join(" "), &Default::default(), 50)?;
             for h in r.hits {
                 let text: String =
                     h.parts.iter().map(|p| if p.hit { format!("[{}]", p.text) } else { p.text.clone() }).collect();
@@ -142,7 +142,7 @@ fn main() -> Result<()> {
             println!("{} levels ({:.0} s)", levels.len(), levels.len() as f64 / peaks::RATE as f64);
         }
         ["transcript", id] => {
-            for s in Db::open(&paths.db())?.segments(id.parse()?)? {
+            for s in Db::open_in(&paths)?.segments(id.parse()?)? {
                 println!("{:>8.1}  {}", s.start, s.text);
             }
         }

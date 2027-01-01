@@ -854,7 +854,7 @@ fn download(ctx: &mut Ctx, vod: &Vod, stretch: &Stretch, flag: &AtomicBool, prog
     // file or kept video only if all of it is asked for and there's none of it
     // as it is (the page reads theirs, and a minute of hours mustn't wait for
     // it). Only a stop fails the stage.
-    let peaks = ctx.paths.peaks();
+    let peaks = ctx.paths.vod_home(vod.id).peaks();
     let (path, at) = match &found {
         pipeline::Source::Section { path, start, .. } => (path, Some(*start)),
         pipeline::Source::Whole { path, downloaded } => {

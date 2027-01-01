@@ -73,15 +73,11 @@ fn idle(app: &TestApp) {
     eventually("the clips' queue done", || app.state().clips.listed() == (None, Vec::new()));
 }
 
-/// What's in the library's clips folder (clips' files and their names'
+/// What's in the library's folders of clips' files (those and their names'
 /// folders), by name.
 fn clips_folder(app: &TestApp) -> Vec<String> {
-    let mut names: Vec<_> = std::fs::read_dir(app.paths().clips())
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|e| e.file_name().to_string_lossy().into_owned())
-        .collect();
+    let files = app.in_homes(|home| home.clips());
+    let mut names: Vec<_> = files.iter().map(|f| f.file_name().unwrap().to_string_lossy().into_owned()).collect();
     names.sort();
     names
 }
@@ -729,7 +725,8 @@ fn a_clip_on_a_drive_that_is_away_is_not_said_to_be_gone() {
         let app = TestApp::new();
         let vod = app.add_video_file("Day 3.mp4", 60.0);
         let clip = app.make_clip(vod.id, "0:10", "0:20");
-        let (folder, away) = (app.paths().clips(), app.paths().clips().with_file_name("clips away"));
+        let folder = app.paths().clip_home(clip.id).clips();
+        let away = folder.with_file_name("clips away");
         std::fs::rename(&folder, &away).unwrap();
         if left_empty {
             std::fs::create_dir(&folder).unwrap();
@@ -881,7 +878,8 @@ fn clips_on_a_drive_that_is_away_stay() {
         let vod = app.add_video_file("Day 3.mp4", 60.0);
         let clip = app.make_clip(vod.id, "0:10", "0:20");
         // The clips folder's drive unplugged, and plugged back in after.
-        let (folder, away) = (app.paths().clips(), app.paths().clips().with_file_name("clips away"));
+        let folder = app.paths().clip_home(clip.id).clips();
+        let away = folder.with_file_name("clips away");
         std::fs::rename(&folder, &away).unwrap();
         if left_empty {
             std::fs::create_dir(&folder).unwrap();
@@ -915,6 +913,46 @@ fn clips_whose_files_did_not_come_with_the_library_stay_and_can_be_made_again() 
     let again = app.make_clip(vod.id, "0:10", "0:20");
     assert_eq!(again.id, without.id, "another clip of it");
     assert!(has_file(&again), "not made again");
+}
+
+/// Clips 0.7.3 moved to the shared folder, which can't be moved back yet at
+/// the start (Windows moves no file another program has open; here a folder
+/// that can't be written to holds them), stay on their bar, their files where
+/// they are. One deleted then takes its file with it (clips.rs `own_file`);
+/// the next start moves the other back.
+#[cfg(unix)]
+#[test]
+fn clips_that_cannot_be_moved_back_yet_stay_on_their_bar() {
+    use std::os::unix::fs::PermissionsExt;
+    let app = TestApp::new();
+    let vod = app.add_video_file("Day 3.mp4", 60.0);
+    let clips = [("0:10", "0:20"), ("0:30", "0:40")].map(|(from, to)| app.make_clip(vod.id, from, to));
+    let folder = app.quit();
+    let shared = folder.paths().shared().clips();
+    std::fs::create_dir_all(&shared).unwrap();
+    let conn = library::beside(&folder.paths().db());
+    let moved = clips.each_ref().map(|clip| {
+        let to = shared.join(file_of(clip).file_name().unwrap());
+        std::fs::rename(file_of(clip), &to).unwrap();
+        let sql = "UPDATE renders SET file_path = ?2 WHERE clip_id = ?1";
+        conn.execute(sql, (clip.id, to.to_string_lossy().into_owned())).unwrap();
+        to
+    });
+    drop(conn);
+    let mode = |m| std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(m)).unwrap();
+    mode(0o555);
+    let app = TestApp::on(folder);
+    back_in_the_window(&app, json!({ "vodId": vod.id }));
+    // Let go before anything can fail: the test's folder is deleted with it.
+    mode(0o755);
+    let [kept, deleted] = clips.each_ref().map(|clip| clip.id);
+    assert_eq!(pills(&app, vod.id), [kept, deleted]);
+    assert_eq!([kept, deleted].map(|id| file_of(&app.clip(id).unwrap())), moved);
+    delete(&app, deleted);
+    assert_eq!(moved.each_ref().map(|file| file.is_file()), [true, false], "the clip deleted left its file");
+    let app = TestApp::on(app.quit());
+    assert_eq!(file_of(&app.clip(kept).unwrap()), file_of(&clips[0]));
+    assert!(file_of(&clips[0]).is_file() && !moved[0].exists(), "not moved back");
 }
 
 /// A clip whose file went outside the app is a step of its own: undone, it
@@ -1188,6 +1226,33 @@ fn a_cut_clip_pasted_comes_back_with_its_file() {
     }
 }
 
+/// So it does on the clip bar of an edit no clip was made on before, whose
+/// folder has none for clips' files yet (core fresh.rs `copy`: "The folder it
+/// goes in is made here"): the same frames, and the same picture. The cut
+/// clip then goes with its file, and this one is all that's left of it.
+#[test]
+fn a_cut_clip_pasted_on_a_new_edit_s_bar_has_its_file_and_picture() {
+    let app = TestApp::new();
+    let vod = app.add_video_file("Day 3.mp4", 60.0);
+    let clip = app.make_clip(vod.id, "0:10", "0:20");
+    let other = app.make_clip(vod.id, "0:30", "0:40");
+    let edit = app.edit_of(&[(vod.id, 0.0, 10.0)]);
+    let paths = app.paths();
+    assert!(!paths.clip_home(edit).clips().exists(), "its folder is there, so nothing's at stake");
+    let media = app.clip_media(&clip);
+    let picture = std::fs::read(paths.clip_thumb(clip.id)).unwrap();
+    ctrl_x(&app, &[clip.id]);
+    // Made again, it would fail.
+    app.ffmpeg.fails_at(0.5, "the source broke off");
+    let [id] = ctrl_v(&app, json!({ "kind": "edit", "id": edit }))[..] else { panic!("pasted not one") };
+    assert_eq!(app.clip_media(&app.made(id)), media);
+    assert_eq!(std::fs::read(paths.clip_thumb(id)).ok(), Some(picture));
+    ctrl_c(&app, &[other.id]);
+    app.threads_done();
+    assert!(!file_of(&clip).exists(), "the cut clip's file left");
+    assert_eq!(app.clip_media(&app.made(id)), media, "the pasted clip's file went with it");
+}
+
 /// A cut clip pasted gets a file of its own, which stays when the cut clip
 /// goes with its file at the next copy (0.7.3: "so Ctrl+V brings it back at
 /// once"; clipboard.rs: "pasted, as it was, its copy gets a copy of the file
@@ -1315,7 +1380,7 @@ fn a_paste_canceled_as_its_file_is_copied_stops() {
     let clip = app.make_clip(vod.id, "0:10", "0:20");
     let media = app.clip_media(&clip);
     let of = next_id(&app);
-    let out = app.paths().clip_make(of, 1, "mp4");
+    let out = next_file(&app, &clip);
     let copying = Gate::new();
     hold_at(At::Copying, &out, &copying);
     ctrl_c(&app, &[clip.id]);
@@ -1347,7 +1412,7 @@ fn a_paste_changed_as_its_file_is_copied_keeps_the_copy_and_one_deleted_leaves_n
     app.made(clip.id);
     ctrl_c(&app, &[clip.id]);
     let paste_held = || {
-        let out = app.paths().clip_make(next_id(&app), 1, "mp4");
+        let out = next_file(&app, &clip);
         let copying = Gate::new();
         hold_at(At::Copying, &out, &copying);
         let [id] = ctrl_v(&app, json!({ "kind": "vod", "id": vod.id }))[..] else { panic!("pasted not one") };
@@ -1373,6 +1438,11 @@ fn a_paste_changed_as_its_file_is_copied_keeps_the_copy_and_one_deleted_leaves_n
 /// The id the next clip gets.
 fn next_id(app: &TestApp) -> i64 {
     app.db().next_clip_id().unwrap()
+}
+
+/// Where the next clip's file goes, made on the bar `clip` is on: beside its.
+fn next_file(app: &TestApp, clip: &Clip) -> std::path::PathBuf {
+    Path::new(clip.file_path.as_deref().unwrap()).with_file_name(format!("{}-1.mp4", next_id(app)))
 }
 
 /// The same for a paste that had its file, undone and redone: back with none
@@ -1798,7 +1868,7 @@ fn a_library_set_aside_keeps_its_clip_files_at_the_next_start() {
     let paths = folder.paths();
     let aside = vodscribe_core::Paths::new(vodscribe_core::db::set_aside(&paths).unwrap());
     let fresh = Db::open_in(&paths).unwrap();
-    tidy_at_start(&paths, &fresh).unwrap();
+    tidy_at_start(&paths, &paths.folders(), &fresh).unwrap();
     let kept = aside.local.join(file.strip_prefix(&paths.local).unwrap());
     assert!(kept.is_file(), "the set-aside library's clip file wasn't kept");
     assert!(!file.exists(), "left where the new library's clip {} goes", clip.id);
@@ -1813,7 +1883,7 @@ fn a_file_that_could_not_be_deleted_goes_at_the_next_start() {
     use std::os::unix::fs::PermissionsExt;
     let dir = vodscribe_core::testkit::TempDir::new("leftovers");
     let paths = vodscribe_core::Paths::new(dir.to_path_buf());
-    let folder = paths.clips();
+    let folder = paths.shared().clips();
     std::fs::create_dir_all(&folder).unwrap();
     let (stuck, rewritten) = (folder.join("5.mp4"), folder.join("6.mp4"));
     std::fs::write(&stuck, b"clip").unwrap();
@@ -2065,7 +2135,7 @@ fn a_clip_cut_and_pasted_has_its_file_whole_after_a_power_cut() {
 fn a_library_s_list_of_leftovers_deletes_nothing_outside_its_clips() {
     let dir = vodscribe_core::testkit::TempDir::new("leftovers-outside");
     let paths = vodscribe_core::Paths::new(dir.join("library"));
-    std::fs::create_dir_all(paths.clips()).unwrap();
+    std::fs::create_dir_all(paths.shared().clips()).unwrap();
     let outside = dir.join("outside").join("notes.txt");
     std::fs::create_dir_all(outside.parent().unwrap()).unwrap();
     std::fs::write(&outside, b"the user's own file").unwrap();
@@ -2088,7 +2158,7 @@ fn a_clip_s_delete_follows_no_link_out_of_the_clips_folder() {
     use std::os::unix::fs::symlink;
     let dir = vodscribe_core::testkit::TempDir::new("names-linked");
     let paths = vodscribe_core::Paths::new(dir.join("library"));
-    std::fs::create_dir_all(paths.clips()).unwrap();
+    std::fs::create_dir_all(paths.shared().clips()).unwrap();
     let outside = dir.join("outside").join("id_ed25519");
     std::fs::create_dir_all(outside.parent().unwrap()).unwrap();
     std::fs::write(&outside, b"secret").unwrap();

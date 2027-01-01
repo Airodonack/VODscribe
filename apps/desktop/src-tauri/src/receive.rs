@@ -5,11 +5,11 @@
 //! a hidden folder of `received`. Each is written into the kept videos'
 //! folder, under `received/arriving` (`make_incoming`), as `<name>.part`,
 //! renamed once whole and added as a file (`vods::add_received`), which
-//! moves it to `received/<its VOD's id>`; meanwhile it's listed with the jobs
-//! ("Receiving", how far, and Cancel). Canceled or failed, nothing is left,
-//! but one received whole that can't be added now, though it might be another
-//! time (the library's disk is full, say). Without ffmpeg, which reads them,
-//! none is received.
+//! moves it to its VOD's folder (`Paths::source_received`); meanwhile it's
+//! listed with the jobs ("Receiving", how far, and Cancel). Canceled or
+//! failed, nothing is left, but one received whole that can't be added now,
+//! though it might be another time (the library's disk is full, say). Without
+//! ffmpeg, which reads them, none is received.
 //! The page hears ("received") the first file of each drop to be added, which
 //! it opens, as it opens the first file of a drop with paths; and each file
 //! that failed, or that an archive manager may have cut short, which it
@@ -148,7 +148,7 @@ fn part_of(path: &std::path::Path) -> std::path::PathBuf {
 #[cfg_attr(not(any(windows, target_os = "macos", target_os = "linux")), allow(dead_code))]
 pub(crate) fn make_incoming(paths: &vodscribe_core::Paths) -> std::io::Result<()> {
     let incoming = paths.received_incoming();
-    std::fs::create_dir_all(paths.received())?;
+    std::fs::create_dir_all(paths.shared().received())?;
     let ours = match std::fs::create_dir(&incoming) {
         Ok(()) => true,
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
@@ -166,7 +166,8 @@ pub(crate) fn make_incoming(paths: &vodscribe_core::Paths) -> std::io::Result<()
 /// made it (`make_incoming`), and it's no link, nor is the folder it's in
 /// (`own_folder`).
 fn own_incoming(paths: &vodscribe_core::Paths) -> bool {
-    own_folder(&paths.received()) && own_folder(&paths.received_incoming()) && paths.received_incoming_note().is_file()
+    let folders = [paths.shared().received(), paths.received_incoming()];
+    folders.iter().all(|dir| own_folder(dir)) && paths.received_incoming_note().is_file()
 }
 
 /// Removes what a crash or a quit left being received, and only what the
@@ -181,7 +182,7 @@ fn own_incoming(paths: &vodscribe_core::Paths) -> bool {
 /// Either folder a link to another (`own_folder`), nothing in it goes:
 /// they'd be the user's files.
 pub(crate) fn tidy(paths: &vodscribe_core::Paths) {
-    let received = paths.received();
+    let received = paths.shared().received();
     if !own_folder(&received) {
         return;
     }
@@ -501,7 +502,7 @@ mod taking {
                 tell_page(&self.app, Received::Failed { name: None, why: NO_FFMPEG });
                 return None;
             }
-            Some(state.paths.received())
+            Some(state.paths.shared().received())
         }
 
         fn incoming(&self, items: Vec<Item>) -> Vec<(Item, Destination)> {

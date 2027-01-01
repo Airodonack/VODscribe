@@ -789,7 +789,7 @@ fn a_clip_brings_the_chapters_and_highlights_in_it_on_the_same_moments() {
 
 /// A clip of a site's VOD is cut from a section of it downloaded into the
 /// footage folder (app `clips.rs`'s module doc: "or else a section of it
-/// downloaded into the footage folder"; CHANGELOG.md, 0.7.1: "Clips start
+/// downloaded into its footage folder"; CHANGELOG.md, 0.7.1: "Clips start
 /// as you pick them up." — "a site's is downloaded").
 #[test]
 fn a_clip_of_a_site_s_vod_is_cut_from_a_section_downloaded_for_it() {
@@ -798,11 +798,8 @@ fn a_clip_of_a_site_s_vod_is_cut_from_a_section_downloaded_for_it() {
     let clip = app.make_clip(vod.id, "1:00", "1:10");
     let media = app.clip_media(&clip);
     assert!(cut_from(&media, &vod.info.url, 60.0) && near(media.duration, 10.0), "made as {media:?}");
-    let sections: Vec<_> = std::fs::read_dir(app.paths().source_footage())
-        .unwrap()
-        .flatten()
-        .filter_map(|e| vodscribe_core::footage::section_of(&e.path()))
-        .collect();
+    let fetched = app.in_homes(|home| home.footage());
+    let sections: Vec<_> = fetched.iter().filter_map(|file| vodscribe_core::footage::section_of(file)).collect();
     assert!(
         sections.iter().any(|&(v, from, to)| v == vod.id && from <= 60.0 && to >= 70.0),
         "no section of 1:00-1:10 in the footage folder: {sections:?}"

@@ -54,7 +54,8 @@ fn left_by_071() -> (Folder, Old) {
 /// be linked in, as from another disk: a folder is where its link is made.
 fn on_another_disk() -> (TestApp, Old) {
     let (folder, old) = left_by_071();
-    std::fs::create_dir_all(folder.paths().clip_file(old.clip, "settling")).unwrap();
+    let link = folder.paths().shared().clips().join(format!("{}.settling", old.clip));
+    std::fs::create_dir_all(link).unwrap();
     let app = TestApp::on(folder);
     assert_eq!(file_of(&app.clip(old.clip).unwrap()), old.made, "not read where 0.7.1 made it");
     (app, old)
@@ -190,7 +191,7 @@ fn a_clip_read_from_another_disk_is_shown_by_a_name_and_deleted_leaves_its_file(
 fn a_clip_read_from_another_disk_is_made_again_in_the_library_and_071s_file_stays() {
     let (app, old) = on_another_disk();
     let again = file_of(&made_again(&app, old.clip));
-    assert!(again.starts_with(app.paths().clips()), "made at {}", again.display());
+    assert!(again.starts_with(app.paths().clip_home(old.clip).clips()), "made at {}", again.display());
     holds(&old.made, &old.media);
     delete(&app, old.clip);
     assert!(!again.exists(), "the library's own file stayed");

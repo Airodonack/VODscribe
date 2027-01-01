@@ -16,14 +16,17 @@
 //!   couldn't tell it from the app's, its library gone.
 //! - Symbolic links aren't followed. One in place of a folder of the app's
 //!   is refused (`blocked`), as what it leads to can't be deleted.
+//! - The folders VODs and edits have of their own (`homes`) are gone through
+//!   as they're found on the disk (`Paths::folders`): it's done before the
+//!   library, which says whose each is, is opened.
 //! - A clip's file another app was given stays, as when its clip is deleted
 //!   (`Db::clip_handed_out`): a project may use it. So does any file in the
 //!   clips folder the library doesn't say is its own to delete.
 //! - A library set aside as it wouldn't open can't be asked: its videos,
 //!   clips and work files stay.
-//! - What's in a newer version's folders (`Paths::newer_folders`), left when
+//! - What's in a newer version's folder (`Paths::newer_folders`), left when
 //!   its library was replaced by one from before it, stays: this version
-//!   can't tell a video or clip of the user's there from the app's.
+//!   can't tell a file of the user's there from the app's.
 //! - 0.7.1's clip folder (`Paths::old_clips`) isn't the app's own.
 //!
 //! Each is asked again just before its file is deleted (`Guard`). What
@@ -65,6 +68,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::Paths;
 use crate::db::{Db, VideoLeft, handed_out};
+use crate::homes::{Folders, Home};
 use crate::library::{inside, may_take, named_inside};
 
 /// Which folders and names `Erasure::find` knows, written with what's asked:
@@ -124,7 +128,7 @@ struct Erasure {
     /// The videos the library has as downloaded, or received from another
     /// app's drop.
     videos: HashSet<PathBuf>,
-    /// The files in the clips folder that go: those the library has as its
+    /// The files in the clips folders that go: those the library has as its
     /// clips' and edits', and those new ones replaced (`replaced`), none that
     /// another app was given.
     clips: HashSet<PathBuf>,
@@ -365,8 +369,8 @@ impl Erasure {
             stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<rusqlite::Result<_>>()?;
         for (id, ext, kept) in videos {
             erasure.videos.extend(ext.map(|ext| paths.source_video(id, &ext)));
-            // Where versions to 0.7.1 kept it, if it couldn't be moved since.
-            erasure.videos.extend(kept.map(PathBuf::from).filter(|f| may_take(f, &paths.media())));
+            // Where versions before 0.7.5 kept it, if it couldn't be moved since.
+            erasure.videos.extend(kept.map(PathBuf::from).filter(|f| may_take(f, &paths.shared().media())));
         }
         // Those the app was deleting, or downloading, as `pipeline::own_media`
         // has them.
@@ -375,6 +379,7 @@ impl Erasure {
         for id in left {
             match db.video_left(id)? {
                 Some(VideoLeft::Deleting(ext)) => erasure.videos.extend([paths.source_video(id, &ext)]),
+                Some(VideoLeft::Moved(name)) => erasure.videos.extend([paths.source_video_moved(&name)]),
                 Some(VideoLeft::Downloading(placed)) => {
                     erasure.videos.extend(placed.map(|ext| paths.source_video(id, &ext)));
                     erasure.downloading.insert(id);
@@ -398,17 +403,17 @@ impl Erasure {
                 erasure.clips.remove(&file);
                 continue;
             }
-            if !may_take(&file, &paths.clips()) {
+            if !paths.clips_with(&file).is_some_and(|dir| may_take(&file, &dir)) {
                 continue;
             }
             if mark == handed_out::NOBODY {
                 // The names no other app took, as deleting the clip deletes
                 // them: only those that are this file. An earlier make may
                 // have left one that another app did take.
-                let dir = paths.clip_names(id);
-                let names = if is_folder(&dir) { entries(&dir) } else { Vec::new() };
                 let is_it = |name: &PathBuf| name.to_str().is_some() && same_file(name, &file);
-                erasure.clips.extend(names.into_iter().filter(is_it));
+                for dir in paths.clip_names_left(id).iter().filter(|dir| is_folder(dir)) {
+                    erasure.clips.extend(entries(dir).into_iter().filter(is_it));
+                }
             }
             erasure.clips.insert(file);
         }
@@ -473,21 +478,24 @@ impl Erasure {
     fn find(&self, paths: &Paths) -> Found {
         let guard = Guard::new(paths, &self.spared);
         let mut finder = Finder { guard, seen: HashSet::new(), found: Found::default() };
-        finder.library(paths, None, self.next_vod, self.next_clip);
+        let folders = paths.folders();
+        finder.library(paths, &folders, None, self.next_vod, self.next_clip);
         for video in &self.videos {
             finder.file(video, Part::Videos);
         }
         // (Only a name that says its height: one that doesn't may be someone's
         // own, put there since the download began.)
         let on_its_way = |n: &str| crate::pipeline::on_its_way(n).is_some_and(|id| self.downloading.contains(&id));
-        finder.named(&paths.media(), Part::Videos, &on_its_way);
+        finder.each(folders.of(Home::media), Part::Videos, &on_its_way);
         finder.named(&paths.work(), Part::Library, &|n| work(n, self.next_vod));
-        let clips = paths.clips();
         for clip in &self.clips {
             finder.file(clip, Part::Clips);
         }
-        finder.named(&clips, Part::Clips, &|n| n.split('.').next().is_some_and(|s| self.makes.contains(s)));
-        let names: HashSet<&Path> = self.clips.iter().filter_map(|c| c.parent()).filter(|dir| *dir != clips).collect();
+        let made = |n: &str| n.split('.').next().is_some_and(|s| self.makes.contains(s));
+        finder.each(folders.of(Home::clips), Part::Clips, &made);
+        let clips: HashSet<PathBuf> = folders.of(Home::clips).into_iter().collect();
+        let names: HashSet<&Path> =
+            self.clips.iter().filter_map(|c| c.parent()).filter(|dir| !clips.contains(*dir)).collect();
         finder.found.folders.extend(names.into_iter().map(Path::to_path_buf));
 
         finder.file(&paths.db_erasing(), Part::Library);
@@ -523,15 +531,18 @@ impl Erasure {
             finder.file(&left.path, Part::Library);
         }
         finder.rest(paths, None);
+        finder.found.folders.extend(folders.own());
         finder.found.folders.extend(own_folders(paths));
 
         for name in set_aside(paths) {
             let aside = paths.aside(&name);
-            finder.library(&aside, Some(Part::Aside), i64::MAX, i64::MAX);
+            let folders = aside.folders();
+            finder.library(&aside, &folders, Some(Part::Aside), i64::MAX, i64::MAX);
             for file in [aside.leftovers(), aside.replaced()] {
                 finder.file(&file, Part::Aside);
             }
             finder.rest(&aside, Some(&aside));
+            finder.found.folders.extend(folders.own());
             finder.found.folders.extend(own_folders(&aside));
             finder.found.folders.extend([aside.local, aside.root]);
         }
@@ -687,11 +698,12 @@ struct Finder {
 }
 
 impl Finder {
-    /// The library that `paths` lays out, its files counted as `part`, or
-    /// each as what it is: its own file, and what's named for its VODs and
-    /// clips, whose ids are below `vods` and `clips`. Not what may be a
-    /// video of the user's by its name.
-    fn library(&mut self, paths: &Paths, part: Option<Part>, vods: i64, clips: i64) {
+    /// The library that `paths` lays out, its homes' folders on the disk
+    /// being `folders`, its files counted as `part`, or each as what it is:
+    /// its own file, and what's named for its VODs and clips, whose ids are
+    /// below `vods` and `clips`. Not what may be a video of the user's by its
+    /// name.
+    fn library(&mut self, paths: &Paths, folders: &Folders, part: Option<Part>, vods: i64, clips: i64) {
         let library = part.unwrap_or(Part::Library);
         for file in ["", "-wal", "-shm"].map(|suffix| beside(&paths.db(), suffix)) {
             self.file(&file, library);
@@ -700,24 +712,25 @@ impl Finder {
         for dir in trashed(paths).iter().filter(|dir| name(dir).is_some_and(|n| is_id(n, vods))) {
             self.named(dir, part.unwrap_or(Part::Videos), &number);
         }
-        self.named(&paths.thumbs(), library, &|n| picture(n, vods));
-        self.named(&paths.peaks(), library, &|n| levels(n, vods));
-        self.named(&paths.storyboards(), library, &|n| storyboard(n, vods));
-        self.named(&paths.clip_thumbs(), library, &|n| clip_picture(n, clips));
+        self.each(folders.of(Home::thumbs), library, &|n| picture(n, vods));
+        self.each(folders.of(Home::peaks), library, &|n| levels(n, vods));
+        self.each(folders.of(Home::storyboards), library, &|n| storyboard(n, vods));
+        self.each(folders.of(Home::clip_thumbs), library, &|n| clip_picture(n, clips));
         let videos = part.unwrap_or(Part::Videos);
-        self.named(&paths.source_footage(), videos, &|n| footage(n, vods));
-        self.named(&paths.media(), videos, &|n| unfinished_video(n, vods));
-        self.named(&paths.received(), videos, &|n| settling(n, vods));
+        self.each(folders.of(Home::footage), videos, &|n| footage(n, vods));
+        self.each(folders.of(Home::media), videos, &|n| unfinished_video(n, vods));
+        self.each(folders.of(Home::received), videos, &|n| settling(n, vods));
         // The note last: a start killed partway finds what's left by it.
         let (arriving, note) = (paths.received_incoming(), paths.received_incoming_note());
-        if is_file(&note) && !is_link(&paths.media()) && !is_link(&paths.received()) {
+        let shared = paths.shared();
+        if is_file(&note) && !is_link(&shared.media()) && !is_link(&shared.received()) {
             self.named(&arriving, videos, &|n| !note.ends_with(n));
             self.file(&note, videos);
         }
         let made = part.unwrap_or(Part::Clips);
-        self.named(&paths.clips(), made, &|n| unfinished_clip(n, clips));
-        if is_folder(&paths.clips()) {
-            for dir in entries(&paths.clips()).iter().filter(|d| name(d).is_some_and(|n| is_id(n, clips))) {
+        self.each(folders.of(Home::clips), made, &|n| unfinished_clip(n, clips));
+        for clips_dir in folders.of(Home::clips).iter().filter(|dir| is_folder(dir)) {
+            for dir in entries(clips_dir).iter().filter(|d| name(d).is_some_and(|n| is_id(n, clips))) {
                 // A copy, or a link, being put under a name it's handed out by.
                 self.named(dir, made, &|n| n.starts_with('.') && n.ends_with(".part"));
             }
@@ -770,6 +783,13 @@ impl Finder {
         self.found.folders.push(dir.to_path_buf());
     }
 
+    /// `named`, in each of `dirs`.
+    fn each(&mut self, dirs: Vec<PathBuf>, part: Part, ours: &dyn Fn(&str) -> bool) {
+        for dir in dirs {
+            self.named(&dir, part, ours);
+        }
+    }
+
     /// The files directly in folder `dir` whose name `ours` says the app gave.
     fn named(&mut self, dir: &Path, part: Part, ours: &dyn Fn(&str) -> bool) {
         if !is_folder(dir) {
@@ -792,18 +812,21 @@ impl Finder {
 
     /// What stays of the library `paths` lays out (`aside`, if it's one set
     /// aside): all that's in its folders and doesn't go. A newer version's
-    /// folders have one for each VOD, so each of them is said as a whole.
+    /// folder may have one for each clip, so it's said as a whole.
     fn rest(&mut self, paths: &Paths, aside: Option<&Paths>) {
         let ([_, old_emotes], _) = paths.before_cache();
+        let shared = paths.shared();
         let folders = [
-            paths.media(),
-            paths.clips(),
-            paths.source_footage(),
+            shared.media(),
+            shared.clips(),
+            shared.footage(),
             paths.work(),
-            paths.thumbs(),
-            paths.peaks(),
-            paths.storyboards(),
-            paths.clip_thumbs(),
+            shared.thumbs(),
+            shared.peaks(),
+            shared.storyboards(),
+            shared.clip_thumbs(),
+            paths.sources(),
+            paths.edits(),
             paths.trash(),
             paths.cache(),
             old_emotes,
@@ -811,11 +834,10 @@ impl Finder {
             paths.bin(),
         ];
         for folder in folders.iter().chain(&addon_folders(paths)) {
-            self.stays(folder, &paths.clips(), aside.map(|aside| (Why::Aside, aside.local.as_path())));
+            self.stays(folder, paths, aside);
         }
         for folder in paths.newer_folders() {
-            let whole = aside.map_or((Why::Other, folder.as_path()), |aside| (Why::Aside, aside.local.as_path()));
-            self.stays(&folder, &paths.clips(), Some(whole));
+            self.stays(&folder, paths, aside);
             self.found.folders.push(folder);
         }
     }
@@ -845,14 +867,12 @@ impl Finder {
         }
     }
 
-    /// `path`, in folder `clips` or another of the app's, and all under it.
-    /// A file with no reason of its own to stay is said with the rest of
-    /// `whole`, for its reason, or else with the others directly in its folder.
-    fn stays(&mut self, path: &Path, clips: &Path, whole: Option<(Why, &Path)>) {
+    /// `path`, in one of the app's folders at `paths`, and all under it.
+    fn stays(&mut self, path: &Path, paths: &Paths, aside: Option<&Paths>) {
         let Ok(meta) = std::fs::symlink_metadata(path) else { return };
         if meta.is_dir() {
             if can_read(path) {
-                return entries(path).iter().for_each(|p| self.stays(p, clips, whole));
+                return entries(path).iter().for_each(|p| self.stays(p, paths, aside));
             }
             let path = path.to_path_buf();
             self.found.stays.push(Kept { of: path.clone(), path, bytes: 0, id: None, why: Why::Unreadable });
@@ -861,14 +881,21 @@ impl Finder {
         if self.seen.contains(path) || name(path).is_some_and(|n| FILE_MANAGERS.contains(&n)) {
             return;
         }
+        // Clips' files are told of in one line for all that have a folder of
+        // their VOD's, and one for the edits', not one for each.
+        let around = [paths.sources(), paths.edits()].into_iter().find(|dir| path.starts_with(dir));
+        let clips = paths.clips_with(path).filter(|_| is_clips(path)).map(|clips| around.unwrap_or(clips));
+        let newer = paths.newer_folders().into_iter().find(|dir| path.starts_with(dir));
         let (why, of) = if meta.file_type().is_symlink() {
             (Why::Link, path)
         } else if self.guard.spared.has(path, &meta) {
             (Why::Added, path)
-        } else if path.starts_with(clips) && is_clips(path) {
-            (Why::Given, clips)
+        } else if let Some(clips) = &clips {
+            (Why::Given, clips.as_path())
+        } else if let Some(aside) = aside {
+            (Why::Aside, aside.local.as_path())
         } else {
-            whole.unwrap_or_else(|| (Why::Other, path.parent().unwrap_or(path)))
+            (Why::Other, newer.as_deref().or(path.parent()).unwrap_or(path))
         };
         let file = meta.is_file();
         self.found.stays.push(Kept {
@@ -882,22 +909,23 @@ impl Finder {
 }
 
 /// The app's own folders at `paths`, each before the one it's in. (Not the
-/// GPU add-on's, `addon_folders`.)
+/// GPU add-on's, `addon_folders`, nor those of VODs and edits, `Folders::own`.)
 fn own_folders(paths: &Paths) -> Vec<PathBuf> {
     let ([old_lists, old_emotes], _) = paths.before_cache();
+    let shared = paths.shared();
     let mut folders = trashed(paths);
     folders.extend([
         paths.received_incoming(),
         paths.received_incoming_before(),
-        paths.received(),
-        paths.media(),
-        paths.clips(),
-        paths.source_footage(),
+        shared.received(),
+        shared.media(),
+        shared.clips(),
+        shared.footage(),
         paths.work(),
-        paths.thumbs(),
-        paths.peaks(),
-        paths.storyboards(),
-        paths.clip_thumbs(),
+        shared.thumbs(),
+        shared.peaks(),
+        shared.storyboards(),
+        shared.clip_thumbs(),
         paths.cache_word_emotes(),
         paths.emotes(),
         paths.cache(),
@@ -1018,11 +1046,12 @@ fn blocked(paths: &Paths, db: &Db, erasure: &Erasure) -> Result<Vec<String>> {
                 .into(),
         );
     }
-    for link in own_folders(paths).iter().chain(&addon_folders(paths)).filter(|dir| is_link(dir)) {
+    let own = own_folders(paths).into_iter().chain(addon_folders(paths)).filter(|dir| is_link(dir));
+    for link in own.chain(paths.folders().links().iter().cloned()) {
         why.push(format!(
             "{} is a link to another folder, and VODscribe doesn't delete through links. Delete the link in your \
              file manager first; the files in the folder it leads to are then yours to keep or delete.",
-            crate::tools::shown(link)
+            crate::tools::shown(&link)
         ));
     }
     for video in erasure.spared.iter().filter(|video| may_be_inside(paths, video) && video.is_file()) {
@@ -1576,7 +1605,7 @@ struct Listed {
 }
 
 /// The files in that list (`Paths::replaced`): each still as it was listed, in
-/// the clips folder, and named as a file of its clip is. Each is read
+/// a folder of clips' files, and named as a file of its clip is. Each is read
 /// on its own: one this version can't read (a newer one's) is left out alone.
 /// None if the list can't be read.
 fn replaced(paths: &Paths) -> Vec<PathBuf> {
@@ -1584,10 +1613,11 @@ fn replaced(paths: &Paths) -> Vec<PathBuf> {
     let bytes = if is_file(&list) { std::fs::read(&list).unwrap_or_default() } else { Vec::new() };
     let listed: Vec<serde_json::Value> = serde_json::from_slice(&bytes).unwrap_or_default();
     let its = |Replaced { clip, replaced }: Replaced| {
-        let file = paths.clip_moved(&replaced.path);
+        let file = paths.clip_moved(clip, &replaced.path);
         let now = std::fs::symlink_metadata(&file).ok().filter(Metadata::is_file)?;
         let same = (now.len(), now.modified().ok()) == (replaced.size, replaced.modified);
-        (same && Paths::is_clip_make(clip, &file) && may_take(&file, &paths.clips())).then_some(file)
+        let ours = paths.clips_with(&file).is_some_and(|dir| may_take(&file, &dir));
+        (same && Paths::is_clip_make(clip, &file) && ours).then_some(file)
     };
     listed.into_iter().filter_map(|entry| serde_json::from_value(entry).ok()).filter_map(its).collect()
 }

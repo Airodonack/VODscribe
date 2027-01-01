@@ -33,8 +33,7 @@ fn kept_video(app: &TestApp) -> (i64, PathBuf) {
     app.invoke("keep_video", json!({ "id": vod.id })).unwrap();
     eventually("its video kept", || app.db().vod(vod.id).unwrap().unwrap().media);
     let named = |f: &PathBuf| f.file_name().unwrap().to_string_lossy().starts_with(&format!("{}.", vod.id));
-    let files: Vec<PathBuf> =
-        std::fs::read_dir(app.paths().media()).unwrap().flatten().map(|e| e.path()).filter(named).collect();
+    let files: Vec<PathBuf> = app.in_homes(|home| home.media()).into_iter().filter(named).collect();
     let [file] = files.try_into().unwrap();
     // Its download ends a moment after, and Repair waits for it.
     eventually("its download over", || !app.state().videos.busy());
@@ -118,7 +117,7 @@ fn after_a_repair_the_tools_and_model_are_to_be_downloaded_again() {
 fn the_page_is_told_of_the_vods_a_repair_changed() {
     let app = TestApp::new();
     let [_, audio, video] = ["one", "two", "three"].map(|id| app.add_site_vod("youtube", id, id, 60.0).id);
-    let (work, media) = (app.paths().work(), app.paths().media());
+    let (work, media) = (app.paths().work(), app.paths().vod_home(video).media());
     for (vod, folder) in [(audio, &work), (video, &media)] {
         let request = app.db().request(vod, 0.0, None).unwrap().id;
         app.db().set_stretch_status(request, Status::Paused, 0.4, None).unwrap();
@@ -314,7 +313,8 @@ fn the_clips_and_videos_folder_is_named_where_its_another() {
     let app = TestApp::on(Folder::in_two());
     let named = app.invoke("files_dir", json!({})).unwrap();
     let (folder, paths) = (PathBuf::from(named.as_str().unwrap()), app.paths());
-    assert!(paths.clips().starts_with(&folder) && paths.media().starts_with(&folder), "{named}");
+    let homes = [paths.shared().clips(), paths.shared().media(), paths.sources(), paths.edits()];
+    assert!(homes.iter().all(|dir| dir.starts_with(&folder)), "{named}");
     assert!(!paths.db().starts_with(&folder), "{named}");
     app.invoke("open_files_dir", json!({})).unwrap();
     assert_eq!(app.desktop().opened(), [folder]);

@@ -481,7 +481,7 @@ fn a_file_vods_loudness_is_read_when_asked_and_kept() {
     let vod = app.add_file("Day 1.mp4", &Media::video(12.5));
     let levels = app.invoke_bytes("peaks", json!({ "id": vod.id })).unwrap();
     assert_eq!(levels, vec![0u8; 125]);
-    assert_eq!(peaks::load(&app.paths().peaks(), vod.id), Some(levels.clone()), "kept");
+    assert_eq!(peaks::load(&app.paths().vod_home(vod.id).peaks(), vod.id), Some(levels.clone()), "kept");
     // Kept: asked again, it's read from the copy, the file not touched.
     let runs = app.ffmpeg.runs().len();
     assert_eq!(app.invoke_bytes("peaks", json!({ "id": vod.id })).unwrap(), levels);
@@ -497,7 +497,7 @@ fn dated_back(path: &Path, minutes: u64) {
 /// VOD `id`'s levels read from its file ten minutes ago, for all the app
 /// knows: that file's change since is looked into again.
 fn read_a_while_ago(app: &TestApp, id: i64) {
-    for file in std::fs::read_dir(app.paths().peaks()).unwrap().map(|f| f.unwrap()) {
+    for file in std::fs::read_dir(app.paths().vod_home(id).peaks()).unwrap().map(|f| f.unwrap()) {
         if file.file_name().to_string_lossy().starts_with(&format!("{id}.peaks")) {
             dated_back(&file.path(), 10);
         }
@@ -526,7 +526,7 @@ fn keeps_a_minute(app: &TestApp, id: i64) {
 fn a_video_kept_after_a_stretch_was_transcribed_has_its_whole_loudness() {
     let app = TestApp::new();
     let vod = app.add_site_vod("youtube", "x", "Their stream", 60.0);
-    let dir = app.paths().peaks();
+    let dir = app.paths().vod_home(vod.id).peaks();
     peaks::merge(&dir, vod.id, 10.0, &[9; 50]).unwrap();
     dated_back(&peaks::path(&dir, vod.id), 1);
     let loudness = || app.invoke_bytes("peaks", json!({ "id": vod.id })).unwrap();
@@ -545,7 +545,7 @@ fn a_video_kept_after_a_stretch_was_transcribed_has_its_whole_loudness() {
 fn a_kept_videos_transcribed_loudness_shows_while_its_own_is_read() {
     let app = TestApp::new();
     let vod = app.add_site_vod("youtube", "x", "Their stream", 60.0);
-    let dir = app.paths().peaks();
+    let dir = app.paths().vod_home(vod.id).peaks();
     peaks::save(&dir, vod.id, &[9; 600]).unwrap();
     dated_back(&peaks::path(&dir, vod.id), 1);
     keeps_a_minute(&app, vod.id);
@@ -578,7 +578,7 @@ fn a_file_still_being_written_isnt_read_again_at_every_look() {
     let file = Path::new(vod.source_path.as_deref().unwrap());
     let loudness = || app.invoke_bytes("peaks", json!({ "id": vod.id })).unwrap().len();
     assert_eq!(loudness(), 125);
-    dated_back(&peaks::path(&app.paths().peaks(), vod.id), 1);
+    dated_back(&peaks::path(&app.paths().vod_home(vod.id).peaks(), vod.id), 1);
     Media::video(20.0).write(file);
     assert_eq!((loudness(), loudness()), (125, 125), "read again at once");
     read_a_while_ago(&app, vod.id);
@@ -610,10 +610,12 @@ fn a_file_replaced_has_its_loudness_read_again() {
 fn loudness_that_cant_be_kept_is_given_all_the_same() {
     let app = TestApp::new();
     let vod = app.add_file("Day 1.mp4", &Media::video(12.5));
-    let _ = std::fs::remove_dir_all(app.paths().peaks());
-    std::fs::write(app.paths().peaks(), "in the way").unwrap();
+    let peaks_of_it = app.paths().vod_home(vod.id).peaks();
+    let _ = std::fs::remove_dir_all(&peaks_of_it);
+    std::fs::create_dir_all(peaks_of_it.parent().unwrap()).unwrap();
+    std::fs::write(&peaks_of_it, "in the way").unwrap();
     assert_eq!(app.invoke_bytes("peaks", json!({ "id": vod.id })).unwrap(), vec![0u8; 125]);
-    assert_eq!(peaks::load(&app.paths().peaks(), vod.id), None, "kept after all");
+    assert_eq!(peaks::load(&app.paths().vod_home(vod.id).peaks(), vod.id), None, "kept after all");
 }
 
 /// A VOD that plays from no file here has no loudness to give: empty,
@@ -625,7 +627,7 @@ fn a_vod_with_no_file_here_has_no_loudness() {
     let app = TestApp::new();
     let vod = app.add_site_vod("youtube", "x", "Their stream", 60.0);
     assert_eq!(app.invoke_bytes("peaks", json!({ "id": vod.id })).unwrap(), Vec::<u8>::new());
-    assert_eq!(peaks::load(&app.paths().peaks(), vod.id), None);
+    assert_eq!(peaks::load(&app.paths().vod_home(vod.id).peaks(), vod.id), None);
 }
 
 /// A video without sound has no levels, kept as such so it isn't read again
@@ -636,7 +638,7 @@ fn a_video_without_sound_is_kept_with_no_levels_and_not_read_again() {
     let app = TestApp::new();
     let vod = app.add_file("Silent.mp4", &Media { audio: None, ..Media::video(30.0) });
     assert_eq!(app.invoke_bytes("peaks", json!({ "id": vod.id })).unwrap(), Vec::<u8>::new());
-    assert_eq!(peaks::load(&app.paths().peaks(), vod.id), Some(Vec::new()), "kept as none");
+    assert_eq!(peaks::load(&app.paths().vod_home(vod.id).peaks(), vod.id), Some(Vec::new()), "kept as none");
     let runs = app.ffmpeg.runs().len();
     assert_eq!(app.invoke_bytes("peaks", json!({ "id": vod.id })).unwrap(), Vec::<u8>::new());
     assert_eq!(app.ffmpeg.runs().len(), runs, "read again");
@@ -662,7 +664,7 @@ fn asked_twice_at_once_a_vods_loudness_is_read_once() {
     let second = ask();
     reading.open();
     assert!(first.join().unwrap() && second.join().unwrap(), "both were answered");
-    assert_eq!(peaks::load(&app.paths().peaks(), vod.id), Some(vec![0u8; 125]));
+    assert_eq!(peaks::load(&app.paths().vod_home(vod.id).peaks(), vod.id), Some(vec![0u8; 125]));
     let decodes = app.ffmpeg.runs().iter().filter(|run| run.iter().any(|a| a == "s16le")).count();
     assert_eq!(decodes, 1, "the file's sound was read for each ask");
 }
@@ -693,7 +695,7 @@ fn the_open_vods_loudness_doesnt_wait_for_a_closed_ones() {
         || reading.open(),
     );
     assert!(first.join().unwrap() && second.join().unwrap(), "both were answered");
-    let kept = |id: i64| peaks::load(&app.paths().peaks(), id).map(|levels| levels.len());
+    let kept = |id: i64| peaks::load(&app.paths().vod_home(id).peaks(), id).map(|levels| levels.len());
     assert_eq!((kept(open.id), kept(closed.id)), (Some(125), Some(6000)));
 }
 
@@ -706,7 +708,7 @@ fn a_vod_removed_while_its_loudness_is_read_keeps_none() {
     let app = TestApp::new();
     let vod = app.add_file("Day 1.mp4", &Media::video(12.5));
     removed_while_read(&app, vod.id, json!({ "id": vod.id }));
-    assert_eq!(peaks::load(&app.paths().peaks(), vod.id), None, "kept for a VOD that's gone");
+    assert_eq!(peaks::load(&app.paths().vod_home(vod.id).peaks(), vod.id), None, "kept for a VOD that's gone");
 }
 
 /// Removed with its video though an edit uses it, a VOD is erased too, its
@@ -719,7 +721,7 @@ fn a_vod_removed_with_its_video_while_its_loudness_is_read_keeps_none_though_an_
     let vod = app.add_file("Day 1.mp4", &Media::video(12.5));
     app.edit_of(&[(vod.id, 2.0, 6.0)]);
     removed_while_read(&app, vod.id, json!({ "id": vod.id, "deleteVideo": true, "anyway": true }));
-    assert_eq!(peaks::load(&app.paths().peaks(), vod.id), None, "kept for a VOD that's gone");
+    assert_eq!(peaks::load(&app.paths().vod_home(vod.id).peaks(), vod.id), None, "kept for a VOD that's gone");
 }
 
 /// A VOD taken out of the list while an edit uses it stays a source, and
@@ -732,7 +734,11 @@ fn a_vod_removed_while_an_edit_uses_it_keeps_the_loudness_being_read() {
     let vod = app.add_file("Day 1.mp4", &Media::video(12.5));
     app.edit_of(&[(vod.id, 2.0, 6.0)]);
     removed_while_read(&app, vod.id, json!({ "id": vod.id }));
-    assert_eq!(peaks::load(&app.paths().peaks(), vod.id), Some(vec![0u8; 125]), "the edit's still to draw");
+    assert_eq!(
+        peaks::load(&app.paths().vod_home(vod.id).peaks(), vod.id),
+        Some(vec![0u8; 125]),
+        "the edit's still to draw"
+    );
 }
 
 /// Asks for VOD `id`'s loudness and, while its file is being read, removes
@@ -892,7 +898,7 @@ fn a_footage_section_is_opened_by_its_footage_url() {
     let app = TestApp::new();
     let vod = app.add_site_vod("youtube", "x", "Their stream", 120.0);
     let stem = vodscribe_core::footage::section_stem(vod.id, 9.0, 39.0);
-    let section = app.paths().source_footage().join(format!("{stem}.mkv"));
+    let section = app.paths().source_footage(vod.id, &stem);
     Media { container: "matroska".into(), ..Media::video(30.0) }.write(&section);
     let url = footage_url(&app.state(), &stem).to_string_lossy().into_owned();
     let (origin, path) = split(&url);

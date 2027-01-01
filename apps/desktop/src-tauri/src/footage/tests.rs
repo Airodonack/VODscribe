@@ -46,10 +46,10 @@ fn a_site_vod(app: &TestApp) -> Vod {
     app.add_site_vod("twitch", "2901646294", "Day 3", 600.0)
 }
 
-/// Section `from`..`to` of VOD `vod` in the footage folder of `paths`, as
+/// Section `from`..`to` of VOD `vod` in its footage's folder in `paths`, as
 /// the footage queue leaves one, last used `unused_for` ago.
 fn section(paths: &vodscribe_core::Paths, vod: i64, (from, to): (f64, f64), unused_for: Duration) -> PathBuf {
-    let path = paths.source_footage().join(format!("{}.mkv", footage::section_stem(vod, from, to)));
+    let path = paths.source_footage(vod, &footage::section_stem(vod, from, to));
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     let mut media = Media::video(to - from);
     media.container = "matroska".into();
@@ -82,9 +82,9 @@ fn clear_footage(app: &TestApp) {
     app.invoke("clear_footage", json!({})).unwrap();
 }
 
-/// The sections of VOD `vod` in the footage folder, from and to.
+/// The sections of VOD `vod` in its footage's folder, from and to.
 fn sections_of(app: &TestApp, vod: i64) -> Vec<(f64, f64)> {
-    footage::sections(&app.paths().source_footage(), vod).into_iter().map(|(_, from, to)| (from, to)).collect()
+    footage::sections(&app.paths().vod_home(vod).footage(), vod).into_iter().map(|(_, from, to)| (from, to)).collect()
 }
 
 /// The page's open of edit `id` at its start, paused.
@@ -133,7 +133,7 @@ fn is_jpeg(bytes: &[u8]) -> bool {
 }
 
 /// Settings › Storage › Fetched video shows how much it takes: every file
-/// in the footage folder, and nothing before any is fetched (CHANGELOG.md,
+/// of footage, whichever VOD's, and nothing before any is fetched (CHANGELOG.md,
 /// 0.5.0: "Settings → Storage → Fetched video shows how much it takes";
 /// footage.rs `footage_bytes`: "How many bytes the footage kept takes").
 #[test]
@@ -141,10 +141,12 @@ fn fetched_video_shows_how_much_it_takes() {
     let app = TestApp::new();
     let vod = a_site_vod(&app);
     assert_eq!(footage_bytes(&app), 0, "nothing fetched yet");
-    let dir = app.paths().source_footage();
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join(format!("{}.mkv", footage::section_stem(vod.id, 0.0, 60.0))), [0u8; 1000]).unwrap();
-    std::fs::write(dir.join(format!("{}.mkv", footage::section_stem(vod.id, 300.0, 400.0))), [0u8; 2500]).unwrap();
+    let other = app.add_site_vod("youtube", "noa29qsTc4g", "A talk", 600.0);
+    for (id, from, to, bytes) in [(vod.id, 0.0, 60.0, 1000), (other.id, 300.0, 400.0, 2500)] {
+        let file = app.paths().source_footage(id, &footage::section_stem(id, from, to));
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, vec![0u8; bytes]).unwrap();
+    }
     assert_eq!(footage_bytes(&app), 3500);
 }
 
@@ -269,7 +271,7 @@ fn the_footage_of_a_vod_whose_video_is_wanted_stays() {
 fn at_the_start_what_a_tidying_left_goes_and_nothing_else() {
     let app = TestApp::new();
     let folder = app.quit();
-    let dir = folder.paths().source_footage();
+    let dir = folder.paths().shared().footage();
     std::fs::create_dir_all(&dir).unwrap();
     let left = dir.join(format!("{}.part.gone", footage::section_stem(7, 0.0, 60.0)));
     let others = ["holiday.part.gone", "7-0-60000.part.gone.txt", "7-0-060000.part.gone", "notes.txt"]
@@ -357,7 +359,6 @@ fn fetched_video_is_kept_only_while_an_edit_uses_it() {
 fn what_is_done_with_goes_after_each_fetch() {
     let app = TestApp::new();
     let vod = a_site_vod(&app);
-    let other = app.add_site_vod("youtube", "noa29qsTc4g", "A talk", 600.0);
     let first = app.edit_of(&[(vod.id, 10.0, 20.0)]);
     let second = app.edit_of(&[(vod.id, 300.0, 310.0)]);
     let (app, sweep) = start_tidying(app.quit());
@@ -365,7 +366,7 @@ fn what_is_done_with_goes_after_each_fetch() {
     open_edit(&app, first);
     // The queue tidies first, then fetches: past this, its start's tidying is done.
     eventually("the first edit's footage fetched", || !fetched(&app, vod.id).is_empty());
-    let old = section(&app.paths(), other.id, (0.0, 60.0), hour_and(5));
+    let old = section(&app.paths(), vod.id, (500.0, 560.0), hour_and(5));
     open_edit(&app, second);
     eventually("the second edit's footage fetched", || fetched(&app, vod.id).len() >= 2);
     let gone = !old.exists();

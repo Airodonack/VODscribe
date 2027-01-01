@@ -700,7 +700,7 @@ pub(crate) async fn remove_gpu_pack(state: State<'_, AppState>) -> CmdResult<()>
     model::uninstall(&state.paths.models(), &model::GPU_MODEL).map_err(err)
 }
 
-/// Bytes of the downloaded videos (`Paths::media`), but the stretches kept of
+/// Bytes of the downloaded videos (`Paths::media_size`), but the stretches kept of
 /// removed VODs, which aren't deleted with them (`footage::stretches_bytes`).
 #[tauri::command]
 pub(crate) async fn media_size(app: AppHandle, state: State<'_, AppState>) -> CmdResult<u64> {

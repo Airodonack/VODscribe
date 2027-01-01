@@ -2,7 +2,7 @@
 //! changes them with, and the queue that cuts their files, one at a time. A
 //! clip is cut from its VOD's footage, as an edit is rendered from it
 //! (`footage::find`): the VOD's file where it plays from one here, or else a
-//! section of it downloaded into the footage folder and kept there while
+//! section of it downloaded into its footage folder and kept there while
 //! clips use it, so a clip made a little longer, or put in an edit, needs no
 //! new download.
 //!
@@ -27,6 +27,7 @@ use vodscribe_core::asked::Queue;
 use vodscribe_core::db::{Clip, ClipBar, ClipStatus, Db, Mark, MarkDoc, Vod};
 use vodscribe_core::edits::{Before, Ends, MarkAt, Side, place_marks, source_at};
 use vodscribe_core::footage::Source;
+use vodscribe_core::homes::{Folders, Home};
 use vodscribe_core::settings::{ClipEncoding, ClipFormat, ClipQuality, Settings};
 use vodscribe_core::time::Flicks;
 use vodscribe_core::{clips, gone, tools};
@@ -196,8 +197,9 @@ impl Cutter {
     /// Starts cutting, once the app's state is in place, beginning with the
     /// clips left unfinished when the app last stopped and the edits left
     /// rendering, in the order they were asked (`Db::ordered_as_asked`:
-    /// those with no place, the clips then the edits, after).
-    pub(crate) fn run(&self, app: AppHandle) -> Result<()> {
+    /// those with no place, the clips then the edits, after). `folders` are
+    /// the library's, as this start found them.
+    pub(crate) fn run(&self, app: AppHandle, folders: &Folders) -> Result<()> {
         let removing = self.removing.clone();
         let canceled = self.canceled.clone();
         let copies = self.copies.clone();
@@ -207,17 +209,14 @@ impl Cutter {
         let unfinished = {
             let state = app.state::<AppState>();
             let db = state.db.lock().unwrap();
-            tidy_at_start(&state.paths, &db)?;
+            tidy_at_start(&state.paths, folders, &db)?;
             crate::clipboard::hold_for_pastes(&app, &db);
             // (One off its bar is here for a clip pasted from it, not to be made.)
             let clips = db.unfinished_clips()?.into_iter().filter(|c| c.shown).map(|c| c.id);
             let left: Vec<i64> = clips.chain(db.unfinished_renders()?).collect();
             db.ordered_as_asked(Queue::Render, left, |&id| id)
         };
-        {
-            let state = app.state::<AppState>();
-            tidy_pictures(&state.paths.clip_thumbs(), &state.db.lock().unwrap());
-        }
+        tidy_pictures(&folders.of(Home::clip_thumbs), &app.state::<AppState>().db);
         let picturing = app.clone();
         self.pictures.run("clip pictures", move |clips, stop| make_pictures(&picturing, clips, stop))?;
         let settling = app.clone();
@@ -801,11 +800,12 @@ fn same_file(a: &Path, b: &Path) -> bool {
     stat(a).is_some_and(|a| Some(a) == stat(b))
 }
 
-/// Whether `file`, a clip's or an edit's, is the library's own, which goes
+/// Whether `file`, clip (or edit) `id`'s, is the library's own, which goes
 /// with it: not one read from 0.7.1's clip folder (`Paths::old_clips`),
-/// which stays there.
-pub(crate) fn own_file(paths: &vodscribe_core::Paths, file: &str) -> bool {
-    Path::new(file).starts_with(paths.clips())
+/// which stays there. It may be in the shared folder, where a version from
+/// before 0.7.5 moved it (`db::moved_or_built`).
+pub(crate) fn own_file(paths: &vodscribe_core::Paths, id: i64, file: &str) -> bool {
+    [paths.clip_home(id), paths.shared()].iter().any(|home| Path::new(file).starts_with(home.clips()))
 }
 
 /// What the clips' files need at start, before any is made: the files the
@@ -817,9 +817,10 @@ pub(crate) fn own_file(paths: &vodscribe_core::Paths, file: &str) -> bool {
 /// were handed out by kept for whoever took them (`let_go_files`), but for one
 /// a paste left waiting still needs (`clipboard::hold_for_pastes`). What old
 /// clips' files are of is noted (`Db::know_old_cuts`). What clips being made
-/// had written goes (core clips.rs `delete_left`). Nothing else in the clips
-/// folder is touched: a file no clip here has may be a library's that 0.7.2
-/// set aside, leaving its clips here.
+/// had written goes from every home there is on the disk (`folders`; core
+/// clips.rs `delete_left`). Nothing else among the clips' files is touched: a
+/// file no clip here has may be a library's that 0.7.2 set aside, leaving its
+/// clips here.
 ///
 /// The app may have ended with what these files go for (a new file recorded,
 /// a cut clip pasted) not yet on the disk, so that's flushed first, once for
@@ -827,14 +828,13 @@ pub(crate) fn own_file(paths: &vodscribe_core::Paths, file: &str) -> bool {
 /// leave a clip with no file. If the disk fails, they're left for the next
 /// start, as the clips are if the library can't say which of them a paste
 /// needs.
-pub(crate) fn tidy_at_start(paths: &vodscribe_core::Paths, db: &Db) -> Result<()> {
+pub(crate) fn tidy_at_start(paths: &vodscribe_core::Paths, folders: &Folders, db: &Db) -> Result<()> {
     crate::files::keep_leftovers_in(paths);
     // Not through a link, where another copy of VODscribe may be making clips.
-    let folder = paths.clips();
-    if crate::receive::own_folder(&folder)
-        && let Ok(next) = db.next_clip_id()
-    {
-        vodscribe_core::clips::delete_left(&folder, next);
+    if let Ok(next) = db.next_clip_id() {
+        for folder in folders.of(Home::clips).iter().filter(|folder| crate::receive::own_folder(folder)) {
+            vodscribe_core::clips::delete_left(folder, next);
+        }
     }
     if (crate::files::any_replaced(paths) || db.has_hidden_clips()?)
         && let Err(e) = vodscribe_core::db::flush(paths)
@@ -900,7 +900,9 @@ fn let_go_replaced(
         delete_names(paths, id, replaced.path());
     }
     delete_file(replaced.path());
-    let _ = std::fs::remove_dir(paths.clip_names(id));
+    remove_names_folders(paths, id);
+    // Beside it, if the clip is gone and no row says where it had its files.
+    let _ = std::fs::remove_dir(old.with_file_name(id.to_string()));
     Settled::Done
 }
 
@@ -965,7 +967,7 @@ pub(crate) fn have_back(app: &AppHandle, id: i64, stop: &AtomicBool) -> Result<b
         delete_file(&out);
         return Ok(true);
     }
-    let before = db.clip(id)?.and_then(|c| c.file_path).filter(|file| own_file(&state.paths, file));
+    let before = db.clip(id)?.and_then(|c| c.file_path).filter(|file| own_file(&state.paths, id, file));
     let replacing = before.as_deref().map(|old| replacing(app, &db, id, old, &out)).transpose()?.flatten();
     let version = db.revision(id)?;
     // The same file as before, so a name it still has is one another app may
@@ -1000,7 +1002,8 @@ pub(crate) fn keep_for_redo(app: &AppHandle, db: &Db, clips: &[Clip]) -> Result<
     let mut kept = Vec::new();
     for clip in clips.iter().filter(|c| held.contains(&c.id)) {
         let file = file_to_let_go(db, clip.id, clip.file_path.clone())?;
-        let file = file.filter(|file| own_file(&state.paths, file) && Path::new(file).is_file()).map(PathBuf::from);
+        let file =
+            file.filter(|file| own_file(&state.paths, clip.id, file) && Path::new(file).is_file()).map(PathBuf::from);
         let (Some(file), Some(made_of)) = (file, db.file_made_of(clip.id)?) else { continue };
         let undo = crate::files::ForUndo { made_of, encoding: db.made_as(clip.id)? };
         anyhow::ensure!(
@@ -1019,14 +1022,13 @@ pub(crate) fn keep_for_redo(app: &AppHandle, db: &Db, clips: &[Clip]) -> Result<
 /// deleted; the names it was handed out by kept if another app took them
 /// (`handed_out`), as its project may use them, else deleted with it.
 pub(crate) fn let_go_files(paths: &vodscribe_core::Paths, id: i64, file: Option<&str>, handed_out: bool) {
-    let dir = paths.clip_names(id);
-    if let Some(file) = file.filter(|f| own_file(paths, f)) {
+    if let Some(file) = file.filter(|f| own_file(paths, id, f)) {
         if !handed_out {
             delete_names(paths, id, Path::new(file));
         }
         delete_file(file);
     }
-    let _ = std::fs::remove_dir(&dir);
+    remove_names_folders(paths, id);
 }
 
 /// Deletes the names clip (or edit) `id` handed out its file `file` by
@@ -1044,11 +1046,9 @@ fn delete_names(paths: &vodscribe_core::Paths, id: i64, file: &Path) {
 /// None in a folder that's a link (a library from elsewhere may hold one),
 /// which would lead out of the clips folder.
 fn names_of(paths: &vodscribe_core::Paths, id: i64, file: &Path) -> Vec<PathBuf> {
-    let dir = paths.clip_names(id);
-    if !std::fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) {
-        return Vec::new();
-    }
-    let names = std::fs::read_dir(&dir).into_iter().flatten().flatten().map(|entry| entry.path());
+    let dirs = paths.clip_names_left(id).into_iter();
+    let dirs = dirs.filter(|dir| std::fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir()));
+    let names = dirs.flat_map(std::fs::read_dir).flatten().flatten().map(|entry| entry.path());
     names.filter(|name| same_file(name, file)).collect()
 }
 
@@ -1059,6 +1059,14 @@ fn names_of(paths: &vodscribe_core::Paths, id: i64, file: &Path) -> Vec<PathBuf>
 /// which couldn't be told from that one, are never deleted with it.
 fn keep_names_alike(db: &Db, id: i64, file: &Path) -> Result<()> {
     if names_of(db.files(), id, file).is_empty() { Ok(()) } else { db.hand_out_clip(id) }
+}
+
+/// Removes the folders clip (or edit) `id` was handed out from, once nothing
+/// is left in them.
+fn remove_names_folders(paths: &vodscribe_core::Paths, id: i64) {
+    for dir in paths.clip_names_left(id) {
+        let _ = std::fs::remove_dir(dir);
+    }
 }
 
 /// Lists `old`, the file clip (or edit) `id` has, as being replaced by `by`,
@@ -1107,7 +1115,7 @@ pub(crate) fn flush_make(app: &AppHandle, id: i64, out: &Path) -> bool {
     let state = app.state::<AppState>();
     let had = state.db.lock().unwrap().edit(id, ClipEncoding::default());
     let had = had.ok().flatten().and_then(|e| e.file_path);
-    if !had.is_some_and(|had| own_file(&state.paths, &had) && Path::new(&had) != out) {
+    if !had.is_some_and(|had| own_file(&state.paths, id, &had) && Path::new(&had) != out) {
         return false;
     }
     let flushed = vodscribe_core::db::flush_file(out);
@@ -1171,7 +1179,7 @@ pub(crate) fn let_go_make<'a>(
         delete_names(&state.paths, id, replaced.path());
     }
     delete_file(replaced.path());
-    let _ = std::fs::remove_dir(state.paths.clip_names(id));
+    remove_names_folders(&state.paths, id);
     db
 }
 
@@ -1415,7 +1423,7 @@ fn cut(app: &AppHandle, id: i64, stop: &AtomicBool, removing: &Mutex<HashSet<i64
     // its id, it has none yet; the one it had went with the delete, or stayed
     // for the app that took it.
     let before = db.clip(id)?.and_then(|c| c.file_path);
-    let old = before.filter(|p| own_file(&state.paths, p) && result.is_ok() && Path::new(p) != out);
+    let old = before.filter(|p| own_file(&state.paths, id, p) && result.is_ok() && Path::new(p) != out);
     let replacing = old.as_deref().map(|old| replacing(app, &db, id, old, &out)).transpose()?.flatten();
     let recorded = match &result {
         // Deleted as ffmpeg ended, too late for its stop: nothing to record,
@@ -1676,29 +1684,36 @@ fn picture_again(app: &AppHandle, clips: Vec<(i64, String)>) {
     }
 }
 
-/// Removes from `dir` (`Paths::clip_thumbs`) the pictures of clips no longer
-/// in `db` (deleted with their VOD), and those being made again
-/// (`make_pictures`) as the app ended. Any other file there, or a link,
-/// isn't the app's and stays: a picture numbered as no clip has been yet
-/// too, and all of them where the folder itself is a link, to one of the
-/// user's (`3.png` is what a camera or a scan may be named).
-fn tidy_pictures(dir: &Path, db: &Db) {
-    // The clips read at once: a library can have thousands, and the window
-    // waits for this.
-    let (Ok(next), Ok(clips)) = (db.next_clip_id(), db.clip_ids()) else { return };
-    if dir.is_symlink() {
-        return;
-    }
-    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        let Some(stem) = name.strip_suffix(".png") else { continue };
-        let again = stem.strip_suffix(".again");
-        let id = again.unwrap_or(stem);
-        let Some(id) = id.parse::<i64>().ok().filter(|n| n.to_string() == id) else { continue };
-        let done_with = (1..next).contains(&id) && (again.is_some() || !clips.contains(&id));
-        if done_with && entry.file_type().is_ok_and(|t| t.is_file()) {
-            let _ = std::fs::remove_file(entry.path());
+/// Removes from `dirs` (`Home::clip_thumbs`, every home's) the pictures of
+/// clips no longer in the library `db` (deleted with their VOD), and those
+/// being made again (`make_pictures`) as the app ended. Any other file there,
+/// or a link, isn't the app's and stays: a picture numbered as no clip has
+/// been yet too, and all of them where a folder itself is a link, to one of
+/// the user's (`3.png` is what a camera or a scan may be named).
+fn tidy_pictures(dirs: &[PathBuf], db: &Mutex<Db>) {
+    // Listed before the library's held, and deleted after: there may be
+    // thousands of folders. (No other clip is ever given the id of one gone.)
+    let mut pictures: Vec<(i64, bool, PathBuf)> = Vec::new();
+    for dir in dirs.iter().filter(|dir| !dir.is_symlink()) {
+        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let Some(stem) = name.strip_suffix(".png") else { continue };
+            let again = stem.strip_suffix(".again");
+            let id = again.unwrap_or(stem);
+            let Some(id) = id.parse::<i64>().ok().filter(|n| n.to_string() == id) else { continue };
+            if entry.file_type().is_ok_and(|t| t.is_file()) {
+                pictures.push((id, again.is_some(), entry.path()));
+            }
         }
+    }
+    {
+        let db = db.lock().unwrap();
+        // The clips read at once: a library can have thousands.
+        let (Ok(next), Ok(clips)) = (db.next_clip_id(), db.clip_ids()) else { return };
+        pictures.retain(|(id, again, _)| (1..next).contains(id) && (*again || !clips.contains(id)));
+    }
+    for (_, _, path) in pictures {
+        let _ = std::fs::remove_file(path);
     }
 }
 
@@ -2089,7 +2104,7 @@ pub(crate) async fn forget_gone_clips(
     .map_err(err)?;
     // (A test holds it here, looked at and not yet taken.)
     #[cfg(test)]
-    crate::testkit::gone_looked(&state.paths.clips());
+    crate::testkit::gone_looked(&state.paths.local);
     let db = state.db.lock().unwrap();
     // A change of its own in the bar's history: undone, the clips come back
     // (made again), apart from what was done before or after.

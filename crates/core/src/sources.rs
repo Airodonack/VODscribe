@@ -126,7 +126,7 @@ impl Db {
     /// times, and how soon after one another, the same stretch is kept.
     pub fn add_realized(&self, vod_id: i64, start: f64, end: f64) -> Result<i64> {
         self.atomically(|db| {
-            let id = db.id_for_vod()?;
+            let id = db.id_for_vod("realized", "")?;
             let day = db.vod(vod_id)?.map(|v| db.stream_day(&v.info)).transpose()?.flatten();
             db.conn.execute(
                 "INSERT INTO vods (id, platform, platform_id, url, title, channel, channel_login, channel_url, duration, thumbnail, published,
@@ -136,6 +136,7 @@ impl Db {
                  FROM vods WHERE id = ?1",
                 params![vod_id, start, end, end - start, now(), id, day],
             )?;
+            db.give_home(id, "realized", "")?;
             let segments: Vec<(f64, f64, String, String, Option<String>)> = {
                 let mut stmt = db.conn.prepare(
                     "SELECT start, end, text, words, speaker FROM segments
@@ -283,10 +284,11 @@ impl Db {
     /// pieces of it stay: holes, till nothing uses it and it goes too. Its
     /// row still knows the video it had, to delete it by (`VideoLeft`).
     pub fn set_gone(&self, vod_id: i64) -> Result<()> {
+        let moved = self.moved_left(vod_id)?;
         self.conn.execute(
-            "UPDATE vods SET gone = 1, video_left = coalesce(video_ext, video_left), video_ext = NULL, media_path = NULL
-             WHERE id = ?1",
-            [vod_id],
+            "UPDATE vods SET gone = 1, video_left = coalesce(?2, video_ext, video_left), video_ext = NULL,
+                 media_path = NULL WHERE id = ?1",
+            params![vod_id, moved],
         )?;
         // Its cast and activity go with its transcript.
         self.conn.execute("DELETE FROM vod_annotations WHERE vod_id = ?1", [vod_id])?;

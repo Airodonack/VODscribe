@@ -202,7 +202,7 @@ fn section_in(app: &TestApp, id: i64, (from, to): (f64, f64)) {
     (video.width, video.height) = (64, 36);
     section.container = "matroska".into();
     let name = vodscribe_core::footage::section_stem(id, from, to);
-    section.write(&app.paths().source_footage().join(format!("{name}.mkv")));
+    section.write(&app.paths().source_footage(id, &name));
 }
 
 /// The page's open of VOD `id` at `at`, playing if `play`: its answer.
@@ -318,7 +318,7 @@ fn a_vod_opened_on_a_longer_video_kept_is_as_long_as_that() {
     app.with_screen();
     let vod = app.add_site_vod("youtube", "noa29qsTc4g", "Day 3", 60.0);
     let kept = app.paths().source_video(vod.id, "mp4");
-    std::fs::create_dir_all(app.paths().media()).unwrap();
+    std::fs::create_dir_all(app.paths().vod_home(vod.id).media()).unwrap();
     Media::video(60.6).write(&kept);
     app.db().set_media_path(vod.id, Some(&kept.to_string_lossy())).unwrap();
     open(&app, vod.id, 10.0, false);

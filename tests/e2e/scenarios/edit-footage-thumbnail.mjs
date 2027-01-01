@@ -1,5 +1,5 @@
 // The timeline's thumbnail (ScrubFrame.svelte) over an edit's piece of a
-// VOD from a site, its footage a section downloaded into the footage
+// VOD from a site, its footage a section downloaded into its footage
 // folder (footage.rs): the section has its own storyboard, as a file added
 // has, and hovering the piece shows its frames. Offline: the VOD is a file
 // added (colours.mp4, one flat colour a second, a keyframe each), its
@@ -21,7 +21,7 @@ import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
 import { MINUTE, until } from "../lib/app.mjs";
-import { dataDirs, makeSiteVod } from "../lib/data.mjs";
+import { makeSiteVod, vodHome } from "../lib/data.mjs";
 import { colourNamed, colours } from "../lib/fixtures.mjs";
 import * as os from "../lib/os.mjs";
 
@@ -88,7 +88,7 @@ export default {
     // nothing is fetched), the file the section of it the piece needs, named
     // as the app names one (`.mkv`; it's read by what's in it).
     await ctx.quit();
-    const footage = path.join(dataDirs().at(-1), "footage");
+    const footage = path.join(vodHome(id), "footage");
     mkdirSync(footage, { recursive: true });
     const section = path.join(footage, `${id}-0-${Math.round(vod.duration * 1000)}.mkv`);
     copyFileSync(own, section);

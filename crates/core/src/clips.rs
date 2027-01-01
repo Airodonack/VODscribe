@@ -453,13 +453,13 @@ pub fn cut(
     tools::encode(cmd, &part, out, length, cancel, progress, "the clip")
 }
 
-/// Deletes what clips being made when the app ended had written in `dir`, the
-/// clips folder: plain files named as theirs until they're whole (`cut`,
-/// `render::render`), for a clip below `next` (`Db::next_clip_id`), and a copy
-/// of one's for a name in the folder of its names (`Paths::clip_names`), with
-/// that folder if it held no more. Only before any clip is made: one made
-/// again writes its own anew, and one made just for a drag, forgotten by then,
-/// never is.
+/// Deletes what clips being made when the app ended had written in `dir`, a
+/// home's clips folder (`homes::Home::clips`): plain files named as theirs
+/// until they're whole (`cut`, `render::render`), for a clip below `next`
+/// (`Db::next_clip_id`), and a copy of one's for a name in the folder of its
+/// names (`Paths::clip_names`), with that folder if it held no more. Only
+/// before any clip is made: one made again writes its own anew, and one made
+/// just for a drag, forgotten by then, never is.
 pub fn delete_left(dir: &Path, next: i64) {
     // (Not a link: `file_type` doesn't follow one.)
     let delete = |dir: &Path, left: &dyn Fn(&str) -> bool| {

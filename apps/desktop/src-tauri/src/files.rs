@@ -117,20 +117,26 @@ impl Leftovers {
 
     /// Keeps the list in `paths`' store from now: what it held (the files left
     /// when the app last quit) is added and tried again. Only what it names in
-    /// the clips folder, the one the app deletes in, on disk as well as by name
-    /// (`library::may_take`): the store is in the library's folder, and a
-    /// library from elsewhere may bring one listing a file anywhere.
+    /// a folder of clips' files (`Paths::clips_with`), which the app deletes in,
+    /// on disk as well as by name (`library::may_take`): the store is in the
+    /// library's folder, and a library from elsewhere may bring one listing a
+    /// file anywhere.
     pub(crate) fn keep_in(&mut self, paths: &vodscribe_core::Paths) {
-        let (store, replaced_store, clips) = (paths.leftovers(), paths.replaced(), paths.clips());
+        let (store, replaced_store) = (paths.leftovers(), paths.replaced());
         let kept = read_list(&store).into_iter().chain(read_list(&replaced_store));
-        let ours = |path: &Path| vodscribe_core::library::may_take(path, &clips);
-        // By its name alone: the library may have moved since. One of the
-        // names a clip was handed out by is in the clip's own folder there.
+        let ours =
+            |path: &Path| paths.clips_with(path).is_some_and(|dir| vodscribe_core::library::may_take(path, &dir));
+        // The library may have moved since: a clip's file, or one of the names
+        // it was handed out by (in a folder named for the clip), is then where
+        // the clip's files are now, by the clip's number in its name.
         let now = |path: &Path| {
-            let id = path.parent().and_then(|dir| dir.file_name()?.to_str()?.parse::<i64>().ok());
-            match (id, path.file_name()) {
-                (Some(id), Some(name)) => paths.clip_names(id).join(name),
-                _ => paths.clip_moved(path),
+            let (Some(dir), None) = (path.parent(), paths.clips_with(path)) else { return path.to_path_buf() };
+            let number = |name: &std::ffi::OsStr| name.to_str()?.split(['.', '-']).next()?.parse::<i64>().ok();
+            let folder = dir.file_name().and_then(|name| name.to_str()?.parse::<i64>().ok());
+            match (folder, path.file_name()) {
+                (Some(id), Some(name)) => paths.clip_moved(id, dir).join(name),
+                (None, Some(name)) => number(name).map_or_else(|| path.to_path_buf(), |id| paths.clip_moved(id, path)),
+                _ => path.to_path_buf(),
             }
         };
         for kept in kept {
@@ -142,7 +148,7 @@ impl Leftovers {
                     }
                 }
                 Kept::Replaced(mut replaced) => {
-                    replaced.file.path = paths.clip_moved(replaced.path());
+                    replaced.file.path = paths.clip_moved(replaced.clip, replaced.path());
                     if ours(replaced.path()) {
                         // In both files, if the app was killed as it moved to its own.
                         self.replaced.retain(|r| r.path() != replaced.path());
@@ -413,7 +419,7 @@ pub(crate) fn keep_for_undo(clip: i64, path: &Path, undo: &ForUndo) -> bool {
 /// The files clip `clip` had that stay for an undo (`ForUndo`), those still as
 /// they were listed, the last one it had first.
 pub(crate) fn for_undo(paths: &vodscribe_core::Paths, clip: i64) -> Vec<(PathBuf, ForUndo)> {
-    with_leftovers(Some(&paths.clips()), |l| {
+    with_leftovers(Some(&paths.leftovers()), |l| {
         let its = l.replaced.iter().rev().filter(|r| r.clip == clip);
         let kept = its.filter_map(|r| Some((r, r.undo.clone()?)));
         let there = kept.filter(|(r, _)| Leftover::of(r.path()).as_ref() == Some(&r.file));
@@ -424,7 +430,7 @@ pub(crate) fn for_undo(paths: &vodscribe_core::Paths, clip: i64) -> Vec<(PathBuf
 /// At start, after `keep_leftovers_in`: whether any file was being replaced
 /// when the app last stopped, for `settle_replaced`.
 pub(crate) fn any_replaced(paths: &vodscribe_core::Paths) -> bool {
-    with_leftovers(Some(&paths.clips()), |l| !l.replaced.is_empty())
+    with_leftovers(Some(&paths.leftovers()), |l| !l.replaced.is_empty())
 }
 
 /// What became of a file listed as replaced at a start (`settle_replaced`).
@@ -444,7 +450,7 @@ pub(crate) enum Settled {
 /// all stay listed for the next start: those listed after it say what came
 /// after it.
 pub(crate) fn settle_replaced(paths: &vodscribe_core::Paths, settle: impl Fn(&Replaced, &[Replaced]) -> Settled) {
-    let replaced = with_leftovers(Some(&paths.clips()), |l| l.replaced.clone());
+    let replaced = with_leftovers(Some(&paths.leftovers()), |l| l.replaced.clone());
     let (mut done, mut stay) = (true, Vec::new());
     for (i, file) in replaced.iter().enumerate() {
         if Leftover::of(file.path()).as_ref() != Some(&file.file) {
@@ -458,7 +464,7 @@ pub(crate) fn settle_replaced(paths: &vodscribe_core::Paths, settle: impl Fn(&Re
     }
     // Only now, so a start killed meanwhile leaves them for the next.
     if done && !replaced.is_empty() {
-        with_leftovers(Some(&paths.clips()), |l| {
+        with_leftovers(Some(&paths.leftovers()), |l| {
             l.replaced.clone_from(&stay);
             l.save();
         });
@@ -494,16 +500,16 @@ pub(crate) fn forget_leftovers(store: &Path) {
 }
 
 /// The gates a file being replaced waits at (`holds_replaced`), each with the
-/// clips folder it's for: the tests run at once, in one process.
+/// library's folder it's for: the tests run at once, in one process.
 #[cfg(test)]
 static HELD: Mutex<Vec<(PathBuf, vodscribe_core::testkit::Gate)>> = Mutex::new(Vec::new());
 
-/// The next file replaced in `paths`' clips folder (`clips::let_go_make`)
+/// The next file replaced in `paths`' library (`clips::let_go_make`)
 /// waits at `gate` before it's deleted, the new one recorded and the library
 /// held: nothing that takes the library can run till the gate opens.
 #[cfg(test)]
 pub(crate) fn holds_replaced(paths: &vodscribe_core::Paths, gate: &vodscribe_core::testkit::Gate) {
-    HELD.lock().unwrap_or_else(|e| e.into_inner()).push((paths.clips(), gate.clone()));
+    HELD.lock().unwrap_or_else(|e| e.into_inner()).push((paths.local.clone(), gate.clone()));
 }
 
 /// `old`, a file replaced, is about to be deleted: it waits there if its
@@ -521,9 +527,10 @@ pub(crate) fn replaced_held(old: &Path) {
 
 /// The library at `paths` as it is on disk this moment, copied into `to`:
 /// what the next start finds had the app been killed now. (Its database,
-/// its clips folder and the lists of files left to delete and being
-/// replaced, with their times; no other file of it.) The lists are copied as
-/// they are, so they name the files where the library was: it has moved.
+/// its clips' files, with what else is in the folders VODs and edits have of
+/// their own, and the lists of files left to delete and being replaced, with
+/// their times; no other file of it.) The lists are copied as they are, so
+/// they name the files where the library was: it has moved.
 #[cfg(test)]
 pub(crate) fn copy_as_killed(paths: &vodscribe_core::Paths, to: &vodscribe_core::Paths) {
     fn copy(from: &Path, to: &Path) {
@@ -542,7 +549,9 @@ pub(crate) fn copy_as_killed(paths: &vodscribe_core::Paths, to: &vodscribe_core:
     let wal = |db: PathBuf| db.with_extension("sqlite-wal");
     copy(&paths.db(), &to.db());
     copy(&wal(paths.db()), &wal(to.db()));
-    copy(&paths.clips(), &to.clips());
+    copy(&paths.shared().clips(), &to.shared().clips());
+    copy(&paths.sources(), &to.sources());
+    copy(&paths.edits(), &to.edits());
     copy(&paths.leftovers(), &to.leftovers());
     copy(&paths.replaced(), &to.replaced());
 }

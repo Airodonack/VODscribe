@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::chat::{ChatMessage, ChatPart, Kind};
 use crate::edits::MarkAt;
 use crate::fetch::VodInfo;
+use crate::homes::Home;
 use crate::settings::ClipEncoding;
 use crate::stretches::Transcribed;
 use crate::time::{Flicks, Rate};
@@ -80,9 +81,10 @@ pub struct Vod {
     pub waiting: usize,
     pub added_at: i64,
     pub note: Option<String>,
-    /// File name of the local thumbnail copy in `Paths::thumbs` (the UI fetches it
-    /// with the `thumbnail` command). `None` until fetched; `""` if the VOD has no
-    /// usable image, so it isn't tried again (a file on this computer: no picture).
+    /// File name of the local copy of its thumbnail (`Paths::source_thumb`;
+    /// the UI fetches it with the `thumbnail` command). `None` until fetched;
+    /// `""` if the VOD has no usable image, so it isn't tried again (a file
+    /// on this computer: no picture).
     pub thumb: Option<String>,
     /// For a file on this computer, its path. It's read in place, never
     /// changed: the user's own file where it is, or the app's copy of one
@@ -93,7 +95,7 @@ pub struct Vod {
     #[serde(skip)]
     pub received: bool,
     /// A video (or audio) kept to play here, from a site other than YouTube,
-    /// Twitch and Kick (`Paths::media`); the app plays it like a local file.
+    /// Twitch and Kick (`Paths::source_video`); the app plays it like a local file.
     pub media: bool,
     /// What plays here (a local file, or the kept video) is audio alone, by its
     /// file type, or a file with no picture in it (`thumb`): the player needs none.
@@ -469,7 +471,7 @@ END;";
 /// chat may still be in the search index (`note_old_chat`).
 const MIGRATE_V15: &str = "ALTER TABLE vods ADD COLUMN chat_slices TEXT;";
 /// v16: the video kept to play here, for sites other than YouTube, Twitch and
-/// Kick (`Paths::media`).
+/// Kick (`Home::media`).
 const MIGRATE_V16: &str = "ALTER TABLE vods ADD COLUMN media_path TEXT;";
 /// v17: clips, ranges of a VOD made into video files of their own (`clips`).
 const MIGRATE_V17: &str = "
@@ -983,6 +985,54 @@ ALTER TABLE vods ADD COLUMN muted TEXT;";
 const MIGRATE_V52: &str = "
 ALTER TABLE stretches ADD COLUMN asked_by INTEGER;";
 
+/// `MIGRATE_FOLDERS`' place among `MIGRATIONS`, counted from 1: the format
+/// of a library that has had it, and the mark it leaves.
+macro_rules! folders_format {
+    () => {
+        53
+    };
+}
+#[cfg(test)]
+pub(crate) const FOLDERS_FORMAT: usize = folders_format!();
+
+/// Which folder of the library's a VOD's files are in, and a clip's or an
+/// edit's (`homes`): each one added from here on has its own, or its bar's.
+/// Null, as every row there is stays: the folders all share, where its files
+/// are and where a version from before 0.7.5 puts those of what it adds.
+///
+/// A version that doesn't know it looks for every file in the shared
+/// folders: it would show what's in the others as gone, and a VOD removed
+/// there would leave its files. So the library is marked as one it isn't to
+/// open (`newer`, "The mark"), which versions before 0.7.4 don't look at.
+/// The copy made before this is the only way back to any of them, and stays
+/// (`copy_named`).
+///
+/// For those, a trigger, which SQLite runs whatever version deletes the row:
+/// what a removed VOD had in a folder of its own is noted (`removed_vods`),
+/// for the next start here to delete what's left of it
+/// (`library::finish_removed`). No version could say later whose it was.
+/// (`video_left` may have a `*` before its extension: `MIGRATE_V49`. A name
+/// in the shared folder, `VideoLeft::Moved`, is read as no extension.) Not
+/// for clips: a version before 0.7.4 takes one whose file it doesn't find
+/// off its bar unasked, and that file isn't to be deleted.
+const MIGRATE_FOLDERS: &str = concat!(
+    "PRAGMA application_id = ",
+    folders_format!(),
+    ";
+ALTER TABLE vods ADD COLUMN folder TEXT;
+ALTER TABLE clips ADD COLUMN folder TEXT;
+CREATE TABLE removed_vods (
+    id INTEGER PRIMARY KEY,
+    folder TEXT NOT NULL,
+    video_ext TEXT,
+    received_ext TEXT
+);
+CREATE TRIGGER vods_removed AFTER DELETE ON vods WHEN OLD.folder IS NOT NULL BEGIN
+    INSERT OR REPLACE INTO removed_vods (id, folder, video_ext, received_ext)
+        VALUES (OLD.id, OLD.folder, coalesce(OLD.video_ext, ltrim(OLD.video_left, '*')), OLD.received_ext);
+END;"
+);
+
 /// Version 39: no path to a file of the library's own is read from the
 /// library; each is built from its kind and its row's id (`Paths`), and the
 /// row keeps what can't be derived: the extension, which says too that the
@@ -1354,7 +1404,8 @@ pub(crate) fn clip_from_row(r: &Row, files: &crate::Paths) -> rusqlite::Result<C
 /// (`testkit::library::at_version`); tests/e2e/fixtures/upgrade-matrix.mjs
 /// counts them here. One after which an older version would lose or spoil
 /// something by opening the library says so in its SQL, with its own number:
-/// `PRAGMA application_id = <n>;` (`newer`, "The mark").
+/// `PRAGMA application_id = <n>;` (`newer`, "The mark"), and the copy from
+/// before it stays (`keep_before_upgrade`).
 pub(crate) const MIGRATIONS: &[&str] = &[
     SCHEMA,
     MIGRATE_V2,
@@ -1408,14 +1459,16 @@ pub(crate) const MIGRATIONS: &[&str] = &[
     MIGRATE_V50,
     MIGRATE_V51,
     MIGRATE_V52,
+    MIGRATE_FOLDERS,
 ];
 
-/// How many copies of the library from before upgrades are kept.
+/// How many copies of the library from before upgrades are kept, besides
+/// those that stay (`copy_named`).
 const KEPT_COPIES: usize = 2;
 
 /// How long a copy from before an upgrade is kept: time to find an upgrade
 /// gone wrong, but not for good, as a copy keeps what's been deleted since
-/// (the privacy page says so).
+/// (the privacy page says so). Not one that stays (`copy_named`).
 const COPIES_KEPT_FOR: std::time::Duration = std::time::Duration::from_secs(30 * 24 * 3600);
 
 /// The copy of the library from before an upgrade that a file named `name`
@@ -1424,9 +1477,9 @@ const COPIES_KEPT_FOR: std::time::Duration = std::time::Duration::from_secs(30 *
 ///
 /// - `library-v<format>.sqlite` goes in time (`keep_before_upgrade`,
 ///   `tidy_copies`).
-/// - `library-kept-v<format>.sqlite` stays: a newer version made it as it
-///   marked the library (`newer`, "The mark"), so it's the only way back to
-///   the versions before. Those before 0.7.4 look at no mark: opened on that
+/// - `library-kept-v<format>.sqlite` stays: it was made before the library
+///   was marked (`newer`, "The mark"), so it's the only way back to the
+///   versions before. Those before 0.7.4 look at no mark: opened on that
 ///   library they'd delete the way back as an old copy, if they knew its name.
 pub(crate) fn copy_named(name: &str) -> Option<(i32, bool)> {
     let name = name.strip_prefix("library-")?.strip_suffix(".sqlite")?;
@@ -1461,9 +1514,12 @@ fn clear_links_beside(path: &Path) -> std::io::Result<()> {
 /// it stands (VACUUM INTO), and removes all but the newest copies. One that
 /// can't be made whole leaves nothing: on a full disk, the part of it there
 /// was room for would keep it full.
+/// To `library-kept-v<version>.sqlite` if the upgrade marks it: that one
+/// stays (`copy_named`).
 fn keep_before_upgrade(conn: &Connection, path: &Path, version: i32) -> Result<()> {
     let Some(dir) = path.parent().filter(|_| path.is_file()) else { return Ok(()) };
-    let copy = dir.join(format!("library-v{version}.sqlite"));
+    let marks = MIGRATIONS.iter().skip(version as usize).any(|sql| sql.contains("application_id"));
+    let copy = dir.join(format!("library-{}v{version}.sqlite", if marks { "kept-" } else { "" }));
     let _ = std::fs::remove_file(&copy);
     clear_links_beside(&copy)?;
     // The path's bytes, which may not be UTF-8: a name made from a lossy copy
@@ -1622,7 +1678,10 @@ fn set_aside_with(
         }
         anyhow::Ok(())
     })();
-    let Err(e) = moving else { return Ok(aside.root) };
+    let Err(e) = moving else {
+        paths.forget_homes();
+        return Ok(aside.root);
+    };
     let stuck: Vec<String> = moved
         .iter()
         .rev()
@@ -2069,12 +2128,26 @@ fn thumb_of(name: Option<String>) -> Option<String> {
     name.filter(|name| name.is_empty() || crate::thumbs::mime(name).is_some())
 }
 
+/// A VOD removed from the library, by whatever version, that had a folder of
+/// its own (`MIGRATE_FOLDERS`): what tells which files there were its.
+pub(crate) struct RemovedVod {
+    pub id: i64,
+    pub folder: String,
+    /// The extensions of its kept video and of its received file (`ext_of`).
+    pub video_ext: Option<String>,
+    pub received_ext: Option<String>,
+}
+
 /// The whole video among the kept ones that's a VOD's though its row
 /// doesn't say it has it (`MIGRATE_V49`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum VideoLeft {
     /// The one it had, with this extension, not known to be deleted yet.
     Deleting(String),
+    /// The same, by its name in the shared folder (`/` and the name, on its
+    /// row), where a version from before 0.7.5 left it and it couldn't be
+    /// moved to its place (`library`).
+    Moved(String),
     /// The one its download makes, whatever its extension, on its way
     /// (`pipeline::on_its_way`); and with an extension, the one in its place
     /// too, about to be put there or just put there.
@@ -2082,11 +2155,13 @@ pub enum VideoLeft {
 }
 
 /// Clip `id`'s file as its render row has it: built from its extension
-/// (`file_ext`) and which make it is (`make`, `Paths::clip_make`). A row `library::settle` left as 0.7.1 wrote it, with only
-/// the full path (`file_path`): the file in 0.7.1's clip folder
-/// (`Paths::old_clips`) where it couldn't be linked in, else where its
-/// extension would build it, so a file gone reads as gone (and the clip
-/// comes off its bar, `forget_gone_clips`) rather than as none at all.
+/// (`file_ext`) and which make it is (`make`, `Paths::clip_make`), or where a
+/// version from before 0.7.5 moved it (`moved_or_built`). A row
+/// `library::settle` left as 0.7.1 wrote it, with only the full path
+/// (`file_path`): the file in 0.7.1's clip folder (`Paths::old_clips`) where
+/// it couldn't be linked in, else where its extension would build it, so a
+/// file gone reads as gone (and the clip comes off its bar,
+/// `forget_gone_clips`) rather than as none at all.
 pub(crate) fn clip_file_of(
     files: &crate::Paths,
     id: i64,
@@ -2095,7 +2170,8 @@ pub(crate) fn clip_file_of(
     old: Option<String>,
 ) -> Option<String> {
     if let Some(ext) = ext_of(ext) {
-        return Some(shown(&files.clip_make(id, make.unwrap_or(0), &ext)));
+        let built = files.clip_make(id, make.unwrap_or(0), &ext);
+        return Some(moved_or_built(files, built, old, Home::clips));
     }
     let old = old?;
     if files.old_clips.as_deref().is_some_and(|dir| crate::library::named_inside(Path::new(&old), dir)) {
@@ -2103,6 +2179,23 @@ pub(crate) fn clip_file_of(
     }
     let ext = ext_of(Path::new(&old).extension().and_then(|e| e.to_str()).map(str::to_owned))?;
     Some(shown(&files.clip_file(id, &ext)))
+}
+
+/// Where a file its row has at `built` is: there, or in the shared folder of
+/// its `kind` where a version from before 0.7.5 moved it, as its row's old
+/// column, `old`, says: `library::settle` moves it back, but at a later start
+/// if another program had it open at this one.
+fn moved_or_built(files: &crate::Paths, built: PathBuf, old: Option<String>, kind: fn(&Home) -> PathBuf) -> String {
+    let built = shown(&built);
+    old.filter(|old| *old != built && in_shared(files, old, kind)).unwrap_or(built)
+}
+
+/// Whether `old`, a path a row's old column says, is a file in the shared
+/// folder of its `kind`.
+fn in_shared(files: &crate::Paths, old: &str, kind: fn(&Home) -> PathBuf) -> bool {
+    let old = Path::new(old);
+    old.parent().is_some_and(|dir| dir == kind(&files.shared()))
+        && std::fs::symlink_metadata(old).is_ok_and(|m| m.is_file())
 }
 
 /// Who may have a clip's (or edit's) file but the app, in
@@ -2374,7 +2467,18 @@ impl Db {
         // own connection opened mid-session would move a file under another
         // job that has its path.
         Self::open_inner(path, files, turn)
+            .and_then(|db| db.know_homes().map(|()| db))
             .with_context(|| format!("open the library at {}", crate::tools::shown(path)))
+    }
+
+    /// Tells the paths which folder each row's files are in (`homes`).
+    fn know_homes(&self) -> Result<()> {
+        let folders = |table: &str| -> Result<Vec<(i64, Option<String>)>> {
+            let mut stmt = self.conn.prepare(&format!("SELECT id, folder FROM {table}"))?;
+            Ok(stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?)
+        };
+        self.files.know_homes(folders("vods")?, folders("clips")?);
+        Ok(())
     }
 
     /// A second connection to the library at `path`, for reading only, opened
@@ -2519,7 +2623,7 @@ impl Db {
         let duration = info.duration.filter(|d| *d > 0.0);
         // New VODs go to the top of the library: their own clip does (`add_vod_clip`).
         let id = self.atomically(|db| {
-            let id = db.id_for_vod()?;
+            let id = db.id_for_vod(&info.platform, &info.platform_id)?;
             db.conn.execute(
                 "INSERT INTO vods (id, platform, platform_id, url, title, channel, channel_login, channel_url, duration, thumbnail, thumb, published, started_at, status, added_at)
                  VALUES (?13, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, CASE ?9 WHEN '' THEN '' END, ?10, ?11, 'queued', ?12)",
@@ -2528,10 +2632,20 @@ impl Db {
                     duration, info.thumbnail, info.published, info.started_at, now(), id
                 ],
             )?;
+            db.give_home(id, &info.platform, &info.platform_id)?;
             db.add_vod_clip(id, &info.title)?;
             Ok(id)
         })?;
         Ok((self.vod(id)?.expect("just inserted"), true))
+    }
+
+    /// Gives VOD `id`, just inserted, `platform`'s `platform_id`, a folder of
+    /// its own for its files (`homes`), before it has any.
+    pub(crate) fn give_home(&self, id: i64, platform: &str, platform_id: &str) -> Result<()> {
+        let folder = crate::homes::source_folder(id, platform, platform_id);
+        self.conn.execute("UPDATE vods SET folder = ?2 WHERE id = ?1", params![id, folder])?;
+        self.files.set_vod_home(id, Some(folder));
+        Ok(())
     }
 
     /// The VOD of `platform`'s `platform_id` in the library, listed or not.
@@ -3273,17 +3387,24 @@ impl Db {
         Ok(self.conn.query_row("SELECT next FROM clip_ids", [], |r| r.get(0))?)
     }
 
-    /// The id to give a VOD being added: the next one, past any a file among
-    /// the kept videos or the work files has for a name already. Such a file
-    /// is someone's own, put in that folder, or left of a VOD of another copy
-    /// of the library: a download would take it for the VOD's video, finished,
-    /// and a video copied into place would replace it.
-    pub(crate) fn id_for_vod(&self) -> Result<i64> {
+    /// The id to give a VOD being added, `platform`'s `platform_id`: the next
+    /// one, past any a file has for a name already in the home it's to have
+    /// (`homes::source_folder`), in the shared one, where a version from before
+    /// 0.7.5 keeps its video, or among the work files. Such a file is someone's
+    /// own, put in that folder, or left of a VOD of another copy of the
+    /// library: a download would take it for the VOD's video, finished, and a
+    /// video copied into place would replace it. Past any whose home is named
+    /// for it and there already, too: the VOD would have that one's picture.
+    pub(crate) fn id_for_vod(&self, platform: &str, platform_id: &str) -> Result<i64> {
         let sql = "SELECT max(next, (SELECT coalesce(max(id), 0) + 1 FROM vods)) FROM vod_ids";
         let mut id: i64 = self.conn.query_row(sql, [], |r| r.get(0))?;
-        let mut taken = crate::pipeline::numbered(&self.files.media());
+        let mut taken = crate::pipeline::numbered(&self.files.shared().media());
         taken.extend(crate::pipeline::numbered(&self.files.work()));
-        while taken.contains(&id) {
+        let own = |id| self.files.source_home(id, platform, platform_id).media();
+        while taken.contains(&id)
+            || self.files.has_row_folder(id, platform, platform_id)
+            || crate::pipeline::numbered(&own(id)).contains(&id)
+        {
             id += 1;
         }
         Ok(id)
@@ -3292,23 +3413,42 @@ impl Db {
     /// The file VOD `id` plays from here, if any: its file on this computer,
     /// or else the video kept for it.
     pub fn playable_path(&self, id: i64) -> Result<Option<String>> {
-        let sql = "SELECT source_path, received_ext, video_ext FROM vods WHERE id = ?1";
-        let row: Option<(Option<String>, Option<String>, Option<String>)> =
-            self.conn.query_row(sql, [id], |r| Ok((r.get(0)?, ext_of(r.get(1)?), ext_of(r.get(2)?)))).optional()?;
-        let Some((source, received, video)) = row else { return Ok(None) };
-        let path = match (received, source, video) {
-            (Some(ext), _, _) => Some(shown(&self.files.source_received(id, &ext))),
-            (None, Some(source), _) => Some(source),
-            (None, None, video) => video.map(|ext| shown(&self.files.source_video(id, &ext))),
-        };
-        Ok(path)
+        let sql = "SELECT source_path, received_ext FROM vods WHERE id = ?1";
+        let row: Option<(Option<String>, Option<String>)> =
+            self.conn.query_row(sql, [id], |r| Ok((r.get(0)?, ext_of(r.get(1)?)))).optional()?;
+        match row {
+            Some((_, Some(ext))) => Ok(Some(shown(&self.files.source_received(id, &ext)))),
+            Some((Some(source), None)) => Ok(Some(source)),
+            Some((None, None)) => self.media_path(id),
+            None => Ok(None),
+        }
     }
 
     /// VOD `id`'s kept video (see `Vod::media`).
     pub fn media_path(&self, id: i64) -> Result<Option<String>> {
-        let ext: Option<String> =
-            self.conn.query_row("SELECT video_ext FROM vods WHERE id = ?1", [id], |r| r.get(0)).optional()?.flatten();
-        Ok(ext_of(ext).map(|ext| shown(&self.files.source_video(id, &ext))))
+        let sql = "SELECT video_ext, media_path FROM vods WHERE id = ?1";
+        let row: Option<(Option<String>, Option<String>)> =
+            self.conn.query_row(sql, [id], |r| Ok((ext_of(r.get(0)?), r.get(1)?))).optional()?;
+        let Some((Some(ext), old)) = row else { return Ok(None) };
+        Ok(Some(moved_or_built(&self.files, self.files.source_video(id, &ext), old, Home::media)))
+    }
+
+    /// VOD `id`'s kept video where its row's old column says it is, if that's
+    /// in the shared folder, known as kept or not (`media_path`).
+    pub(crate) fn video_in_shared(&self, id: i64) -> Result<Option<PathBuf>> {
+        let sql = "SELECT media_path FROM vods WHERE id = ?1";
+        let old: Option<String> = self.conn.query_row(sql, [id], |r| r.get(0)).optional()?.flatten();
+        Ok(old.filter(|old| in_shared(&self.files, old, Home::media)).map(PathBuf::from))
+    }
+
+    /// What VOD `id`'s `video_left` is to say as it lets go of its kept
+    /// video, if that isn't in its place (`VideoLeft::Moved`).
+    pub(crate) fn moved_left(&self, id: i64) -> Result<Option<String>> {
+        let Some(file) = self.video_in_shared(id)? else { return Ok(None) };
+        let ext = ext_of(file.extension().and_then(|e| e.to_str()).map(str::to_owned));
+        let in_place = ext.is_some_and(|ext| self.files.source_video(id, &ext) == file);
+        let name = file.file_name().and_then(|name| name.to_str()).filter(|_| !in_place);
+        Ok(name.map(|name| format!("/{name}")))
     }
 
     /// Records VOD `id`'s kept video, at `path` (`Paths::source_video`), or
@@ -3316,15 +3456,16 @@ impl Db {
     /// what a download of it under way makes stays known as its.
     pub fn set_media_path(&self, id: i64, path: Option<&str>) -> Result<()> {
         let ext = path.map(|p| built_ext(p, |ext| self.files.source_video(id, ext))).transpose()?;
+        let moved = if path.is_none() { self.moved_left(id)? } else { None };
         // The full path too, for 0.7.1 opening this library (`library`).
         // Kept, it's no longer one to download (`set_video_wanted`).
         self.conn.execute(
             "UPDATE vods SET video_ext = ?2, media_path = ?3,
-                 video_left = CASE WHEN ?2 IS NULL THEN
+                 video_left = CASE WHEN ?2 IS NULL THEN coalesce(?4,
                      iif(video_left LIKE '*%', '*' || coalesce(video_ext, substr(video_left, 2)),
-                         coalesce(video_ext, video_left)) END,
+                         coalesce(video_ext, video_left))) END,
                  video_height = CASE WHEN ?2 IS NULL THEN video_height END WHERE id = ?1",
-            params![id, ext, path],
+            params![id, ext, path, moved],
         )?;
         // Here now: gone later, it was deleted (`gone::is_gone`).
         if let Some(path) = path {
@@ -3357,6 +3498,11 @@ impl Db {
         let sql = "SELECT video_left FROM vods WHERE id = ?1";
         let left: Option<String> = self.conn.query_row(sql, [id], |r| r.get(0)).optional()?.flatten();
         let Some(left) = left else { return Ok(None) };
+        if let Some(name) = left.strip_prefix('/') {
+            // (A library someone else made may say any path.)
+            let is_name = Path::new(name).file_name().is_some_and(|n| n == name);
+            return Ok(is_name.then(|| VideoLeft::Moved(name.into())));
+        }
         Ok(match left.strip_prefix('*') {
             Some(placed) => Some(VideoLeft::Downloading(ext_of(Some(placed.into())))),
             None => ext_of(Some(left)).map(VideoLeft::Deleting),
@@ -3441,8 +3587,8 @@ impl Db {
     }
 
     /// Adds file `info`, just received from another app's drop at `info.url`
-    /// (in `Paths::received`), as a new VOD, never one already there: the
-    /// name it arrived under is free again once it's renamed for its VOD
+    /// (in `Paths::received_incoming`), as a new VOD, never one already
+    /// there: the name it arrived under is free again once it's renamed for its VOD
     /// (`set_received`), and the next drop may be given it. So its identity
     /// is "received:<id>", which no file's path is, and its url the path
     /// it's kept at (`Paths::source_received`); till it's moved there it
@@ -3628,6 +3774,23 @@ impl Db {
         let left = self.erase_left(id)? > 0;
         self.conn.execute("DELETE FROM vods WHERE id = ?1", [id])?;
         if left { self.tidy_indexes() } else { self.empty_log() }
+    }
+
+    /// The VODs removed whose files haven't been looked for since
+    /// (`library::finish_removed`).
+    pub(crate) fn removed_vods(&self) -> Result<Vec<RemovedVod>> {
+        let mut stmt = self.conn.prepare("SELECT id, folder, video_ext, received_ext FROM removed_vods ORDER BY id")?;
+        let removed = stmt.query_map([], |r| {
+            let (video_ext, received_ext) = (ext_of(r.get(2)?), ext_of(r.get(3)?));
+            Ok(RemovedVod { id: r.get(0)?, folder: r.get(1)?, video_ext, received_ext })
+        })?;
+        Ok(removed.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Nothing is left of removed VOD `id`'s files.
+    pub(crate) fn forget_removed(&self, id: i64) -> Result<()> {
+        self.conn.execute("DELETE FROM removed_vods WHERE id = ?1", [id])?;
+        Ok(())
     }
 
     pub fn clear_segments(&self, vod_id: i64) -> Result<()> {

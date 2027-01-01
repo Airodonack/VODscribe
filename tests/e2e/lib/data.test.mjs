@@ -1,6 +1,6 @@
 // The library helpers scenarios share (data.mjs): where the library is and
-// where clips go, the folders the tests never touch, what emptying one
-// keeps, a file's VOD made a site's as if added by its link, and the real
+// where a VOD's files are, the folders the tests never touch, what emptying
+// one keeps, a file's VOD made a site's as if added by its link, and the real
 // yt-dlp and ffmpeg put back over a stand-in a killed run left.
 
 import assert from "node:assert/strict";
@@ -21,7 +21,6 @@ import { DatabaseSync } from "node:sqlite";
 import { after, before, describe, test } from "node:test";
 
 import {
-  clipsDir,
   dataDirs,
   ffmpegAside,
   keptVideo,
@@ -31,6 +30,8 @@ import {
   putBackYtDlp,
   refuseOwnLibrary,
   resetData,
+  sharedHome,
+  vodHome,
   YT_DLP_STAND_IN,
 } from "./data.mjs";
 
@@ -46,9 +47,9 @@ before(() => {
   mkdirSync(dataDirs()[0], { recursive: true });
   const db = new DatabaseSync(libraryPath());
   db.exec(`CREATE TABLE vods (id INTEGER PRIMARY KEY, platform TEXT, platform_id TEXT, url TEXT, title TEXT,
-    channel TEXT, duration REAL, source_path TEXT, received_ext TEXT, video_ext TEXT, media_path TEXT, chat TEXT, chat_error TEXT)`);
+    channel TEXT, duration REAL, source_path TEXT, received_ext TEXT, video_ext TEXT, media_path TEXT, chat TEXT, chat_error TEXT, folder TEXT)`);
   db.prepare(
-    `INSERT INTO vods VALUES (1, 'local', 'a', 'file:///a.mp4', 'a', NULL, 70, '/a.mp4', NULL, NULL, NULL, 'none', NULL)`,
+    `INSERT INTO vods VALUES (1, 'local', 'a', 'file:///a.mp4', 'a', NULL, 70, '/a.mp4', NULL, NULL, NULL, 'none', NULL, 'sources/local/1')`,
   ).run();
   db.close();
 });
@@ -200,6 +201,7 @@ test("a file's VOD is made a site's, its file gone and its chat known to have no
     media_path: null,
     chat: "none",
     chat_error: null,
+    folder: "sources/local/1",
   });
 });
 
@@ -228,8 +230,14 @@ test("a field it doesn't know, a site it has no link for or a VOD that isn't the
   assert.throws(() => makeSiteVod(2, "twitch", "1"), /no VOD 2/);
 });
 
-test("clips are in the local data folder", () => {
-  assert.equal(clipsDir(), path.join(dataDirs().at(-1), "clips"));
+test("a VOD's files are in the folder its row names, and one without in the shared folder", () => {
+  assert.equal(vodHome(1), path.join(dataDirs().at(-1), "sources", "local", "1"));
+  assert.equal(keptVideo(1, "mp4"), path.join(vodHome(1), "media", "1.mp4"));
+  const db = new DatabaseSync(libraryPath());
+  db.exec("INSERT INTO vods (id, folder) VALUES (3, NULL)");
+  db.close();
+  assert.equal(vodHome(3), sharedHome());
+  assert.throws(() => vodHome(4), /no VOD 4/);
 });
 
 /** A bin folder of its own holding `files` (name: contents). */

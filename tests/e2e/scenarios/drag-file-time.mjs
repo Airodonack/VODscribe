@@ -21,7 +21,7 @@ import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
 import { MINUTE, resizeInner, SAVED, until } from "../lib/app.mjs";
-import { clipsDir, dataDirs } from "../lib/data.mjs";
+import { dataDirs } from "../lib/data.mjs";
 import {
   clearDropped,
   fileManager,
@@ -39,7 +39,7 @@ import * as os from "../lib/os.mjs";
 
 /** The app's file `name`: a clip's, or a name it's handed out by (`Paths::clip_names`), anywhere in its data. */
 function appFile(name) {
-  for (const dir of new Set([clipsDir(), ...dataDirs()])) {
+  for (const dir of dataDirs()) {
     const found = existsSync(dir) && findIn(dir, name);
     if (found) return found;
   }

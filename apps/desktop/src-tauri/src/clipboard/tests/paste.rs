@@ -275,11 +275,14 @@ fn a_link_where_a_pasted_clip_s_file_goes_is_not_written_through() {
     let copied = app.make_clip(vod, "0:10", "0:20");
     let media = app.clip_media(&copied);
     ctrl_c(&app, &[clip(copied.id)]);
-    // The ids the paste may give its clip.
+    // The ids the paste may give its clip, whose files go where its bar's are.
     let theirs = Theirs::new();
-    let next = copied.id + 1..copied.id + 5;
+    let (paths, next) = (app.paths(), copied.id + 1..copied.id + 5);
+    let home = paths.clip_home(copied.id);
     for id in next.clone() {
-        if !theirs.linked_at(&app.paths().clip_make(id, 1, "mp4")) || !theirs.linked_at(&app.paths().clip_thumb(id)) {
+        let (file, picture) = (paths.clip_make(id, 1, "mp4"), paths.clip_thumb(id));
+        let file = home.clips().join(file.file_name().unwrap());
+        if !theirs.linked_at(&file) || !theirs.linked_at(&home.clip_thumbs().join(picture.file_name().unwrap())) {
             return;
         }
     }

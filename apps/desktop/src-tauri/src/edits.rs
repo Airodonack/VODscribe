@@ -1,6 +1,6 @@
 //! Edits (`vodscribe_core::edits`): the commands the Edit view makes and
 //! changes them with, and their rendering, a job of the clips' queue
-//! (`clips::Cutter`, one encode at a time), into the library's clips folder.
+//! (`clips::Cutter`, one encode at a time), into the edit's own clips folder.
 //! Each render is a file of its own (`Paths::clip_make`), and the one before
 //! goes, unless that file itself went to another app; the name another app
 //! was given it by (the edit's title: `handed_out`) stays as it was.
@@ -332,7 +332,8 @@ pub(crate) fn render_edit(app: &AppHandle, id: i64, stop: &AtomicBool) -> Result
     // its id, it has none yet; the one it had went with the delete, or stayed
     // for the app that took it.
     let before = db.edit(id, ClipEncoding::default())?.and_then(|e| e.file_path);
-    let before = before.filter(|p| result.is_ok() && crate::clips::own_file(&state.paths, p) && Path::new(p) != out);
+    let before =
+        before.filter(|p| result.is_ok() && crate::clips::own_file(&state.paths, id, p) && Path::new(p) != out);
     let replacing =
         before.as_deref().map(|old| crate::clips::replacing(app, &db, id, old, &out)).transpose()?.flatten();
     let recorded = match &result {

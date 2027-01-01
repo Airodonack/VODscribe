@@ -62,7 +62,7 @@ fn a_stretch_taken_from_footage_here_asks_twitch_nothing() {
     app.net.twitch_muted("3100000016", &[(180, 180)]);
     let name = vodscribe_core::footage::section_stem(vod, 0.0, 200.0);
     let footage = Media { container: "matroska".into(), ..Media::video(200.0) };
-    footage.write(&app.paths().source_footage().join(format!("{name}.mkv")));
+    footage.write(&app.paths().source_footage(vod, &name));
     app.ask(vod, 100.0, Some(130.0)).unwrap();
     app.settled(vod);
     app.threads_done();

@@ -75,7 +75,7 @@ fn clearing_the_cache_goes_on_past_a_folder_that_cant_be_deleted() {
 
 /// Every file of the library's is where `Paths` builds it: no code outside
 /// this module joins a folder of the library's to a name by hand, from
-/// `Paths` or from a folder handed in by its name (`work_dir`, `media`),
+/// `Paths`, a `Home` or a folder handed in by its name (`work_dir`, `media`),
 /// or finds one beside another (`with_file_name("media")`).
 #[test]
 fn only_paths_joins_the_librarys_folders() {
@@ -93,15 +93,28 @@ fn only_paths_joins_the_librarys_folders() {
         "received()",
         "clips()",
         "clip_thumbs()",
-        "source_footage()",
+        "footage()",
+        "sources()",
+        "edits()",
         "bin()",
         "models()",
         "gpu_pack()",
     ];
     // Folders holding the library's own files, as a variable or
     // parameter names them when it's handed one.
-    let handed =
-        ["work", "media", "received", "clips", "clip_thumbs", "footage", "thumbs", "peaks", "storyboards", "emotes"];
+    let handed = [
+        "home",
+        "work",
+        "media",
+        "received",
+        "clips",
+        "clip_thumbs",
+        "footage",
+        "thumbs",
+        "peaks",
+        "storyboards",
+        "emotes",
+    ];
     let by_hand = |line: &str| {
         folders.iter().any(|f| line.contains(&format!(".{f}.join(")))
             || handed.iter().any(|f| {
@@ -113,6 +126,7 @@ fn only_paths_joins_the_librarys_folders() {
                     })
             })
     };
+    let ours = |path: &Path| ["lib.rs", "homes.rs"].iter().any(|n| path.ends_with(format!("crates/core/src/{n}")));
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut found = Vec::new();
     let mut dirs: Vec<PathBuf> = std::fs::read_dir(repo.join("crates"))
@@ -134,7 +148,7 @@ fn only_paths_joins_the_librarys_folders() {
             let within = path.strip_prefix(&repo).unwrap();
             let tests = path.file_name().is_some_and(|n| n == "tests.rs")
                 || within.components().any(|part| part.as_os_str() == "tests");
-            if path.extension().is_none_or(|e| e != "rs") || path.ends_with("crates/core/src/lib.rs") || tests {
+            if path.extension().is_none_or(|e| e != "rs") || ours(&path) || tests {
                 continue;
             }
             let text = std::fs::read_to_string(&path).unwrap();
@@ -175,14 +189,16 @@ fn the_library_and_settings_are_in_root_and_what_downloads_again_in_local() {
         ("models", apart.models()),
         ("the GPU pack", apart.gpu_pack()),
         ("downloads under way", apart.work()),
-        ("kept videos", apart.media()),
-        ("pictures", apart.thumbs()),
-        ("loudness", apart.peaks()),
-        ("storyboards", apart.storyboards()),
+        ("kept videos", apart.shared().media()),
+        ("pictures", apart.shared().thumbs()),
+        ("loudness", apart.shared().peaks()),
+        ("storyboards", apart.shared().storyboards()),
         ("emote images", apart.emotes()),
         ("what plays", apart.playable()),
-        ("clips", apart.clips()),
-        ("footage", apart.source_footage()),
+        ("clips", apart.shared().clips()),
+        ("footage", apart.shared().footage()),
+        ("VODs' own folders", apart.sources()),
+        ("edits' own folders", apart.edits()),
     ] {
         assert!(at.starts_with(&apart.local), "{what} is in local: {at:?}");
     }
@@ -237,10 +253,13 @@ fn a_look_up_writing_its_cache_meanwhile_does_not_fail_repair() {
 /// stores a path, so a library copied to another folder finds them all
 /// (db.rs `MIGRATE_BUILT_PATHS`: "each is built from its kind and its row's
 /// id (`Paths`)"). Decided for 0.7.2: paths aren't stored but built in code.
-/// A place that changes is a migration, so the places are pinned here.
+/// A place that changes is a migration, so the places are pinned here: a VOD
+/// or clip whose row names no folder has its files in the library's own, and
+/// one whose row does (`homes`) has them in that, laid out the same.
 #[test]
 fn each_kind_of_file_has_its_place_built_from_its_rows_id() {
     let p = split();
+    p.know_homes(vec![(12, None), (13, Some("sources/twitch.tv/v13".into()))], vec![(8, Some("edits/8".into()))]);
     let local = |at: PathBuf| at.strip_prefix(&p.local).unwrap().to_path_buf();
     let table = [
         ("kept video", local(p.source_video(12, "mp4")), "media/12.mp4"),
@@ -255,8 +274,20 @@ fn each_kind_of_file_has_its_place_built_from_its_rows_id() {
         ("a clip's file, make 2", local(p.clip_make(7, 2, "mp4")), "clips/7-2.mp4"),
         ("a clip's names", local(p.clip_names(7)), "clips/7"),
         ("a clip's picture", local(p.clip_thumb(7)), "clip-thumbs/7.png"),
-        ("footage", local(p.source_footage()), "footage"),
+        ("footage", local(p.source_footage(12, "12-0-1000")), "footage/12-0-1000.mkv"),
+        ("footage's parts", local(p.source_footage_part(12, "12-0-1000")), "footage/12-0-1000.part.mkv"),
         ("a VOD's picture", local(p.source_thumb("12.jpg")), "thumbs/12.jpg"),
+        ("kept video, own folder", local(p.source_video(13, "mp4")), "sources/twitch.tv/v13/media/13.mp4"),
+        (
+            "received file, own folder",
+            local(p.source_received(13, "mkv")),
+            "sources/twitch.tv/v13/media/received/13.mkv",
+        ),
+        ("picture, own folder", local(p.source_thumb("13.jpg")), "sources/twitch.tv/v13/thumbs/13.jpg"),
+        ("footage, own folder", local(p.source_footage(13, "13-0-1")), "sources/twitch.tv/v13/footage/13-0-1.mkv"),
+        ("whole audio, own folder", local(p.source_audio(13, "m4a")), "work/13.m4a"),
+        ("an edit's file, own folder", local(p.clip_make(8, 1, "mp4")), "edits/8/clips/8-1.mp4"),
+        ("an edit's picture, own folder", local(p.clip_thumb(8)), "edits/8/clip-thumbs/8.png"),
         ("a VOD's info, for its audio", local(p.source_info(12)), "work/12.info.json"),
         ("a VOD's info, for its video", local(p.source_video_info(12)), "work/video-12.info.json"),
         ("a VOD's info, for its footage", local(p.source_footage_info(12)), "work/footage-12.info.json"),
@@ -351,7 +382,7 @@ fn a_files_storyboard_name_is_the_same_in_every_version_and_on_every_system() {
     assert_eq!(name(3, "/x/media/1.mp4"), name(3, "/x/media/1.mp4"));
     assert_ne!(name(3, "/x/media/1.mp4"), name(3, "/x/media/2.mp4"));
     assert_ne!(name(3, "/x/media/1.mp4"), name(4, "/x/media/1.mp4"));
-    assert_eq!(p.source_storyboard(3, Path::new("/x/media/1.mp4")).parent().unwrap(), p.storyboards());
+    assert_eq!(p.source_storyboard(3, Path::new("/x/media/1.mp4")).parent().unwrap(), p.vod_home(3).storyboards());
 }
 
 /// Each writer that records a file puts its full path beside the
@@ -424,17 +455,17 @@ fn a_vods_own_file_outside_the_library_keeps_its_path() {
 /// Files being received wait in `arriving` under part names, so a name one
 /// comes with ("1.mp4") is never the one a VOD's file is kept under
 /// (lib.rs, `received_incoming`: "so a name one comes with (\"1.mp4\") is
-/// never the one a VOD's file is kept under"; `received`: "as
-/// `<name>.part`, till each is added").
+/// never the one a VOD's file is kept under"; "are written, as `<name>.part`,
+/// and wait to be added").
 #[test]
 fn files_being_received_wait_in_a_folder_of_their_own_under_part_names() {
     let p = split();
     let waiting = p.received_incoming();
-    assert_eq!(waiting.parent().unwrap(), p.received(), "a folder of its own in received");
+    assert_eq!(waiting.parent().unwrap(), p.shared().received(), "a folder of its own in received");
     assert_ne!(waiting.join("1.mp4"), p.source_received(1, "mp4"), "the name it comes with isn't its place");
     assert_ne!(waiting.join("1.mp4.part"), p.source_received(1, "mp4"));
     assert_ne!(waiting.join("1.mp4").parent(), p.source_received(1, "mp4").parent());
-    assert!(p.source_received(1, "mp4").starts_with(p.received()));
+    assert!(p.source_received(1, "mp4").starts_with(p.vod_home(1).received()));
 }
 
 /// The videos downloaded are counted apart from the cache and from the
@@ -445,23 +476,29 @@ fn the_kept_videos_are_counted_apart_from_the_cache() {
     let dir = TempDir::new("media-size");
     let paths = Paths::split(dir.join("roaming"), dir.join("local"));
     paths.ensure().unwrap();
-    std::fs::create_dir_all(paths.received()).unwrap();
+    paths.set_vod_home(3, Some("sources/twitch.tv/v3".into()));
+    std::fs::create_dir_all(paths.shared().received()).unwrap();
+    std::fs::create_dir_all(paths.vod_home(3).media()).unwrap();
+    std::fs::create_dir_all(paths.vod_home(3).thumbs()).unwrap();
     std::fs::write(paths.source_video(1, "mp4"), b"12345").unwrap();
     std::fs::write(paths.source_received(2, "mkv"), b"123").unwrap();
+    std::fs::write(paths.source_video(3, "mp4"), b"12").unwrap();
+    std::fs::write(paths.source_thumb("3.jpg"), b"picture").unwrap();
     std::fs::write(paths.work().join("1.m4a"), b"1234567").unwrap();
-    assert_eq!(paths.media_size(), 5);
+    assert_eq!(paths.media_size(), 7);
     assert_eq!(paths.cache_size(), 7);
 }
 
 /// Clearing downloads leaves a VOD's pictures: "they belong with the
-/// library, so Clear downloads (`cache_dirs`) leaves them" (lib.rs,
-/// `thumbs`).
+/// library, so Clear downloads (`Paths::cache_dirs`) leaves them"
+/// (homes.rs, `thumbs`).
 #[test]
 fn clearing_downloads_keeps_the_vods_pictures() {
     let dir = TempDir::new("keeps-pictures");
     let paths = Paths::split(dir.join("roaming"), dir.join("local"));
     paths.ensure().unwrap();
     let picture = paths.source_thumb("12.jpg");
+    std::fs::create_dir_all(picture.parent().unwrap()).unwrap();
     std::fs::write(&picture, b"picture").unwrap();
     assert!(!paths.cache_dirs().iter().any(|d| picture.starts_with(d)));
     paths.clear_cache().unwrap();
@@ -470,20 +507,21 @@ fn clearing_downloads_keeps_the_vods_pictures() {
 
 /// Loudness and storyboards aren't cache: loudness is "read from audio that
 /// may be gone since" and a storyboard is "made again if gone, but slowly,
-/// so not a cache either" (lib.rs, `peaks` and `storyboards`).
+/// so not a cache either" (homes.rs, `peaks` and `storyboards`).
 #[test]
 fn loudness_and_storyboards_are_not_cache() {
     let dir = TempDir::new("not-cache");
     let paths = Paths::split(dir.join("roaming"), dir.join("local"));
     paths.ensure().unwrap();
-    for folder in [paths.peaks(), paths.storyboards()] {
+    let home = paths.shared();
+    for folder in [home.peaks(), home.storyboards()] {
         std::fs::create_dir_all(&folder).unwrap();
         std::fs::write(folder.join("12"), b"123").unwrap();
     }
     assert_eq!(paths.cache_size(), 0, "they aren't counted as cache");
     paths.clear_cache().unwrap();
-    assert_eq!(std::fs::read(paths.peaks().join("12")).unwrap(), b"123");
-    assert_eq!(std::fs::read(paths.storyboards().join("12")).unwrap(), b"123");
+    assert_eq!(std::fs::read(home.peaks().join("12")).unwrap(), b"123");
+    assert_eq!(std::fs::read(home.storyboards().join("12")).unwrap(), b"123");
 }
 
 /// After a clear, the folders the app always needs are there, empty:
@@ -498,7 +536,7 @@ fn the_folders_the_app_always_needs_are_there_again_after_a_clear() {
         std::fs::write(folder.join("file"), b"x").unwrap();
     }
     paths.clear_cache().unwrap();
-    for folder in [paths.root.clone(), paths.local.clone(), paths.bin(), paths.models(), paths.work(), paths.thumbs()] {
+    for folder in [paths.root.clone(), paths.local.clone(), paths.bin(), paths.models(), paths.work()] {
         assert!(folder.is_dir(), "{folder:?} is there");
     }
     for folder in [paths.bin(), paths.models(), paths.work()] {
@@ -557,15 +595,17 @@ fn a_new_library_starts_without_the_old_ones_folders() {
     }
     assert!(paths.emotes().join("1.png").exists(), "emote images, which no row names, stay");
     assert!(!paths.work().join("1.file").exists(), "its downloads under way go too");
-    assert_eq!(std::fs::read(old.media().join("1.file")).unwrap(), b"old");
+    assert_eq!(std::fs::read(old.shared().media().join("1.file")).unwrap(), b"old");
     assert_eq!(std::fs::read(old.db()).unwrap(), b"not a database");
 }
 
-/// A newer version's folders "go with their library when it's set aside"
-/// (lib.rs, `newer_folders`), whole, so the videos and texts in them stay with
-/// the one library that knows them. Not what it can fetch again.
+/// The folders of VODs and edits, and a newer version's, go with their
+/// library when it's set aside (lib.rs, `library_files`; `newer_folders`: "it
+/// goes with its library when it's set aside"), whole, so the videos and texts
+/// in them stay with the one library that knows them. Not what can be fetched
+/// again.
 #[test]
-fn a_library_set_aside_takes_a_newer_versions_folders_along() {
+fn a_library_set_aside_takes_its_folders_along() {
     let dir = TempDir::new("newer-aside");
     let paths = Paths::split(dir.join("roaming"), dir.join("local"));
     paths.ensure().unwrap();

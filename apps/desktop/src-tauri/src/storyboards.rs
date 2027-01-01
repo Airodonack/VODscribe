@@ -70,15 +70,16 @@ impl Storyboards {
     }
 
     /// Starts the queue's thread, once the app's state is in place, and
-    /// beside it the start's `sweep`, which asks it for what a quit (or a
-    /// crash) left unmade.
-    pub(crate) fn run(&self, app: AppHandle) -> anyhow::Result<()> {
+    /// beside it the start's `sweep` of `dirs`, the folders of storyboards
+    /// there are, which asks it for what a quit (or a crash) left unmade.
+    pub(crate) fn run(&self, app: AppHandle, dirs: Vec<PathBuf>) -> anyhow::Result<()> {
         let sweeping = app.clone();
         self.jobs.run("storyboards", move |id, stop| {
             learn_length(&app, id);
             make(&app, id, stop);
         })?;
-        let thread = std::thread::Builder::new().name("storyboards-sweep".into()).spawn(move || sweep(&sweeping))?;
+        let thread =
+            std::thread::Builder::new().name("storyboards-sweep".into()).spawn(move || sweep(&sweeping, &dirs))?;
         #[cfg(test)]
         {
             *self.sweeping.lock().unwrap() = Some(thread);
@@ -131,10 +132,6 @@ impl Storyboards {
     }
 }
 
-fn dir(app: &AppHandle) -> PathBuf {
-    app.state::<AppState>().paths.storyboards()
-}
-
 /// Where the storyboard of `source`, a file of VOD `vod_id`'s, is kept.
 fn file(app: &AppHandle, vod_id: i64, source: &Path) -> PathBuf {
     app.state::<AppState>().paths.source_storyboard(vod_id, source)
@@ -173,7 +170,7 @@ fn recorded(db: &Db, vod_id: i64) -> Vec<PathBuf> {
 fn files_of(app: &AppHandle, vod_id: i64) -> Vec<PathBuf> {
     let state = app.state::<AppState>();
     let mut files = recorded(&state.db.lock().unwrap(), vod_id);
-    let footage = state.paths.source_footage();
+    let footage = state.paths.vod_home(vod_id).footage();
     files.extend(vodscribe_core::footage::sections(&footage, vod_id).into_iter().map(|(path, _, _)| path));
     // (A test holds it here, as a drive that's away would.)
     #[cfg(test)]
@@ -309,7 +306,7 @@ fn picture_frame(board: &Storyboard) -> Option<Vec<u8>> {
 /// Makes `board`'s `picture_frame` VOD `id`'s picture; whether it did.
 fn picture(app: &AppHandle, id: i64, board: &Storyboard) -> bool {
     let Some(jpeg) = picture_frame(board) else { return false };
-    match thumbs::save(&app.state::<AppState>().paths.thumbs(), id, "jpg", &jpeg) {
+    match thumbs::save(&app.state::<AppState>().paths.vod_home(id).thumbs(), id, "jpg", &jpeg) {
         Ok(name) => thumbnails::set(app, id, &name),
         Err(e) => {
             eprintln!("VOD {id}: its picture: {e:#}");
@@ -355,8 +352,10 @@ pub(crate) fn opened(app: &AppHandle, doc: Option<Doc>) {
 /// VOD `id`'s storyboards, to go with it (it's erased), once what's making
 /// them is told to stop.
 pub(crate) fn to_erase(app: &AppHandle, id: i64) -> Vec<PathBuf> {
-    app.state::<AppState>().storyboards.stop(id);
-    let entries = std::fs::read_dir(dir(app)).into_iter().flatten().flatten();
+    let state = app.state::<AppState>();
+    state.storyboards.stop(id);
+    let homes = state.paths.homes_left(id);
+    let entries = homes.iter().flat_map(|home| std::fs::read_dir(home.storyboards())).flatten().flatten();
     entries.filter(|e| vod_of(&e.file_name().to_string_lossy()) == Some(id)).map(|e| e.path()).collect()
 }
 
@@ -367,7 +366,9 @@ pub(crate) fn forget_gone(app: &AppHandle, id: i64) {
     let state = app.state::<AppState>();
     state.storyboards.stop(id);
     let gone = |b: Storyboard| !Path::new(&b.fingerprint.path).is_file();
-    delete(&dir(app), |vod, file| vod == id && Storyboard::open(file).ok().is_none_or(gone));
+    delete(&state.paths.vod_home(id).storyboards(), |vod, file| {
+        vod == id && Storyboard::open(file).ok().is_none_or(gone)
+    });
     // Again, though the one stopped may not have let go yet.
     state.storyboards.jobs.push_once(id, |&j| j == id);
 }
@@ -386,13 +387,13 @@ fn delete(dir: &Path, which: impl Fn(i64, &Path) -> bool) {
     }
 }
 
-/// At startup: deletes the storyboards of VODs and files no longer here (a
-/// section tidied away, a clip's file deleted; not those on a drive that's
-/// away: `gone::is_gone`), and asks for those missing, of files changed since, or unfinished,
-/// those of files whose picture is still of the file as it was, and those of
-/// an older version (looked at once, and made again if their pictures were
-/// left on their side or given the wrong times).
-pub(crate) fn sweep(app: &AppHandle) {
+/// At startup: deletes from `dirs` the storyboards of VODs and files no longer
+/// here (a section tidied away, a clip's file deleted; not those on a drive
+/// that's away: `gone::is_gone`), and asks for those missing, of files changed since, or
+/// unfinished, those of files whose picture is still of the file as it was,
+/// and those of an older version (looked at once, and made again if their
+/// pictures were left on their side or given the wrong times).
+pub(crate) fn sweep(app: &AppHandle, dirs: &[PathBuf]) {
     let state = app.state::<AppState>();
     let Ok(vods) = state.db.lock().unwrap().vods() else { return };
     let library: Vec<i64> = vods.iter().map(|v| v.id).collect();
@@ -400,7 +401,7 @@ pub(crate) fn sweep(app: &AppHandle) {
     #[cfg(test)]
     crate::testkit::sweep_read(app);
     let named: HashSet<PathBuf> = library.iter().flat_map(|&id| recorded(&state.db.lock().unwrap(), id)).collect();
-    delete(&dir(app), |vod, file| {
+    let deleted = |vod: i64, file: &Path| {
         let gone = |b: Storyboard| {
             let path = Path::new(&b.fingerprint.path);
             // One the library doesn't name any more (a section, the file a
@@ -416,7 +417,10 @@ pub(crate) fn sweep(app: &AppHandle) {
         // not there now is gone for good.
         let erased = || !library.contains(&vod) && matches!(state.db.lock().unwrap().vod(vod), Ok(None));
         Storyboard::open(file).ok().is_none_or(gone) || erased()
-    });
+    };
+    for dir in dirs {
+        delete(dir, deleted);
+    }
     for vod in vods {
         let id = vod.id;
         let files = files_of(app, id);

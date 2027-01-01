@@ -51,8 +51,8 @@ pub fn save(dir: &Path, id: i64, ext: &str, bytes: &[u8]) -> Result<String> {
     for left in these(dir, |name| half_written(name, id)) {
         let _ = fs::remove_file(left);
     }
-    // A fresh name each time, so the webview never shows a cached image for a
-    // reused VOD id (SQLite can reuse the id of the last VOD removed).
+    // A fresh name each time, so the webview never shows the picture the VOD
+    // had before from its cache.
     let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
     let name = format!("{id}-{stamp}.{ext}");
     let part = dir.join(format!("{id}-{stamp}.part"));
@@ -64,10 +64,15 @@ pub fn save(dir: &Path, id: i64, ext: &str, bytes: &[u8]) -> Result<String> {
     Ok(name)
 }
 
+/// The VOD thumbnail `name` is of, if it is one's name.
+pub fn vod_of(name: &str) -> Option<i64> {
+    mime(name)?;
+    name.split(['-', '.']).next()?.parse().ok()
+}
+
 /// VOD `id`'s thumbnails in `dir`, by their names, and any half written.
 pub fn files(dir: &Path, id: i64) -> Vec<PathBuf> {
-    let of = id.to_string();
-    these(dir, |name| mime(name).is_some() && name.split(['-', '.']).next() == Some(&of) || half_written(name, id))
+    these(dir, |name| vod_of(name) == Some(id) || half_written(name, id))
 }
 
 /// The files in `dir` whose name is one `which` picks.

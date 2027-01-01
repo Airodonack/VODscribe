@@ -165,9 +165,9 @@ fn a_second_file_received_under_the_same_name_is_a_new_vod() {
     let root = crate::TempDir::new("received-twice");
     let paths = crate::Paths::new(root.join("lib"));
     paths.ensure().unwrap();
-    std::fs::create_dir_all(paths.received()).unwrap();
+    std::fs::create_dir_all(paths.shared().received()).unwrap();
     let db = Db::open_in(&paths).unwrap();
-    let arrived = shown(&paths.received().join("video.mp4"));
+    let arrived = shown(&paths.shared().received().join("video.mp4"));
     let mut file = info("x");
     file.platform = "local".into();
     file.platform_id = arrived.clone();
@@ -184,6 +184,7 @@ fn a_second_file_received_under_the_same_name_is_a_new_vod() {
         (first.info.platform_id.clone(), first.info.url.clone()),
         (format!("received:{}", first.id), to.clone())
     );
+    std::fs::create_dir_all(paths.vod_home(first.id).received()).unwrap();
     std::fs::write(&to, b"first").unwrap();
     db.set_received(first.id, &to).unwrap();
     assert_eq!(db.vod(first.id).unwrap().unwrap().source_path, Some(to));

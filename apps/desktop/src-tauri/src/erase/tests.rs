@@ -73,7 +73,7 @@ fn a_video_added_inside_the_apps_folders_isnt_lost() {
     let app = TestApp::new();
     let vod = app.add_video_file("Holiday.mp4", 60.0);
     let own = std::path::PathBuf::from(vod.source_path.unwrap());
-    let media = app.paths().media();
+    let media = app.paths().shared().media();
     std::fs::create_dir_all(&media).unwrap();
     let inside = vodscribe_core::testkit::library::add_file(
         &app.db(),
@@ -102,7 +102,7 @@ fn a_video_added_inside_the_apps_folders_isnt_lost() {
 fn a_file_never_added_stays_and_is_said_till_seen() {
     let app = TestApp::new();
     app.add_video_file("Holiday.mp4", 60.0);
-    let mine = app.paths().media().join("Trip").join("01.mp4");
+    let mine = app.paths().shared().media().join("Trip").join("01.mp4");
     std::fs::create_dir_all(mine.parent().unwrap()).unwrap();
     std::fs::write(&mine, "the user's").unwrap();
     let listed = app.invoke("erase_listing", json!({})).unwrap();

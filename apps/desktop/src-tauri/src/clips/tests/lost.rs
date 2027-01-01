@@ -393,7 +393,7 @@ fn a_clip_left_waiting_by_a_quit_keeps_its_file_when_its_video_is_gone() {
 /// `vod`'s site no longer has it, and what was downloaded of it is gone, as
 /// it goes an hour after its last use (footage.rs `UNUSED_FOR`).
 fn gone_from_its_site(app: &TestApp, vod: &Vod) {
-    std::fs::remove_dir_all(app.paths().source_footage()).unwrap();
+    std::fs::remove_dir_all(app.paths().vod_home(vod.id).footage()).unwrap();
     app.yt_dlp.refuses(&vod.info.url);
 }
 
@@ -539,7 +539,7 @@ fn a_clip_of_a_kept_stretch_without_its_file_keeps_its_own() {
     std::fs::remove_file(video).unwrap();
     app.invoke("player_plan", json!({ "id": clip.id })).unwrap();
     fetches_done(&app);
-    let fetched = vodscribe_core::footage::sections(&app.paths().source_footage(), kept);
+    let fetched = vodscribe_core::footage::sections(&app.paths().vod_home(kept).footage(), kept);
     assert!(fetched.is_empty(), "another moment of the VOD fetched for it: {fetched:?}");
     let why = "“A talk” isn't where it was on this computer. \
                Undo the change to have the clip from before, or put the video back.";

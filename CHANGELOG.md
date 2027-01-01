@@ -19,6 +19,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
 - Transcribing uses footage already downloaded. A stretch whose video is here for an edit or a clip downloads nothing.
 - Removed chapters stay out of edits. A chapter or highlight taken out of an edit doesn't return with more of its video, and Put back, under the list, returns it.
 - Remove says what stays and goes. Of a file you added, its second button now says it deletes the transcript, as the file always stays.
+- New VODs keep their files together. Each VOD and edit added from now on has a folder of its own in VODscribe's.
 - Fixes:
   - A VOD you add is selected. It opened, but Ctrl+click (⌘-click) on others could leave it out of what Remove takes.
   - Failed removals are all named. Of several VODs or edits that couldn't be removed, only the last was.

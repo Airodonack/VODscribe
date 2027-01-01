@@ -396,7 +396,7 @@ fn a_file_left_undeleted_goes_at_the_next_start() {
     let vod = app.add_video_file("Day 3.mp4", 60.0);
     let clip = app.make_clip(vod.id, "0:10", "0:20");
     let file = PathBuf::from(clip.file_path.clone().unwrap());
-    let (clips, store) = (app.paths().clips(), app.paths().leftovers());
+    let (clips, store) = (app.paths().vod_home(vod.id).clips(), app.paths().leftovers());
     let mode = |m| std::fs::set_permissions(&clips, std::fs::Permissions::from_mode(m)).unwrap();
     mode(0o555);
     app.invoke("delete_clip", json!({ "id": clip.id })).unwrap();
@@ -447,7 +447,7 @@ fn a_cut_held_at_its_end_is_made_but_not_yet_recorded() {
     app.holds_cut_ends(&ended);
     let clip = app.add_clip(vod.id, "0:10", "0:20").unwrap();
     ended.reached();
-    let files: Vec<PathBuf> = std::fs::read_dir(app.paths().clips()).unwrap().map(|e| e.unwrap().path()).collect();
+    let files = app.in_homes(|home| home.clips());
     assert_eq!(files.len(), 1, "{files:?}");
     assert!(Media::read(&files[0]).is_some(), "not whole");
     assert_eq!(app.clip(clip.id).unwrap().status, ClipStatus::Cutting);

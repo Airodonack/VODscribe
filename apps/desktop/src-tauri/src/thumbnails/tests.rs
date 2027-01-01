@@ -166,7 +166,7 @@ fn a_picture_arriving_for_a_vod_removed_with_its_video_is_not_kept() {
     app.erasures_done();
     slow.open();
     app.threads_done();
-    let left = std::fs::read_dir(app.paths().thumbs()).map_or(0, |files| files.count());
+    let left = std::fs::read_dir(app.paths().vod_home(vod.id).thumbs()).map_or(0, |files| files.count());
     assert_eq!((left, thumb(&app, vod.id)), (0, None), "its picture came back");
 }
 
@@ -204,10 +204,10 @@ fn a_picture_arriving_for_a_removed_vod_does_not_land_on_the_next_one() {
 #[test]
 fn only_a_thumbnails_bytes_are_given_by_its_name() {
     let app = TestApp::new();
-    let thumbs = app.paths().thumbs();
+    let thumbs = app.paths().shared().thumbs();
     std::fs::create_dir_all(&thumbs).unwrap();
     std::fs::write(thumbs.join("5-12.png"), b"\x89PNG picture").unwrap();
-    std::fs::write(app.paths().thumbs().parent().unwrap().join("library.txt"), b"not a picture").unwrap();
+    std::fs::write(thumbs.parent().unwrap().join("library.txt"), b"not a picture").unwrap();
     assert_eq!(app.invoke_bytes("thumbnail", json!({ "name": "5-12.png" })).unwrap(), b"\x89PNG picture");
     for name in ["../library.txt", "5-12.png/../../library.txt", "library.txt", "notes.txt", ""] {
         assert_eq!(app.invoke("thumbnail", json!({ "name": name })), Err(json!("Not a thumbnail.")), "{name:?}");
@@ -295,7 +295,7 @@ fn a_picture_named_outside_its_folder_is_never_read_and_the_vod_gets_its_own() {
     let url = image("crafted");
     app.net.serves(&url, JPEG);
     let vod = added(&app, "crafted", Some(&url));
-    let private = app.paths().thumbs().join("../private.txt");
+    let private = app.paths().vod_home(vod.id).thumbs().join("../private.txt");
     std::fs::write(&private, b"the user's own").unwrap();
     app.db().set_thumb(vod.id, "../private.txt").unwrap();
     let edit = app.edit_of(&[(vod.id, 10.0, 20.0)]);
@@ -327,8 +327,8 @@ fn at_the_start_a_removed_vods_picture_is_not_fetched_again() {
     std::fs::remove_file(&was).unwrap();
     cache_missing_thumbnails(app.handle().clone());
     app.threads_done();
-    let left = std::fs::read_dir(app.paths().thumbs()).unwrap().count();
-    assert_eq!(left, 0, "a removed VOD's picture was fetched again");
+    let left = app.in_homes(|home| home.thumbs());
+    assert!(left.is_empty(), "a removed VOD's picture was fetched again: {left:?}");
 }
 
 /// A file's picture that's gone is taken again from its storyboard, made
@@ -358,10 +358,10 @@ fn a_files_picture_that_went_is_taken_again_from_its_storyboard_and_one_there_is
     });
 }
 
-/// The files in the thumbnails' folder, by name.
+/// The files in the thumbnails' folders, by name.
 fn pictures(app: &TestApp) -> Vec<String> {
-    let names = std::fs::read_dir(app.paths().thumbs()).unwrap().map(|e| e.unwrap().file_name());
-    let mut names: Vec<String> = names.map(|n| n.into_string().unwrap()).collect();
+    let files = app.in_homes(|home| home.thumbs());
+    let mut names: Vec<String> = files.iter().map(|f| f.file_name().unwrap().to_str().unwrap().to_owned()).collect();
     names.sort();
     names
 }
@@ -370,7 +370,7 @@ fn pictures(app: &TestApp) -> Vec<String> {
 /// than the ones it gets here: that name.
 fn has_an_old_picture(app: &TestApp, id: i64) -> String {
     let old = format!("{id}-5.png");
-    std::fs::create_dir_all(app.paths().thumbs()).unwrap();
+    std::fs::create_dir_all(app.paths().vod_home(id).thumbs()).unwrap();
     for name in pictures(app) {
         std::fs::remove_file(app.paths().source_thumb(&name)).unwrap();
     }

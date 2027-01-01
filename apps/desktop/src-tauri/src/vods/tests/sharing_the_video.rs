@@ -180,7 +180,7 @@ fn removing_a_vod_whose_transcription_waits_for_play_ends_both() {
         running.is_empty() && videos.as_array().unwrap().is_empty()
     });
     assert!(app.requests(vod).is_empty(), "its transcription goes on");
-    let media = vodscribe_core::pipeline::file_owners(&app.paths().media());
+    let media = vodscribe_core::pipeline::file_owners(&app.paths().vod_home(vod).media());
     assert!(!media.contains(&vod), "its video's files stay");
     begun.open();
 }
@@ -322,7 +322,7 @@ fn stopping_a_queued_play_keeps_the_transcriptions_download() {
     let request = app.asked(vod, 0.0, None);
     begun.reached();
     eventually("the transcription downloading", || status_of(&app, request) == Status::Downloading);
-    let media = app.paths().media();
+    let media = app.paths().vod_home(vod).media();
     eventually("its part written", || vodscribe_core::pipeline::file_owners(&media).contains(&vod));
     play(&app, other);
     play(&app, vod);
@@ -370,7 +370,7 @@ fn quitting_while_a_transcription_waits_for_play_leaves_plays_parts() {
     app.asked(vod, 0.0, None);
     waits.reached();
     waits.open();
-    let media = app.paths().media();
+    let media = app.paths().vod_home(vod).media();
     eventually("Play's part written", || vodscribe_core::pipeline::file_owners(&media).contains(&vod));
     let _folder = app.quit();
     assert!(vodscribe_core::pipeline::file_owners(&media).contains(&vod), "Play's part deleted by the quit");
@@ -399,7 +399,7 @@ fn removing_a_vod_whose_play_waits_for_a_transcription_ends_both() {
         running.is_empty() && videos.as_array().unwrap().is_empty()
     });
     assert!(app.requests(vod).is_empty(), "its transcription goes on");
-    let media = vodscribe_core::pipeline::file_owners(&app.paths().media());
+    let media = vodscribe_core::pipeline::file_owners(&app.paths().vod_home(vod).media());
     assert!(!media.contains(&vod), "its video's files stay");
     begun.open();
 }
@@ -443,7 +443,7 @@ fn play_of_another_vod_begins_while_one_waits_for_a_transcription() {
     waits.reached();
     waits.open();
     play(&app, other);
-    let media = app.paths().media();
+    let media = app.paths().vod_home(other).media();
     checked_then(
         || eventually("the other's download begun", || vodscribe_core::pipeline::file_owners(&media).contains(&other)),
         || begun.open(),
@@ -552,7 +552,7 @@ fn set_storage(app: &TestApp, height: u32) {
 
 /// The part file of VOD `vod`'s video at `height`, in the library at `paths`.
 fn part_file(paths: &Paths, vod: i64, height: u32) -> PathBuf {
-    paths.media().join(format!("{vod}.{height}p.mp4.part"))
+    paths.vod_home(vod).media().join(format!("{vod}.{height}p.mp4.part"))
 }
 
 /// How long that is, if it's there.
@@ -560,9 +560,9 @@ fn part_size(app: &TestApp, vod: i64, height: u32) -> Option<u64> {
     std::fs::metadata(part_file(&app.paths(), vod, height)).ok().map(|m| m.len())
 }
 
-/// The files named for VOD `vod` in the kept videos' folder.
+/// The files named for VOD `vod` where its kept video goes.
 fn files_of(app: &TestApp, vod: i64) -> Vec<String> {
-    let entries = std::fs::read_dir(app.paths().media()).unwrap();
+    let entries = std::fs::read_dir(app.paths().vod_home(vod).media()).into_iter().flatten();
     let names = entries.map(|e| e.unwrap().file_name().to_string_lossy().into_owned());
     names.filter(|name| name.starts_with(&format!("{vod}."))).collect()
 }
@@ -627,7 +627,9 @@ fn left_behind_another(height: u32) -> (Folder, i64, i64) {
     keep_at(&app, vod, height);
     let folder = app.quit();
     let request = Db::open_in(&folder.paths()).unwrap().request(vod, 0.0, None).unwrap().id;
-    std::fs::write(part_file(&folder.paths(), vod, height), [b'x'; 2000]).unwrap();
+    let part = part_file(&folder.paths(), vod, height);
+    std::fs::create_dir_all(part.parent().unwrap()).unwrap();
+    std::fs::write(part, [b'x'; 2000]).unwrap();
     (folder, vod, request)
 }
 
@@ -741,8 +743,8 @@ fn a_part_of_no_known_or_another_height_is_never_carried_on() {
             let app = TestApp::new();
             let vod = unsaid_length(&app);
             let folder = app.quit();
-            let left = folder.paths().media().join(format!("{vod}.{name}"));
-            std::fs::create_dir_all(folder.paths().media()).unwrap();
+            let left = folder.paths().vod_home(vod).media().join(format!("{vod}.{name}"));
+            std::fs::create_dir_all(left.parent().unwrap()).unwrap();
             std::fs::write(&left, [b'x'; 2000]).unwrap();
             let begun = Gate::new();
             let app = TestApp::on_with(folder, |fakes| fakes.yt_dlp.holds(&begun));
@@ -765,7 +767,7 @@ fn a_part_of_no_known_or_another_height_is_never_carried_on() {
 /// apart: the picture whole, and the sound's part file.
 fn quit_with_the_picture_in(app: TestApp, vod: i64) -> Folder {
     let folder = app.quit();
-    let left = |end: &str| folder.paths().media().join(format!("{vod}.480p.{end}"));
+    let left = |end: &str| folder.paths().vod_home(vod).media().join(format!("{vod}.480p.{end}"));
     std::fs::rename(left("mp4.part"), left("f140.m4a.part")).unwrap();
     Media::video(60.0).write(&left("f137.mp4"));
     folder
@@ -923,8 +925,9 @@ fn stopping_a_whole_transcription_leaves_no_part_though_a_stretch_is_asked() {
         let db = Db::open_in(&folder.paths()).unwrap();
         (db.request(vod, 0.0, None).unwrap().id, db.request(vod, 10.0, Some(20.0)).unwrap().id)
     };
-    std::fs::create_dir_all(folder.paths().media()).unwrap();
-    std::fs::write(part_file(&folder.paths(), vod, STORAGE), [b'x'; 2000]).unwrap();
+    let part = part_file(&folder.paths(), vod, STORAGE);
+    std::fs::create_dir_all(part.parent().unwrap()).unwrap();
+    std::fs::write(&part, [b'x'; 2000]).unwrap();
     folder.holds_worker_start(&Gate::new());
     let app = TestApp::on(folder);
     app.on("cancel_stretch", whole);

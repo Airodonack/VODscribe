@@ -31,7 +31,7 @@ fn copies_beside(path: &Path) -> Vec<String> {
     let mut copies: Vec<String> = std::fs::read_dir(path.parent().unwrap())
         .unwrap()
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-        .filter(|n| n.starts_with("library-v"))
+        .filter(|n| is_copy(n))
         .collect();
     copies.sort();
     copies
@@ -58,8 +58,8 @@ fn an_upgrade_keeps_a_copy_of_the_library_from_before() {
     let path = dir.join("library.sqlite");
     older(&path, 1, TRANSCRIBED);
     drop(Db::open(&path).unwrap());
-    assert_eq!(copies_beside(&path), ["library-v1.sqlite"]);
-    let copy = dir.join("library-v1.sqlite");
+    assert_eq!(copies_beside(&path), ["library-kept-v1.sqlite"]);
+    let copy = dir.join("library-kept-v1.sqlite");
     let (_back, kept) = put_back(&copy);
     let vod = kept.vods().unwrap().remove(0);
     assert_eq!(kept.lines(vod.id).unwrap()[0].text, "the eagle has landed", "the copy holds what the library held");
@@ -80,7 +80,7 @@ fn an_upgrade_keeps_a_copy_of_the_library_from_before() {
 fn only_the_two_newest_copies_are_kept() {
     let dir = crate::TempDir::new("two-copies");
     let path = dir.join("library.sqlite");
-    older(&path, 1, TRANSCRIBED);
+    drop(Db::open(&path).unwrap());
     // Copies left by earlier upgrades: 9's a day old, 3's two.
     for (version, days) in [(3, 2), (9, 1)] {
         let copy = dir.join(format!("library-v{version}.sqlite"));
@@ -88,8 +88,11 @@ fn only_the_two_newest_copies_are_kept() {
         let made = SystemTime::now() - std::time::Duration::from_secs(days * 24 * 3600);
         std::fs::File::options().write(true).open(&copy).unwrap().set_modified(made).unwrap();
     }
-    drop(Db::open(&path).unwrap());
-    assert_eq!(copies_beside(&path), ["library-v1.sqlite", "library-v9.sqlite"], "the one just made and 9");
+    // An upgrade that doesn't mark the library, as every later one may be.
+    let format = FOLDERS_FORMAT as i32;
+    keep_before_upgrade(&Connection::open(&path).unwrap(), &path, format).unwrap();
+    let kept = [format!("library-v{format}.sqlite"), "library-v9.sqlite".into()];
+    assert_eq!(copies_beside(&path), kept, "the one just made and 9");
 }
 
 /// The copy an upgrade has just made stays, with the newest of the others,
@@ -99,36 +102,18 @@ fn only_the_two_newest_copies_are_kept() {
 fn the_copy_just_made_stays_beside_ones_dated_after_it() {
     let dir = crate::TempDir::new("copies-ahead");
     let path = dir.join("library.sqlite");
-    older(&path, 1, TRANSCRIBED);
+    drop(Db::open(&path).unwrap());
     for (version, days) in [(3, 1), (9, 2)] {
         let copy = dir.join(format!("library-v{version}.sqlite"));
         std::fs::write(&copy, b"old").unwrap();
         let made = SystemTime::now() + std::time::Duration::from_secs(days * 24 * 3600);
         std::fs::File::options().write(true).open(&copy).unwrap().set_modified(made).unwrap();
     }
-    drop(Db::open(&path).unwrap());
-    assert_eq!(copies_beside(&path), ["library-v1.sqlite", "library-v9.sqlite"], "the one just made and 9");
-}
-
-/// The copy a newer version kept as it marked the library is the only way
-/// back to the versions before, and stays (db.rs `copy_named`), however old
-/// it is. An upgrade keeps the two newest of the others beside it.
-#[test]
-fn the_copy_a_newer_version_kept_for_good_stays() {
-    for days in [0, 31] {
-        let dir = crate::TempDir::new("kept-copy");
-        let path = dir.join("library.sqlite");
-        older(&path, 1, TRANSCRIBED);
-        let kept = dir.join("library-kept-v5.sqlite");
-        for (copy, days) in [(&dir.join("library-v3.sqlite"), 2), (&dir.join("library-v9.sqlite"), 1), (&kept, days)] {
-            std::fs::write(copy, b"copy").unwrap();
-            let made = SystemTime::now() - std::time::Duration::from_secs(days * 24 * 3600);
-            std::fs::File::options().write(true).open(copy).unwrap().set_modified(made).unwrap();
-        }
-        drop(Db::open(&path).unwrap());
-        assert!(kept.exists(), "gone, {days} days old");
-        assert_eq!(copies_beside(&path), ["library-v1.sqlite", "library-v9.sqlite"], "{days} days old");
-    }
+    // An upgrade that doesn't mark the library, as every later one may be.
+    let format = FOLDERS_FORMAT as i32;
+    keep_before_upgrade(&Connection::open(&path).unwrap(), &path, format).unwrap();
+    let kept = [format!("library-v{format}.sqlite"), "library-v9.sqlite".into()];
+    assert_eq!(copies_beside(&path), kept, "the one just made and 9");
 }
 
 /// A copy from before an upgrade goes after 30 days (CHANGELOG.md, 0.4.0:
@@ -154,6 +139,43 @@ fn a_copy_from_before_an_upgrade_goes_after_thirty_days() {
     assert!(other.exists(), "only the library's copies");
 }
 
+/// The copy from before the library was marked is the only way back to older
+/// versions: it stays after 30 days and through upgrades that keep copies of
+/// their own, whichever format the library was upgraded from (db.rs
+/// `copy_named`). The later copies go as they always did.
+#[test]
+fn the_copy_from_before_the_library_was_marked_stays_until_its_deleted() {
+    let made = |copy: &Path, days: u64| {
+        let made = SystemTime::now() - std::time::Duration::from_secs(days * 24 * 3600);
+        std::fs::File::options().write(true).open(copy).unwrap().set_modified(made).unwrap();
+    };
+    for from in [1, FOLDERS_FORMAT - 3, FOLDERS_FORMAT - 1] {
+        let dir = crate::TempDir::new("way-back");
+        let path = dir.join("library.sqlite");
+        older(&path, from, &one_vod("kick"));
+        drop(Db::open(&path).unwrap());
+        let kept = format!("library-kept-v{from}.sqlite");
+        made(&dir.join(&kept), 31);
+        drop(Db::open(&path).unwrap());
+        assert_eq!(copies_beside(&path), std::slice::from_ref(&kept), "from {from}, 31 days later");
+
+        // Three more upgrades, a while apart.
+        let conn = Connection::open(&path).unwrap();
+        let since = [0, 1, 2].map(|n| format!("library-v{}.sqlite", FOLDERS_FORMAT + n));
+        for (n, days) in [(0, 20), (1, 10), (2, 0)] {
+            keep_before_upgrade(&conn, &path, (FOLDERS_FORMAT + n) as i32).unwrap();
+            made(&dir.join(&since[n]), days);
+        }
+        assert_eq!(copies_beside(&path), [kept.as_str(), &since[1], &since[2]], "from {from}");
+        tidy_copies(&path, std::time::Duration::from_secs(5 * 24 * 3600));
+        assert_eq!(copies_beside(&path), [kept.as_str(), &since[2]], "from {from}");
+        drop(conn);
+
+        let (_back, back) = put_back(&dir.join(&kept));
+        assert_eq!(back.vods().unwrap().remove(0).info.title, "Day 3");
+    }
+}
+
 /// A copy reads as the version it was, so put back in the library's place
 /// it's upgraded again (db.rs `keep_before_upgrade`: "whole and as it
 /// stands", its format's number too, by which it's known).
@@ -163,7 +185,7 @@ fn a_copy_reads_as_the_version_it_was() {
     let path = dir.join("library.sqlite");
     older(&path, 1, TRANSCRIBED);
     drop(Db::open(&path).unwrap());
-    let copy = dir.join("library-v1.sqlite");
+    let copy = dir.join("library-kept-v1.sqlite");
     assert_eq!(format_of(&Connection::open(&copy).unwrap()), 1);
     let (_back, db) = put_back(&copy);
     let vod = db.vods().unwrap().remove(0);
@@ -189,7 +211,7 @@ fn a_library_with_a_log_beside_it_is_copied_and_upgraded_whole() {
     }
     assert!(!std::fs::read(&path).unwrap().windows(5).any(|w| w == b"eagle"), "not in the log alone");
     let db = Db::open(&path).unwrap();
-    let (_back, kept) = put_back(&dir.join("library-v1.sqlite"));
+    let (_back, kept) = put_back(&dir.join("library-kept-v1.sqlite"));
     for (library, db) in [("the library", &db), ("its copy", &kept)] {
         let lines: Vec<_> = db.vods().unwrap().iter().flat_map(|vod| db.lines(vod.id).unwrap()).collect();
         let said: Vec<_> = lines.iter().map(|line| line.text.as_str()).collect();
@@ -207,7 +229,7 @@ fn no_copy_no_upgrade() {
     let path = dir.join("library.sqlite");
     older(&path, 1, TRANSCRIBED);
     // The copy's place is taken by a folder.
-    let copy = dir.join("library-v1.sqlite");
+    let copy = dir.join("library-kept-v1.sqlite");
     std::fs::create_dir(&copy).unwrap();
     assert!(Db::open(&path).is_err());
     assert_eq!(format_of(&Connection::open(&path).unwrap()), 1, "not upgraded");
@@ -260,7 +282,7 @@ fn a_library_in_a_folder_not_named_in_utf_8_upgrades() {
     let db = Db::open(&path).unwrap();
     let vod = db.vods().unwrap().remove(0);
     assert_eq!(db.lines(vod.id).unwrap()[0].text, "the eagle has landed");
-    assert_eq!(copies_beside(&path), ["library-v1.sqlite"]);
+    assert_eq!(copies_beside(&path), ["library-kept-v1.sqlite"]);
 }
 
 /// A link where SQLite keeps a file of its own beside the library, or beside
@@ -270,7 +292,7 @@ fn a_library_in_a_folder_not_named_in_utf_8_upgrades() {
 /// elsewhere the database wouldn't open").
 #[test]
 fn a_link_beside_the_library_is_not_written_through_and_it_opens() {
-    for name in ["library.sqlite", "library-v1.sqlite"] {
+    for name in ["library.sqlite", "library-kept-v1.sqlite"] {
         for suffix in ["-wal", "-shm", "-journal"] {
             let dir = crate::TempDir::new("db-link");
             let path = dir.join("library.sqlite");
@@ -284,7 +306,7 @@ fn a_link_beside_the_library_is_not_written_through_and_it_opens() {
             assert_eq!(db.lines(vod.id).unwrap()[0].text, "the eagle has landed");
             drop(db);
             theirs.untouched();
-            assert_eq!(copies_beside(&path), ["library-v1.sqlite"], "{name}{suffix}");
+            assert_eq!(copies_beside(&path), ["library-kept-v1.sqlite"], "{name}{suffix}");
         }
     }
 }

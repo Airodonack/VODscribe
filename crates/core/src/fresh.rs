@@ -70,10 +70,17 @@ pub fn clear_links(stem: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Copies file `from` to `to`, never through a link there.
+/// Copies file `from` to `to`, never through a link there. The folder it goes
+/// in is made here if it isn't there, so no caller has to know whether it is:
+/// a VOD's or an edit's own (`homes`) has none for clips till one is made.
 pub fn copy(from: &Path, to: &Path) -> io::Result<u64> {
+    make_folder_of(to)?;
     clear_link(to)?;
     fs::copy(from, to)
+}
+
+fn make_folder_of(file: &Path) -> io::Result<()> {
+    file.parent().map_or(Ok(()), fs::create_dir_all)
 }
 
 /// How much is copied before `copy_unless` looks again: a second's worth on a
@@ -82,13 +89,15 @@ const BLOCK: u64 = 4 << 20;
 
 /// Copies file `from` to a new file at `to`, in place of what's there
 /// (`create_fresh`), unless `stop` says so meanwhile: false then. What's
-/// written by then, or as it fails, is the caller's to delete.
+/// written by then, or as it fails, is the caller's to delete. Its folder is
+/// made, as `copy` does.
 pub fn copy_unless(from: &Path, to: &Path, stop: impl Fn() -> bool) -> io::Result<bool> {
     let stopped = || {
         #[cfg(any(test, feature = "testkit"))]
         crate::testkit::tools::held_at(crate::testkit::tools::At::Copying, to);
         stop()
     };
+    make_folder_of(to)?;
     remove(to)?;
     // All of it at once, taking no space, where the disk can.
     #[cfg(target_os = "macos")]

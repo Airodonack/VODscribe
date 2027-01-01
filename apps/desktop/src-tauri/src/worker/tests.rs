@@ -840,7 +840,7 @@ fn a_stopped_stretch_leaves_a_video_downloading_on_request() {
     app.yt_dlp.holds(&video);
     app.invoke("keep_video", json!({ "id": vod })).unwrap();
     video.reached();
-    let written: Vec<PathBuf> = [app.paths().work(), app.paths().media()]
+    let written: Vec<PathBuf> = [app.paths().work(), app.paths().vod_home(vod).media()]
         .iter()
         .flat_map(|dir| std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()))
         .collect();
@@ -1073,17 +1073,17 @@ fn a_video_kept_while_a_stretchs_audio_downloads_has_its_whole_waveform() {
 #[test]
 fn a_files_waveform_is_read_as_it_is_transcribed_unless_it_has_one() {
     let app = transcribing();
-    let peaks = app.paths().peaks();
     let fresh = file(&app, "Two minutes.mp4", 2.0);
     let read = file(&app, "Read before.mp4", 2.0);
     let before = vec![9; 1200];
-    vodscribe_core::peaks::save(&peaks, read, &before).unwrap();
+    vodscribe_core::peaks::save(&app.paths().vod_home(read).peaks(), read, &before).unwrap();
     for vod in [fresh, read] {
         ask(&app, vod, 0.0, None);
         settled(&app, vod);
     }
-    assert_eq!(vodscribe_core::peaks::load(&peaks, fresh).map(|l| l.len()), Some(1200));
-    assert_eq!(vodscribe_core::peaks::load(&peaks, read), Some(before), "read again over the page's");
+    let kept = |vod| vodscribe_core::peaks::load(&app.paths().vod_home(vod).peaks(), vod);
+    assert_eq!(kept(fresh).map(|l| l.len()), Some(1200));
+    assert_eq!(kept(read), Some(before), "read again over the page's");
 }
 
 /// A minute of a long file is transcribed without all of its sound read first,
@@ -1098,7 +1098,10 @@ fn a_minute_of_a_file_waits_for_no_waveform_of_all_of_it() {
     ask(&app, vod, 60.0, Some(120.0));
     settled(&app, vod);
     assert_eq!(lines(&app, vod), said_lines(&[(70.0, "The Eagle has landed.")]));
-    assert!(!vodscribe_core::peaks::path(&app.paths().peaks(), vod).exists(), "all of its sound was read");
+    assert!(
+        !vodscribe_core::peaks::path(&app.paths().vod_home(vod).peaks(), vod).exists(),
+        "all of its sound was read"
+    );
     assert_eq!(waveform(&app, vod).len(), 72_000, "its waveform, as the page asks");
 }
 

@@ -102,14 +102,29 @@ function homeFolders() {
   return homes;
 }
 
-/** Where the app puts clips' and edits' files (`Paths::clips`): in its local data. */
-export const clipsDir = () => path.join(dataDirs().at(-1), "clips");
-
-/** Where VOD `id`'s kept video is, with extension `ext` (`Paths::source_video`). */
-export const keptVideo = (id, ext) => path.join(dataDirs().at(-1), "media", `${id}.${ext}`);
-
 /** The app's library: its database in the data folder (`dataDirs`). */
 export const libraryPath = () => path.join(dataDirs()[0], "library.sqlite");
+
+/** The folder shared by VODs added before each had its own (`Paths::shared`): the local data. */
+export const sharedHome = () => dataDirs().at(-1);
+
+/**
+ * The folder VOD `id`'s files are in, one in it for each kind (`media`,
+ * `thumbs`, `clips`), as its row in the library has it (`Paths::vod_home`).
+ */
+export function vodHome(id) {
+  const db = new DatabaseSync(libraryPath(), { readOnly: true });
+  try {
+    const row = db.prepare("SELECT folder FROM vods WHERE id = ?").get(id);
+    if (!row) throw new Error(`no VOD ${id} in the library`);
+    return path.join(sharedHome(), String(row.folder ?? ""));
+  } finally {
+    db.close();
+  }
+}
+
+/** Where VOD `id`'s kept video is, with extension `ext` (`Paths::source_video`). */
+export const keptVideo = (id, ext) => path.join(vodHome(id), "media", `${id}.${ext}`);
 
 /** Each site's link to its video `id`, as a VOD added by its link holds it. */
 const SITE_LINKS = {

@@ -346,14 +346,16 @@ fn an_erasure_erases_the_vods_files_footage_and_pictures() {
         let video = paths.source_video(id, "mp4");
         let section = format!("{}.mkv", vodscribe_core::footage::section_stem(id, 0.0, 50.0));
         vec![
+            // What a download of 0.7.3's, opened on this library, left of one.
+            paths.shared().media().join(format!("{id}.f399.mp4.part")),
             paths.source_audio(id, "m4a"),
             paths.source_info(id),
             video.clone(),
             paths.source_thumb(&format!("{id}-1.jpg")),
-            vodscribe_core::peaks::path(&paths.peaks(), id),
-            paths.peaks().join(format!("{id}.peaks.of")),
+            vodscribe_core::peaks::path(&paths.vod_home(id).peaks(), id),
+            paths.vod_home(id).peaks().join(format!("{id}.peaks.of")),
             paths.source_storyboard(id, &video),
-            paths.source_footage().join(section),
+            paths.vod_home(id).footage().join(section),
         ]
     };
     for file in files_of(removed.id).into_iter().chain(files_of(other.id)) {
@@ -369,6 +371,8 @@ fn an_erasure_erases_the_vods_files_footage_and_pictures() {
     assert_eq!(left, Vec::<PathBuf>::new(), "its files stayed");
     assert!(files_of(other.id).iter().all(|f| f.is_file()), "another VOD's files went");
     assert!(!paths.trash().exists(), "its files stayed in the trash");
+    let home = paths.source_video(removed.id, "mp4").ancestors().nth(2).unwrap().to_path_buf();
+    assert!(home != paths.local && !home.exists(), "its folder, {}, stayed", home.display());
 }
 
 /// An erasure that fails once the files are in the trash (the library can't
@@ -445,19 +449,30 @@ fn a_removed_vods_words_do_not_stay_in_the_library_file() {
 /// open) keeps its row, gone, till a start deletes the video, however many
 /// that takes: the row is what says the file is the app's (vods.rs
 /// `erase_source`; core pipeline.rs `tidy_media`: "a removed VOD's is deleted
-/// by its row, which is kept till its files are gone"). A folder it can't
-/// write to holds the file here, as Windows holds one open.
+/// by its row, which is kept till its files are gone"). So too where 0.7.3,
+/// opened on this library, moved it (core db.rs `VideoLeft::Moved`). A folder
+/// it can't write to holds the file here, as Windows holds one open.
 #[cfg(unix)]
 #[test]
 fn a_removed_vod_whose_video_cant_be_deleted_is_erased_once_it_can_be() {
+    for moved in [false, true] {
+        a_removed_vod_whose_video_cant_be_deleted_is_erased(moved);
+    }
+}
+
+#[cfg(unix)]
+fn a_removed_vod_whose_video_cant_be_deleted_is_erased(moved: bool) {
     use std::os::unix::fs::PermissionsExt;
     let app = TestApp::new();
     let vod = a_site_vod(&app);
-    let video = app.paths().source_video(vod.id, "mp4");
+    let own = app.paths().source_video(vod.id, "mp4");
+    app.db().set_media_path(vod.id, Some(&own.to_string_lossy())).unwrap();
+    let video = if moved { app.paths().shared().media().join(format!("{}.mp4", vod.id)) } else { own };
     std::fs::create_dir_all(video.parent().unwrap()).unwrap();
     std::fs::write(&video, b"made").unwrap();
-    app.db().set_media_path(vod.id, Some(&video.to_string_lossy())).unwrap();
-    let media = app.paths().media();
+    let sql = format!("UPDATE vods SET media_path = '{}' WHERE id = {}", video.display(), vod.id);
+    vodscribe_core::testkit::library::beside(&app.paths().db()).execute_batch(&sql).unwrap();
+    let media = video.parent().unwrap().to_path_buf();
     let mode = |m| std::fs::set_permissions(&media, std::fs::Permissions::from_mode(m)).unwrap();
     mode(0o555);
     remove(&app, vod.id);
@@ -467,12 +482,12 @@ fn a_removed_vod_whose_video_cant_be_deleted_is_erased_once_it_can_be() {
     let row = app.db().vod(vod.id).unwrap();
     // Let go before anything can fail: the test's folder is deleted with it.
     mode(0o755);
-    assert!(video.is_file(), "deleted after all");
-    assert!(row.is_some_and(|v| !v.listed), "its row went before its video, or it's back in the list");
+    assert!(video.is_file(), "moved: {moved}: deleted after all");
+    assert!(row.is_some_and(|v| !v.listed), "moved: {moved}: its row went before its video, or it's back in the list");
     let app = TestApp::on(app.quit());
     app.erasures_done();
-    assert!(!video.exists(), "its video stays for good");
-    assert!(app.db().vod(vod.id).unwrap().is_none(), "its row stays for good");
+    assert!(!video.exists(), "moved: {moved}: its video stays for good");
+    assert!(app.db().vod(vod.id).unwrap().is_none(), "moved: {moved}: its row stays for good");
 }
 
 /// A removed VOD an edit uses is kept as a source, its transcript and all,
@@ -802,7 +817,7 @@ fn delete_fetched_video_leaves_the_footage_a_stretch_is_being_kept_from() {
     let removing = removing_with_video(&app, vod.id);
     halfway.reached();
     app.invoke("clear_footage", json!({})).unwrap();
-    let left = vodscribe_core::footage::sections(&app.paths().source_footage(), vod.id).len();
+    let left = vodscribe_core::footage::sections(&app.paths().vod_home(vod.id).footage(), vod.id).len();
     halfway.open();
     assert_eq!(removing.join().unwrap(), Ok(None));
     assert_eq!(left, 1, "the footage went as it was read");
@@ -2153,7 +2168,7 @@ fn a_removed_vods_partial_video_goes_though_an_edits_transcription_waits() {
     }
     halfway.reached();
     let part = pipeline::partial_download(&app.paths(), &app.vod(vod.id)).expect("half of it written");
-    assert!(part.starts_with(app.paths().media()), "not its video: {}", part.display());
+    assert!(part.starts_with(app.paths().vod_home(vod.id).media()), "not its video: {}", part.display());
     remove(&app, vod.id);
     eventually("its part file gone", || !part.exists());
     let left: Vec<_> = app.requests(vod.id).iter().map(|s| s.asked_by).collect();

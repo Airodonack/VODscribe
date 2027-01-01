@@ -36,7 +36,7 @@ pub(crate) fn cache_thumbnail(app: &AppHandle, id: i64) {
     }
     let thumb = match vod.info.thumbnail.filter(|u| !u.is_empty()) {
         None => String::new(),
-        Some(url) => match thumbs::fetch(&url, &state.paths.thumbs(), id) {
+        Some(url) => match thumbs::fetch(&url, &state.paths.vod_home(id).thumbs(), id) {
             Ok(thumb) => thumb.unwrap_or_default(),
             Err(e) if net::refused_with(&e).is_some() && now() - vod.added_at > RETRY_FOR_SECONDS => String::new(),
             Err(_) => return,
@@ -45,7 +45,7 @@ pub(crate) fn cache_thumbnail(app: &AppHandle, id: i64) {
     set(app, id, &thumb);
 }
 
-/// Makes `name`, a file in the thumbnails' folder (or "", none), VOD `id`'s
+/// Makes `name`, a file in its thumbnails' folder (or "", none), VOD `id`'s
 /// picture, and tells the page; whether it did. The one it had goes only
 /// then, so a crash or a full disk leaves it one; not recorded, or the VOD
 /// erased meanwhile, it's the new one that goes.
@@ -97,7 +97,6 @@ fn now() -> i64 {
 /// asked about it again.
 pub(crate) fn cache_missing_thumbnails(app: AppHandle) {
     let state = app.state::<AppState>();
-    let dir = state.paths.thumbs();
     let vods = {
         let db = state.db.lock().unwrap();
         let Ok(mut vods) = db.vods() else { return };
@@ -108,7 +107,7 @@ pub(crate) fn cache_missing_thumbnails(app: AppHandle) {
         let missing = match vod.thumb.as_deref() {
             None => true,
             Some("") => false,
-            Some(name) => !dir.join(name).is_file(),
+            Some(name) => !state.paths.source_thumb(name).is_file(),
         };
         if missing {
             cache_thumbnail(&app, vod.id);

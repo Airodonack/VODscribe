@@ -895,10 +895,13 @@ impl Db {
     }
 
     /// Makes VOD `vod_id`'s own clip, over the whole VOD, at the top of the
-    /// library's list: as the VOD is added.
+    /// library's list: as the VOD is added. The clips on its bar have their
+    /// files where the VOD's are (`new_clip_as`).
     pub(crate) fn add_vod_clip(&self, vod_id: i64, title: &str) -> Result<i64> {
         let id = self.new_clip(title, Place::Listed)?;
         self.conn.execute("UPDATE clips SET whole_of = ?2 WHERE id = ?1", params![id, vod_id])?;
+        let folder = self.conn.query_row("SELECT folder FROM vods WHERE id = ?1", [vod_id], |r| r.get(0))?;
+        self.house_clip(id, folder)?;
         self.conn.execute(
             "INSERT INTO items (clip_id, position, kind, vod_id, start, end) VALUES (?1, 0, 'piece', ?2, 0, NULL)",
             params![id, vod_id],
@@ -917,17 +920,25 @@ impl Db {
     /// deleted clip brought back by undo keeps its id, so what still holds
     /// it (the page, the clip's history) finds it. No other clip can have
     /// been given it (`db::MIGRATE_V42`), and the counter stays past it.
+    ///
+    /// An edit's files go in a folder of its own (`homes`), so its id is one no
+    /// folder there is named for: one may be left from a library this one was
+    /// before (its copy from before an upgrade put back). Those of a clip on a
+    /// bar go where the bar's edit or VOD has its own.
     fn new_clip_as(&self, title: &str, place: Place, old: Option<i64>) -> Result<i64> {
         let free = |id: i64| -> Result<bool> {
             Ok(self.conn.query_row("SELECT NOT EXISTS (SELECT 1 FROM clips WHERE id = ?1)", [id], |r| r.get(0))?)
         };
         let id: i64 = match old {
             Some(id) if free(id)? => id,
-            _ => self.conn.query_row(
-                "SELECT max(next, (SELECT coalesce(max(id), 0) + 1 FROM clips)) FROM clip_ids",
-                [],
-                |r| r.get(0),
-            )?,
+            _ => {
+                let sql = "SELECT max(next, (SELECT coalesce(max(id), 0) + 1 FROM clips)) FROM clip_ids";
+                let next: i64 = self.conn.query_row(sql, [], |r| r.get(0))?;
+                match place {
+                    Place::Listed => (next..).find(|&id| !self.files.has_edit_folder(id)).unwrap_or(next),
+                    Place::Bar(_) => next,
+                }
+            }
         };
         match place {
             Place::Listed => self.conn.execute(
@@ -941,12 +952,28 @@ impl Db {
                 params![id, title, now(), bar_of],
             )?,
         };
+        let folder = match place {
+            Place::Listed => Some(crate::homes::edit_folder(id)),
+            Place::Bar(bar_of) => {
+                let sql = "SELECT folder FROM clips WHERE id = ?1";
+                self.conn.query_row(sql, [bar_of], |r| r.get::<_, Option<String>>(0)).optional()?.flatten()
+            }
+        };
+        self.house_clip(id, folder)?;
         // A clip brought back goes on from the last make it had (`GONE_MAKES`).
         self.conn.execute(
             "INSERT INTO renders (clip_id, make) VALUES (?1, (SELECT make FROM temp.gone_makes WHERE id = ?1))",
             [id],
         )?;
         Ok(id)
+    }
+
+    /// Clip `id`, just made, has its files in `folder` (`homes`; none: the
+    /// folders all share), before it has any.
+    fn house_clip(&self, id: i64, folder: Option<String>) -> Result<()> {
+        self.conn.execute("UPDATE clips SET folder = ?2 WHERE id = ?1", params![id, folder])?;
+        self.files.set_clip_home(id, folder);
+        Ok(())
     }
 
     /// Every edit (listed clips other than VODs' own), in their order, each

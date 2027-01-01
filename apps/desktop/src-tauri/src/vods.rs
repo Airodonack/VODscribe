@@ -13,6 +13,7 @@ use tauri::{Manager, State};
 use vodscribe_core::asked::Queue;
 use vodscribe_core::db::{ClipStatus, Db, SearchFilter, SearchHit, Status, VideoLeft, Vod, give_way};
 use vodscribe_core::edits::LibraryItem;
+use vodscribe_core::homes::Folders;
 use vodscribe_core::query::QueryInfo;
 use vodscribe_core::search::AuthorSuggestion;
 use vodscribe_core::sources::Removal;
@@ -277,6 +278,7 @@ fn add_local(app: &AppHandle, path: &Path, received: bool, cancel: &AtomicBool) 
     // (`receive::take_up`).
     // Never over another file (one a VOD has, or an older VOD's leftover).
     let moved = vodscribe_core::db::flush(&state.paths)
+        .and_then(|()| std::fs::create_dir_all(state.paths.vod_home(vod.id).received()).map_err(Into::into))
         .and_then(|()| crate::receive::rename_new(canonical, &to).map_err(Into::into));
     if let Err(e) = moved {
         // Played where it arrived, moved by `library::settle` at a start that
@@ -899,8 +901,11 @@ fn end_if_left(state: &AppState, db: &Db, request: &Stretch) -> anyhow::Result<(
 /// failed or not (the disk full, say): what's in there is nobody's.
 fn erase_source(app: &AppHandle, db: &Db, id: i64, kept: bool) -> anyhow::Result<()> {
     let paths = &app.state::<AppState>().paths;
-    let mut files = thumbs::files(&paths.thumbs(), id);
-    files.extend(vodscribe_core::peaks::files(&paths.peaks(), id));
+    let mut files = Vec::new();
+    for home in paths.homes_left(id) {
+        files.extend(thumbs::files(&home.thumbs(), id));
+        files.extend(vodscribe_core::peaks::files(&home.peaks(), id));
+    }
     files.extend(crate::storyboards::to_erase(app, id));
     files.extend(crate::footage::to_erase(app, id));
     // Last what the next start looks for, to know an erasure that stopped
@@ -910,6 +915,7 @@ fn erase_source(app: &AppHandle, db: &Db, id: i64, kept: bool) -> anyhow::Result
     let files_left = !trash::take(paths, id, &files).is_empty();
     pipeline::release_media(db, paths, id)?;
     let received_left = !vodscribe_core::library::delete_received(db, id)?;
+    paths.remove_emptied(id);
     // (Looked for again: work of its may have written more meanwhile.)
     let left = files_left
         || received_left
@@ -1059,11 +1065,12 @@ impl Sweeper {
     /// Starts erasing, with what was left from before: the sources nothing
     /// uses, and those removed with their videos whose erasure didn't
     /// finish, in the order they were removed (`Db::ordered_as_asked`).
-    pub(crate) fn run(&self, app: AppHandle) -> anyhow::Result<()> {
+    /// `folders` are the library's, as this start found them.
+    pub(crate) fn run(&self, app: AppHandle, folders: &Folders) -> anyhow::Result<()> {
         let left = app.state::<AppState>().db.lock().unwrap().unused_sources()?;
         // Only tidying from before: a library that can't be read for it
         // isn't a reason not to start.
-        let unfinished = unfinished_erasures(&app).unwrap_or_else(|e| {
+        let unfinished = unfinished_erasures(&app, folders).unwrap_or_else(|e| {
             eprintln!("erasures left unfinished: {e:#}");
             Vec::new()
         });
@@ -1145,11 +1152,12 @@ impl Sweeper {
 /// first or their work not stopping in time: some of their rows or files
 /// are left (a received file, as long as its row names it). Among those
 /// clips still use (`Db::gone_sources_used`); the rest are `unused_sources`.
-fn unfinished_erasures(app: &AppHandle) -> anyhow::Result<Vec<i64>> {
+/// Their files are looked for in `folders`.
+fn unfinished_erasures(app: &AppHandle, folders: &Folders) -> anyhow::Result<Vec<i64>> {
     let state = app.state::<AppState>();
     // Listed once for all, before the library is held: a disk may be slow.
     let owners = pipeline::file_owners(&state.paths.work());
-    let parts = pipeline::media_owners(&state.paths);
+    let parts = pipeline::media_owners(folders);
     let db = state.db.lock().unwrap();
     let mut unfinished = Vec::new();
     for id in db.gone_sources_used()? {

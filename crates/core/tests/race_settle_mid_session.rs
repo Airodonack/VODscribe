@@ -14,12 +14,12 @@ fn a_second_connection_moves_no_file_a_job_has() {
     let _ = std::fs::remove_dir_all(&root);
     let paths = Paths::new(&root);
     paths.ensure().unwrap();
-    std::fs::create_dir_all(paths.received()).unwrap();
+    std::fs::create_dir_all(paths.shared().received()).unwrap();
     // The app's own connection, as lib.rs opens it at start.
     let app = Db::open_in(&paths).unwrap();
     // A file received and added, its rename to received/<id>.mp4 failed:
     // its row records where it arrived (add_to_library's source path).
-    let arrived = paths.received().join("clip from zip.mp4");
+    let arrived = paths.shared().received().join("clip from zip.mp4");
     std::fs::write(&arrived, b"media").unwrap();
     let info = VodInfo {
         platform: "local".into(),

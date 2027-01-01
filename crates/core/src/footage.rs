@@ -3,7 +3,7 @@
 //! they're rendered (`edits::render_pieces`), and clips cut from sites.
 //! First the VOD's own file, where it plays from one here (a file on this
 //! computer, or its video downloaded); then a section downloaded for clips
-//! and edits into the footage folder (`section`), a little longer than asked,
+//! and edits into its footage folder (`section`), a little longer than asked,
 //! so a piece grown a little needs no new download; then the file of any clip
 //! on its clip bar whose first piece covers the stretch: last, as it's encoded
 //! already, maybe at a lower quality than what's made of it now. Sections are
@@ -231,9 +231,10 @@ pub fn cover(
 /// `cover`, for many stretches asked one after another, as an edit's pieces
 /// are: what's here of a VOD is looked for once, not for each of them. A bar
 /// can have thousands of clips, each with a file to look for on the disk.
+/// `dir` says which folder a VOD's footage is in.
 pub fn covering<'a>(
     db: &'a Db,
-    dir: PathBuf,
+    dir: impl Fn(i64) -> PathBuf + 'a,
     growing: Option<Growing>,
 ) -> impl Fn(i64, f64, f64) -> Result<Vec<Covered>> + 'a {
     let known: RefCell<HashMap<i64, Option<Here>>> = RefCell::default();
@@ -241,7 +242,7 @@ pub fn covering<'a>(
         let mut known = known.borrow_mut();
         let here = match known.entry(vod_id) {
             Entry::Occupied(e) => e.into_mut(),
-            Entry::Vacant(e) => e.insert(here(db, &dir, vod_id)?),
+            Entry::Vacant(e) => e.insert(here(db, &dir(vod_id), vod_id)?),
         };
         Ok(here.as_ref().map(|here| covered(here, vod_id, start, end, growing.as_ref())).unwrap_or_default())
     }

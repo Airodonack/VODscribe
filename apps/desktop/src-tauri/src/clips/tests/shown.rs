@@ -191,7 +191,7 @@ fn a_copy_cut_short_by_a_crash_goes_at_the_next_start() {
         write(id, "project.kdenlive"),
         write(9000, ".Day 3.mp4.part"),
     ];
-    let named = paths.clips().join("mine");
+    let named = paths.clip_home(id).clips().join("mine");
     std::fs::create_dir(&named).unwrap();
     std::fs::write(named.join(".Day 3.mp4.part"), b"mine").unwrap();
     stay.push(named.join(".Day 3.mp4.part"));

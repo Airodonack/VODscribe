@@ -138,7 +138,7 @@ fn clips_keep_their_ids_through_the_clip_model_so_their_pictures_are_found() {
     let (dir, path) = library("migrate-v22-ids");
     at_21(&path);
     let pictures = crate::Paths::new(&*dir);
-    std::fs::create_dir_all(pictures.clip_thumbs()).unwrap();
+    std::fs::create_dir_all(pictures.shared().clip_thumbs()).unwrap();
     for (id, title) in [(1, "Lunch"), (2, "Dinner"), (3, "Dragged")] {
         std::fs::write(pictures.clip_thumb(id), title).unwrap();
     }
@@ -748,8 +748,8 @@ fn files_recorded_by_path_keep_their_paths_till_settle_moves_them() {
         db.add_vod(&info("kept")).unwrap().0.id
     };
     // As 0.7.1 recorded a kept video: its path, in the library's folder for them.
-    let video = paths.media().join("A talk [000001].mp4");
-    std::fs::create_dir_all(paths.media()).unwrap();
+    let video = paths.shared().media().join("A talk [000001].mp4");
+    std::fs::create_dir_all(paths.shared().media()).unwrap();
     std::fs::write(&video, b"video").unwrap();
     back_to(&paths.db(), 38)
         .execute("UPDATE vods SET media_path = ?2 WHERE id = ?1", params![vod, video.to_string_lossy()])
@@ -883,6 +883,8 @@ fn an_upgraded_library_never_gives_a_deleted_clips_id_again() {
         db.add_mark(vod, "cut", 1.5, None).unwrap();
         let newest = db.add_clip(vod, 3.0, 4.0, "b", true).unwrap().id;
         db.delete_clip(newest).unwrap();
+        // As then: none had a folder of its own, and the upgrade gives none.
+        db.conn.execute("UPDATE clips SET folder = NULL", []).unwrap();
         (vod, rows(&db.conn))
     };
     // Back to version 41, before clips kept their ids.
@@ -915,25 +917,25 @@ fn an_upgraded_library_never_gives_a_deleted_clips_id_again() {
 /// (db.rs `MIGRATE_V43`; 0.7.3 Fixes: "A file another app took stays.").
 #[test]
 fn a_clip_made_before_v43_keeps_its_file_where_it_is() {
-    let (_dir, path) = library("migrate-v43");
+    let (dir, path) = library("migrate-v43");
     let clip = {
         let db = Db::open(&path).unwrap();
         let vod = db.add_vod(&info("a")).unwrap().0.id;
-        let clip = db.add_clip(vod, 1.0, 2.0, "c", true).unwrap().id;
-        let file = db.files().clip_file(clip, "mp4");
-        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-        std::fs::write(&file, b"made before").unwrap();
-        db.set_clip_file(clip, 1.0, 2.0, ClipStatus::Ready, Some(&shown(&file)), None).unwrap();
-        clip
+        db.add_clip(vod, 1.0, 2.0, "c", true).unwrap().id
     };
-    // Back to version 42: which make it is, gone.
-    back_to(&path, 42);
+    // Version 42: a file is named by its clip's id alone.
+    let clips = crate::Paths::new(&*dir).shared().clips();
+    let file = clips.join(format!("{clip}.mp4"));
+    std::fs::create_dir_all(&clips).unwrap();
+    std::fs::write(&file, b"made before").unwrap();
+    let sql = "UPDATE renders SET file_ext = 'mp4', file_path = ?2, status = 'ready' WHERE clip_id = ?1";
+    back_to(&path, 42).execute(sql, params![clip, shown(&file)]).unwrap();
     let db = upgraded(&path);
     let file = db.files().clip_file(clip, "mp4");
     let made = db.clip(clip).unwrap().unwrap();
     assert_eq!((made.status, made.file_path), (ClipStatus::Ready, Some(shown(&file))));
     assert_eq!(std::fs::read(&file).unwrap(), b"made before");
-    let files: Vec<_> = std::fs::read_dir(db.files().clips()).unwrap().map(|e| e.unwrap().file_name()).collect();
+    let files: Vec<_> = std::fs::read_dir(&clips).unwrap().map(|e| e.unwrap().file_name()).collect();
     assert_eq!(files, [file.file_name().unwrap()], "nothing moved or made");
 }
 
@@ -1442,7 +1444,7 @@ mod each_released_library_opens_with_every_row_it_kept {
     fn opened(version: &str, from: usize) -> (Released, Db) {
         let released = Released::new(version);
         let db = upgraded(&released.library);
-        let copy = released.dir().join(format!("library-v{from}.sqlite"));
+        let copy = released.dir().join(format!("library-kept-v{from}.sqlite"));
         assert_eq!(format_of(&Connection::open(&copy).unwrap()), from, "{version}: the copy kept from before");
         (released, db)
     }
@@ -2105,4 +2107,58 @@ fn an_edits_request_outlives_the_edit_deleted_by_0_7_3_and_what_0_7_3_asks_is_th
     let requests: Vec<_> = db.requests(vod).unwrap().iter().map(|s| (s.start, s.reached, s.asked_by)).collect();
     assert_eq!(requests, [(0.0, Some(20.0), Some(edit)), (300.0, None, None)]);
     assert_eq!(db.orphaned_requests().unwrap().iter().map(|s| s.id).collect::<Vec<_>>(), [edits]);
+}
+
+/// A library from before `MIGRATE_FOLDERS` (0.7.5's) keeps every file where
+/// it is: no row it had gets a folder ("Null, as every row there is stays"),
+/// nor a clip made since on such a VOD's bar, which is where the bar's
+/// others are. What's added from then on has its own, or its bar's.
+#[test]
+fn a_library_from_before_the_folders_keeps_its_files_where_they_are() {
+    let (_dir, paths) = library_in("folders");
+    let (vod, clip, edit) = {
+        let db = Db::open_in(&paths).unwrap();
+        let vod = db.add_vod(&info("a")).unwrap().0.id;
+        (vod, db.add_clip(vod, 1.0, 2.0, "c", true).unwrap().id, db.add_edit("e").unwrap().id)
+    };
+    let before = back_to(&paths.db(), FOLDERS_FORMAT - 1);
+    let video = paths.shared().media().join(format!("{vod}.mp4"));
+    std::fs::create_dir_all(paths.shared().media()).unwrap();
+    std::fs::write(&video, b"video").unwrap();
+    let sql = "UPDATE vods SET video_ext = 'mp4', media_path = ?2 WHERE id = ?1";
+    before.execute(sql, params![vod, shown(&video)]).unwrap();
+    drop(before);
+
+    let db = upgraded_in(&paths);
+    crate::library::settle(&db).unwrap();
+    assert_eq!(db.media_path(vod).unwrap(), Some(shown(&video)));
+    assert_eq!(std::fs::read(&video).unwrap(), b"video", "moved");
+    let since = db.add_clip(vod, 3.0, 4.0, "since", true).unwrap().id;
+    for id in [clip, edit, since] {
+        assert_eq!(paths.clip_home(id), paths.shared(), "clip {id}");
+    }
+
+    let new = db.add_vod(&info("b")).unwrap().0.id;
+    let new_clip = db.add_clip(new, 1.0, 2.0, "c", true).unwrap().id;
+    let new_edit = db.add_edit("e").unwrap().id;
+    assert!(paths.vod_home(new) != paths.shared() && paths.clip_home(new_clip) == paths.vod_home(new));
+    assert!(paths.clip_home(new_edit) != paths.shared());
+    // One that finds the VOD already there changes nothing of where it is.
+    db.add_vod(&info("a")).unwrap();
+    assert_eq!(paths.vod_home(vod), paths.shared());
+}
+
+/// A library with folders of their own is marked as one a version that
+/// doesn't know them mustn't open: the mark is that migration's own number,
+/// its place among them (db.rs `FOLDERS_FORMAT`).
+#[test]
+fn a_library_with_folders_is_marked_with_their_migrations_number() {
+    let number = MIGRATIONS.iter().position(|sql| *sql == MIGRATE_FOLDERS).unwrap() + 1;
+    assert_eq!(number, FOLDERS_FORMAT);
+    let marked = |version| -> i64 {
+        let (_dir, path) = library("folders-mark");
+        at_version(&path, version).query_row("PRAGMA application_id", [], |r| r.get(0)).unwrap()
+    };
+    assert_eq!(marked(number), number as i64);
+    assert_eq!(marked(number - 1), 0);
 }

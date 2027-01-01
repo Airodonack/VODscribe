@@ -64,13 +64,15 @@ fn new_library(name: &str) -> (crate::TempDir, Paths) {
 }
 
 /// A VOD added to the library `paths` and the library left as 0.7.1 keeps
-/// one: the columns 0.7.2 added dropped. Rows are added in `add`, which is
-/// given the database before the drop, and its answer given back.
+/// one: the columns added since dropped (no VOD or edit has a folder of its
+/// own). Rows are added in `add`, which is given the database before the
+/// drop, and its answer given back.
 fn as_071<T>(paths: &Paths, add: impl FnOnce(&Db) -> T) -> T {
     let db = settled(Db::open_in(paths).unwrap());
     let added = add(&db);
     drop(db);
     crate::testkit::back_to(&paths.db(), FORMAT_071);
+    paths.forget_homes();
     added
 }
 
@@ -101,7 +103,7 @@ fn recorded_071(paths: &Paths, files: &[(i64, &PathBuf)]) {
 #[test]
 fn a_kept_video_recorded_before_072_goes_where_it_is_built() {
     let (_root, paths) = new_library("settle-video");
-    let video = paths.media().join("A talk [000001].mp4");
+    let video = paths.shared().media().join("A talk [000001].mp4");
     write(&video, b"video");
     let vod = as_071(&paths, |db| {
         let vod = vod_in(db, "kept");
@@ -137,7 +139,7 @@ fn a_vods_audio_recorded_before_072_goes_where_it_is_built() {
 #[test]
 fn a_received_file_recorded_before_072_goes_where_it_is_built() {
     let (_root, paths) = new_library("settle-received");
-    let dropped = paths.received().join("from a zip.mkv");
+    let dropped = paths.shared().received().join("from a zip.mkv");
     write(&dropped, b"dropped");
     let vod = as_071(&paths, |db| {
         let vod = vod_in(db, "received");
@@ -164,7 +166,7 @@ fn a_received_file_still_where_it_arrived_goes_over_no_other_file() {
         let (_root, paths) = new_library("settle-arrived");
         let mut db = settled(Db::open_in(&paths).unwrap());
         let vod = vod_in(&db, "v");
-        let incoming = if before { paths.received().join("incoming") } else { paths.received_incoming() };
+        let incoming = if before { paths.received_incoming_before() } else { paths.received_incoming() };
         let (arrived, place) = (incoming.join("Day 6.mp4"), paths.source_received(vod, "mp4"));
         write(&arrived, b"dropped");
         write(&place, b"someone's own");
@@ -196,7 +198,7 @@ fn a_received_file_moved_before_a_crash_is_known_and_the_one_of_its_name_is_not_
         let kept = paths.source_received(first, "mp4");
         write(&kept, b"the first");
         db.set_received(first, &crate::db::shown(&kept)).unwrap();
-        let mine = paths.received().join("Day 6.mp4");
+        let mine = paths.shared().received().join("Day 6.mp4");
         write(&mine, b"the user's own");
         let name = if users { "Day 6.mp4".to_string() } else { format!("{first}.mp4") };
         let second = dropped_at(&db, &paths.received_incoming().join(name));
@@ -310,7 +312,7 @@ fn a_clip_whose_place_is_anothers_file_goes_beside_it() {
         let vod = vod_in(db, "clipped");
         [1.0, 2.0, 3.0, 4.0].map(|at| db.add_clip(vod, at, at + 1.0, "c", true).unwrap().id)
     });
-    let named = |name: String| paths.clips().join(name);
+    let named = |name: String| paths.shared().clips().join(name);
     let files = [
         named("Channel/first.mp4".into()),
         named(format!("{}.mp4", ids[0])),
@@ -345,7 +347,7 @@ fn a_clip_put_beside_anothers_file_before_a_crash_is_found() {
         let vod = vod_in(db, "clipped");
         (db.add_clip(vod, 1.0, 2.0, "c", true).unwrap().id, db.add_clip(vod, 3.0, 4.0, "d", true).unwrap().id)
     });
-    let (moved_from, titled) = (paths.clips().join("Channel/first.mp4"), paths.clip_file(first, "mp4"));
+    let (moved_from, titled) = (paths.shared().clips().join("Channel/first.mp4"), paths.clip_file(first, "mp4"));
     fs::create_dir_all(moved_from.parent().unwrap()).unwrap();
     write(&titled, b"the other's");
     write(&paths.clip_make(first, 1, "mp4"), b"the first's");
@@ -365,7 +367,7 @@ fn a_clip_put_beside_anothers_file_before_a_crash_is_found() {
 fn a_kept_video_goes_over_no_file_that_is_not_its_vods() {
     let (_root, paths) = new_library("settle-video-taken");
     let vod = as_071(&paths, |db| vod_in(db, "kept"));
-    let video = paths.media().join(format!("A talk [{vod:06}].mp4"));
+    let video = paths.shared().media().join(format!("A talk [{vod:06}].mp4"));
     let place = paths.source_video(vod, "mp4");
     write(&video, b"video");
     write(&place, b"someone's own");
@@ -392,7 +394,7 @@ fn a_settled_rows_old_column_names_its_new_place_for_071() {
         let vod = vod_in(db, "v");
         (vod, db.request(vod, 10.0, Some(20.0)).unwrap().id, db.add_clip(vod, 1.0, 2.0, "c", true).unwrap().id)
     });
-    let video = paths.media().join(format!("Talk [{vod:06}].mp4"));
+    let video = paths.shared().media().join(format!("Talk [{vod:06}].mp4"));
     let section = paths.work().join(format!("{vod}.s{stretch}.mka"));
     let made = root.join("Videos/VODscribe/Channel/c.mp4");
     for file in [&video, &section, &made] {
@@ -419,7 +421,7 @@ fn a_settled_rows_old_column_names_its_new_place_for_071() {
 fn a_file_071_recorded_after_going_back_is_moved_again() {
     let (_root, paths) = new_library("settle-back");
     let (a, b, clip) = {
-        let db = settled(Db::open(&paths.db()).unwrap());
+        let db = settled(Db::open_in(&paths).unwrap());
         let a = vod_in(&db, "a");
         let b = vod_in(&db, "b");
         let video = paths.source_video(a, "mp4");
@@ -434,14 +436,14 @@ fn a_file_071_recorded_after_going_back_is_moved_again() {
     let media = |id| old_column(&paths, "vods", "media_path", id);
     let done = media(a);
     // 0.7.1 at work: a video kept for b under its own name, and the clip's file deleted.
-    let kept = paths.media().join(format!("B [{b:06}].webm"));
+    let kept = paths.shared().media().join(format!("B [{b:06}].webm"));
     write(&kept, b"b video");
     {
         let conn = rusqlite::Connection::open(paths.db()).unwrap();
         conn.execute("UPDATE vods SET media_path = ?2 WHERE id = ?1", params![b, crate::db::shown(&kept)]).unwrap();
         conn.execute("UPDATE renders SET file_path = NULL WHERE clip_id = ?1", [clip]).unwrap();
     }
-    let db = settled(Db::open(&paths.db()).unwrap());
+    let db = settled(Db::open_in(&paths).unwrap());
     assert_eq!(db.media_path(b).unwrap(), Some(crate::db::shown(&paths.source_video(b, "webm"))));
     assert_eq!(media(b), db.media_path(b).unwrap(), "recorded where it went, for 0.7.1 too");
     assert_eq!(text(paths.source_video(b, "webm")), "b video");
@@ -456,7 +458,7 @@ fn a_file_071_recorded_after_going_back_is_moved_again() {
 fn a_move_cut_short_is_finished_at_the_next_start() {
     let (_root, paths) = new_library("settle-crash");
     let id = as_071(&paths, |db| vod_in(db, "x"));
-    let old = paths.media().join("Old name [000001].mp4");
+    let old = paths.shared().media().join("Old name [000001].mp4");
     rusqlite::Connection::open(paths.db())
         .unwrap()
         .execute("UPDATE vods SET media_path = ?2 WHERE id = ?1", params![id, crate::db::shown(&old)])
@@ -472,15 +474,22 @@ fn a_move_cut_short_is_finished_at_the_next_start() {
 }
 
 /// A link a crash cut short (`<id>.settling`) goes at the next start
-/// (library.rs, `remove_leftovers`).
+/// (library.rs, `remove_leftovers`), in a folder of its clip's own as the
+/// start comes to its row again (`place`), the file it was of gone since.
 #[test]
 fn a_link_a_crash_cut_short_goes_at_the_next_start() {
     let (_root, paths) = new_library("settling");
-    let left = [paths.clips().join("7.settling"), paths.media().join("3.settling")];
+    let db = settled(Db::open_in(&paths).unwrap());
+    let edit = db.add_edit("e").unwrap().id;
+    let gone = paths.shared().clips().join("Best of.mp4");
+    let sql = "UPDATE renders SET file_path = ?2, status = 'ready' WHERE clip_id = ?1";
+    db.conn.execute(sql, params![edit, gone.to_string_lossy()]).unwrap();
+    let own = paths.clip_file(edit, "settling");
+    let left = [paths.shared().clips().join("7.settling"), paths.shared().media().join("3.settling"), own];
     for file in &left {
         write(file, b"half");
     }
-    drop(settled(Db::open_in(&paths).unwrap()));
+    drop(settled(db));
     for file in &left {
         assert!(!file.exists(), "{} left", file.display());
     }
@@ -492,7 +501,7 @@ fn a_link_a_crash_cut_short_goes_at_the_next_start() {
 fn a_file_inside_the_library_is_renamed() {
     let (_root, paths) = new_library("settle-rename");
     let vod = as_071(&paths, |db| vod_in(db, "kept"));
-    let old = paths.media().join(format!("Old [{vod:06}].mp4"));
+    let old = paths.shared().media().join(format!("Old [{vod:06}].mp4"));
     write(&old, b"video");
     #[cfg(unix)]
     let inode = std::os::unix::fs::MetadataExt::ino(&fs::metadata(&old).unwrap());
@@ -604,7 +613,7 @@ fn a_library_copied_elsewhere_finds_its_files_in_its_own_folders() {
     let before = Paths::new(root.join("before"));
     before.ensure().unwrap();
     let (vod, old_vod, clip, edit) = {
-        let db = settled(Db::open(&before.db()).unwrap());
+        let db = settled(Db::open_in(&before).unwrap());
         let vod = vod_in(&db, "new");
         let old_vod = vod_in(&db, "old");
         let video = before.source_video(vod, "mp4");
@@ -620,7 +629,7 @@ fn a_library_copied_elsewhere_finds_its_files_in_its_own_folders() {
         db.set_edit_render(edit, ClipStatus::Ready, Some(&crate::db::shown(&render)), None, None).unwrap();
         // One as 0.7.1 recorded it, its path in the folder that goes
         // (left by a 0.7.1 run on a library 0.7.2 had opened).
-        let old = before.media().join(format!("Old [{old_vod:06}].webm"));
+        let old = before.shared().media().join(format!("Old [{old_vod:06}].webm"));
         write(&old, b"old video");
         db.conn
             .execute("UPDATE vods SET media_path = ?2 WHERE id = ?1", params![old_vod, crate::db::shown(&old)])
@@ -631,7 +640,7 @@ fn a_library_copied_elsewhere_finds_its_files_in_its_own_folders() {
     copy_folder(&before.root, &after.root);
     fs::remove_dir_all(&before.root).unwrap();
 
-    let db = settled(Db::open(&after.db()).unwrap());
+    let db = settled(Db::open_in(&after).unwrap());
     let there = |p: Option<String>| p.filter(|p| Path::new(p).is_file()).map(text);
     assert_eq!(there(db.media_path(vod).unwrap()).as_deref(), Some("video"));
     assert_eq!(there(db.playable_path(vod).unwrap()).as_deref(), Some("video"));
@@ -643,6 +652,47 @@ fn a_library_copied_elsewhere_finds_its_files_in_its_own_folders() {
     );
 }
 
+/// A moved library whose VODs have folders of their own, files of the same
+/// names in its shared folders, which someone put there: each row's file is
+/// the one in its own folder, and theirs stay as they are (`library.rs`'s
+/// module doc: "one of its name in the shared folder is someone else's").
+#[test]
+fn a_moved_librarys_files_are_not_replaced_by_others_of_their_names() {
+    let root = crate::TempDir::new("moved-names");
+    let before = Paths::new(root.join("before"));
+    before.ensure().unwrap();
+    let (vod, dropped, clip) = {
+        let db = settled(Db::open_in(&before).unwrap());
+        let (vod, dropped) = (vod_in(&db, "v"), vod_in(&db, "dropped"));
+        let clip = db.add_clip(vod, 1.0, 2.0, "c", true).unwrap().id;
+        let files =
+            [before.source_video(vod, "mp4"), before.source_received(dropped, "mp4"), before.clip_file(clip, "mp4")];
+        files.iter().for_each(|file| write(file, b"its own"));
+        let [video, received, cut] = files.map(|file| crate::db::shown(&file));
+        db.set_media_path(vod, Some(&video)).unwrap();
+        db.set_received(dropped, &received).unwrap();
+        db.set_clip_file(clip, 1.0, 2.0, ClipStatus::Ready, Some(&cut), None).unwrap();
+        (vod, dropped, clip)
+    };
+    let after = Paths::new(root.join("after"));
+    copy_folder(&before.root, &after.root);
+    fs::remove_dir_all(&before.root).unwrap();
+    let shared = after.shared();
+    let theirs = [(shared.media(), vod), (shared.received(), dropped), (shared.clips(), clip)]
+        .map(|(folder, id)| folder.join(format!("{id}.mp4")));
+    theirs.iter().for_each(|file| write(file, b"someone's"));
+
+    let db = settled(Db::open_in(&after).unwrap());
+    let own = [after.source_video(vod, "mp4"), after.source_received(dropped, "mp4"), after.clip_file(clip, "mp4")];
+    let named =
+        [db.media_path(vod).unwrap(), db.playable_path(dropped).unwrap(), db.clip(clip).unwrap().unwrap().file_path];
+    assert_eq!(named, own.clone().map(|file| Some(crate::db::shown(&file))));
+    for (own, theirs) in own.iter().zip(&theirs) {
+        assert_eq!(text(own), "its own", "{}", own.display());
+        assert_eq!(text(theirs), "someone's", "{}", theirs.display());
+    }
+}
+
 /// A 0.7.1 library copied, the original kept: its kept video is the
 /// copy's own file, not a link to the original's beside its own
 /// (`library.rs`'s module doc).
@@ -652,15 +702,15 @@ fn a_copied_library_takes_its_own_copy_over_the_others() {
     let before = Paths::new(root.join("before"));
     before.ensure().unwrap();
     let vod = as_071(&before, |db| vod_in(db, "v"));
-    let old = before.media().join(format!("Title [{vod:06}].mp4"));
+    let old = before.shared().media().join(format!("Title [{vod:06}].mp4"));
     write(&old, b"video");
     let sql = "UPDATE vods SET media_path = ?2 WHERE id = ?1";
     rusqlite::Connection::open(before.db()).unwrap().execute(sql, params![vod, crate::db::shown(&old)]).unwrap();
     let after = Paths::new(root.join("after"));
     copy_folder(&before.root, &after.root);
-    let db = settled(Db::open(&after.db()).unwrap());
+    let db = settled(Db::open_in(&after).unwrap());
     assert_eq!(text(db.media_path(vod).unwrap().unwrap()), "video");
-    let left = after.media().join(format!("Title [{vod:06}].mp4"));
+    let left = after.shared().media().join(format!("Title [{vod:06}].mp4"));
     assert!(!left.exists(), "the copy's own file left behind, a second copy of the video");
     assert!(old.exists(), "the original's untouched");
 }
@@ -682,7 +732,7 @@ fn a_file_found_nowhere_is_forgotten_and_a_clip_is_left_to_be_seen_gone() {
     conn.execute("UPDATE renders SET file_path = ?2, status = 'ready' WHERE clip_id = ?1", params![clip, lost])
         .unwrap();
     // A kept video in the library's folder, but not there.
-    let missing = paths.media().join(format!("Missing [{vod:06}].mp4"));
+    let missing = paths.shared().media().join(format!("Missing [{vod:06}].mp4"));
     conn.execute("UPDATE vods SET media_path = ?2 WHERE id = ?1", params![vod, crate::db::shown(&missing)]).unwrap();
     drop(conn);
     let db = settled(Db::open_in(&paths).unwrap());
@@ -729,7 +779,7 @@ fn a_file_found_nowhere_in_a_library_under_a_link_is_forgotten_in_both_columns()
     let paths = Paths::new(root.join("link/lib"));
     paths.ensure().unwrap();
     let vod = as_071(&paths, |db| vod_in(db, "v"));
-    let missing = paths.media().join(format!("Missing [{vod:06}].mp4"));
+    let missing = paths.shared().media().join(format!("Missing [{vod:06}].mp4"));
     let sql = "UPDATE vods SET media_path = ?2 WHERE id = ?1";
     rusqlite::Connection::open(paths.db()).unwrap().execute(sql, params![vod, crate::db::shown(&missing)]).unwrap();
     let db = settled(Db::open_in(&paths).unwrap());
@@ -749,7 +799,7 @@ fn a_file_whose_folder_cannot_be_looked_in_is_not_forgotten() {
     for away in [true, false] {
         let (root, paths) = new_library("settle-away");
         let vod = as_071(&paths, |db| vod_in(db, "v"));
-        let (media, elsewhere) = (paths.media(), root.join("disk/media"));
+        let (media, elsewhere) = (paths.shared().media(), root.join("disk/media"));
         let video = media.join(format!("A talk [{vod:06}].mp4"));
         write(&video, b"video");
         let sql = "UPDATE vods SET media_path = ?2 WHERE id = ?1";
@@ -851,7 +901,8 @@ fn a_crafted_extension_never_names_a_file_outside_the_library() {
     let (root, paths) = new_library("crafted-ext");
     let victim = root.join("victim.txt");
     write(&victim, b"the user's own");
-    let ext = "/../../../victim.txt";
+    // From the work folder, and from a folder of the VOD's own.
+    let (ext, far) = ("/../../../victim.txt", "/../../../../../../victim.txt");
     let (vod, clip, stretch) = {
         let db = settled(Db::open_in(&paths).unwrap());
         let vod = vod_in(&db, "v");
@@ -861,11 +912,11 @@ fn a_crafted_extension_never_names_a_file_outside_the_library() {
         // so settle takes the row for done.
         let built = |p: PathBuf| crate::db::shown(&p);
         let sql = "UPDATE renders SET file_ext = ?2, file_path = ?3, status = 'ready' WHERE clip_id = ?1";
-        db.conn.execute(sql, params![clip, ext, built(paths.clip_file(clip, ext))]).unwrap();
+        db.conn.execute(sql, params![clip, far, built(paths.clip_file(clip, far))]).unwrap();
         db.conn
             .execute(
-                "UPDATE vods SET video_ext = ?2, media_path = ?3, audio_ext = ?2, audio_path = ?4 WHERE id = ?1",
-                params![vod, ext, built(paths.source_video(vod, ext)), built(paths.source_audio(vod, ext))],
+                "UPDATE vods SET video_ext = ?2, media_path = ?3, audio_ext = ?4, audio_path = ?5 WHERE id = ?1",
+                params![vod, far, built(paths.source_video(vod, far)), ext, built(paths.source_audio(vod, ext))],
             )
             .unwrap();
         let sql = "UPDATE stretches SET audio_ext = ?2, audio = ?3 WHERE id = ?1";
@@ -873,7 +924,7 @@ fn a_crafted_extension_never_names_a_file_outside_the_library() {
         (vod, clip, stretch)
     };
     // The crafted library's folders come with it: "<id>." in each.
-    for dir in [paths.clips(), paths.media(), paths.work()] {
+    for dir in [paths.clip_home(clip).clips(), paths.vod_home(vod).media(), paths.work()] {
         fs::create_dir_all(dir.join(format!("{clip}."))).unwrap();
         fs::create_dir_all(dir.join(format!("{vod}."))).unwrap();
     }
@@ -921,7 +972,7 @@ fn a_vods_audio_that_is_its_own_file_or_kept_video_is_left() {
     let (root, paths) = new_library("settle-audio-own");
     let (own, kept) = as_071(&paths, |db| (vod_in(db, "own"), vod_in(db, "kept")));
     let song = root.join("Music/song.mp3");
-    let video = paths.media().join(format!("Talk [{kept:06}].mp4"));
+    let video = paths.shared().media().join(format!("Talk [{kept:06}].mp4"));
     write(&song, b"song");
     write(&video, b"video");
     let conn = rusqlite::Connection::open(paths.db()).unwrap();
@@ -950,7 +1001,7 @@ fn a_vods_audio_that_is_its_own_file_or_kept_video_is_left() {
 fn a_received_file_of_a_moved_library_is_known_by_its_folders_name() {
     let (root, paths) = new_library("settle-received-moved");
     let vod = as_071(&paths, |db| vod_in(db, "received"));
-    write(&paths.received().join("from a zip.mkv"), b"dropped");
+    write(&paths.shared().received().join("from a zip.mkv"), b"dropped");
     let gone = root.join("old home/lib/media/received/from a zip.mkv");
     let sql = "UPDATE vods SET source_path = ?2 WHERE id = ?1";
     rusqlite::Connection::open(paths.db()).unwrap().execute(sql, params![vod, gone.to_string_lossy()]).unwrap();
@@ -971,7 +1022,7 @@ fn a_received_file_still_where_it_arrived_is_found_in_a_moved_library() {
         for taken in [false, true] {
             let (root, paths) = new_library("settle-waiting-moved");
             let db = settled(Db::open_in(&paths).unwrap());
-            let here = paths.received().join(folder).join("Day 6.mp4");
+            let here = paths.shared().received().join(folder).join("Day 6.mp4");
             write(&here, b"dropped");
             let gone = root.join("old home/lib/media/received").join(folder).join("Day 6.mp4");
             let vod = dropped_at(&db, &gone);
@@ -1018,7 +1069,7 @@ fn a_network_path_is_not_looked_at_for_a_received_file() {
         let (_root, paths) = new_library("settle-received-network");
         let db = settled(Db::open_in(&paths).unwrap());
         let vod = vod_in(&db, "theirs");
-        let here = paths.received().join("Day 6.mkv");
+        let here = paths.shared().received().join("Day 6.mkv");
         write(&here, b"another");
         let theirs = format!("{server}media/received/Day 6.mkv");
         db.set_source_path(vod, &theirs).unwrap();
@@ -1029,6 +1080,28 @@ fn a_network_path_is_not_looked_at_for_a_received_file() {
     }
 }
 
+/// A folder no file goes into or out of, as a full disk refuses one, or
+/// Windows one that's open: let go of with this, so the test's can go.
+#[cfg(unix)]
+struct Refusing(PathBuf);
+
+#[cfg(unix)]
+impl Refusing {
+    fn new(folder: PathBuf) -> Self {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o555)).unwrap();
+        Refusing(folder)
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Refusing {
+    fn drop(&mut self) {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o755));
+    }
+}
+
 /// A row whose file can't be moved (a disk full) is left to the next start,
 /// and said: `settle` fails saying how many, the other rows are still
 /// done, and the next start moves it (library.rs, `settle`). A folder that
@@ -1036,20 +1109,12 @@ fn a_network_path_is_not_looked_at_for_a_received_file() {
 #[cfg(unix)]
 #[test]
 fn a_file_that_cannot_be_moved_is_left_to_the_next_start_and_said() {
-    use std::os::unix::fs::PermissionsExt;
-    /// Lets the folder be written again, so the test's folder can go.
-    struct Refusing(PathBuf);
-    impl Drop for Refusing {
-        fn drop(&mut self) {
-            let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o755));
-        }
-    }
     let (_root, paths) = new_library("settle-refused");
     let (vod, stretch) = as_071(&paths, |db| {
         let vod = vod_in(db, "v");
         (vod, db.request(vod, 10.0, Some(20.0)).unwrap().id)
     });
-    let video = paths.media().join(format!("Old [{vod:06}].mp4"));
+    let video = paths.shared().media().join(format!("Old [{vod:06}].mp4"));
     let section = paths.work().join(format!("{vod}.s{stretch}.mka"));
     write(&video, b"video");
     write(&section, b"section");
@@ -1058,8 +1123,7 @@ fn a_file_that_cannot_be_moved_is_left_to_the_next_start_and_said() {
     conn.execute("UPDATE stretches SET audio = ?2 WHERE id = ?1", params![stretch, section.to_string_lossy()]).unwrap();
     drop(conn);
     let db = Db::open_in(&paths).unwrap();
-    let refusing = Refusing(paths.media());
-    fs::set_permissions(paths.media(), fs::Permissions::from_mode(0o555)).unwrap();
+    let refusing = Refusing::new(paths.shared().media());
     let said = settle(&db).unwrap_err().to_string();
     assert_eq!(said, "1 not moved, left for the next start");
     assert_eq!(text(&video), "video", "left where it was");
@@ -1158,8 +1222,8 @@ fn a_link_in_the_library_to_the_users_file_is_not_taken_in() {
     let vod = as_071(&paths, |db| vod_in(db, "v"));
     let private = root.join("Documents/talk.mp4");
     write(&private, b"private");
-    fs::create_dir_all(paths.media()).unwrap();
-    std::os::unix::fs::symlink(&private, paths.media().join("Talk.mp4")).unwrap();
+    fs::create_dir_all(paths.shared().media()).unwrap();
+    std::os::unix::fs::symlink(&private, paths.shared().media().join("Talk.mp4")).unwrap();
     // A row from a library that has moved: its folder isn't here.
     let named = root.join("old home/lib/media/Talk.mp4");
     let sql = "UPDATE vods SET media_path = ?2 WHERE id = ?1";
@@ -1184,10 +1248,13 @@ fn a_received_file_whose_two_paths_are_one_name_stays() {
     let (_root, paths) = new_library("settle-one-name");
     let db = settled(Db::open_in(&paths).unwrap());
     let vod = vod_in(&db, "v");
+    // As one received before 0.7.5 has it: no folder of its own.
+    db.conn.execute("UPDATE vods SET folder = NULL WHERE id = ?1", [vod]).unwrap();
+    paths.set_vod_home(vod, None);
     let kept = paths.source_received(vod, "mp4");
     write(&kept, b"dropped");
     let _ = fs::remove_dir_all(paths.received_incoming());
-    std::os::unix::fs::symlink(paths.received(), paths.received_incoming()).unwrap();
+    std::os::unix::fs::symlink(paths.shared().received(), paths.received_incoming()).unwrap();
     let named = paths.received_incoming().join(kept.file_name().unwrap());
     db.set_source_path(vod, &named.to_string_lossy()).unwrap();
     let db = settled(db);
@@ -1204,7 +1271,7 @@ fn a_file_outside_the_library_named_like_a_received_one_stays_where_it_is() {
     let (root, paths) = new_library("settle-not-received");
     let ours = ["a.mkv", "b.mkv", "c.mkv"];
     for name in ours {
-        write(&paths.received().join(name), b"ours");
+        write(&paths.shared().received().join(name), b"ours");
     }
     let wrong_parent = root.join("home/lib/media/other/a.mkv");
     let wrong_grandparent = root.join("home/lib/data/received/b.mkv");
@@ -1224,7 +1291,259 @@ fn a_file_outside_the_library_named_like_a_received_one_stays_where_it_is() {
         assert_eq!((v.source_path, v.received), (Some(path.to_string_lossy().into_owned()), false), "{path:?}");
     }
     for name in ours {
-        assert_eq!(text(paths.received().join(name)), "ours", "{name} taken as another's");
+        assert_eq!(text(paths.shared().received().join(name)), "ours", "{name} taken as another's");
     }
     assert_eq!(text(&still_there), "theirs");
+}
+
+/// A VOD with a folder of its own and a clip of it, once 0.7.3 was opened on
+/// their library: it moves the video and the clip to the shared folders,
+/// where it builds them, and records them there. Their ids, and the two
+/// files, each holding the name of the column it's recorded in.
+fn moved_in_073(paths: &Paths) -> (i64, i64, [PathBuf; 2]) {
+    let (vod, clip) = {
+        let db = settled(Db::open_in(paths).unwrap());
+        let vod = vod_in(&db, "v");
+        let clip = db.add_clip(vod, 1.0, 2.0, "c", true).unwrap().id;
+        db.set_media_path(vod, Some(&crate::db::shown(&paths.source_video(vod, "mp4")))).unwrap();
+        let file = crate::db::shown(&paths.clip_file(clip, "mp4"));
+        db.set_clip_file(clip, 1.0, 2.0, ClipStatus::Ready, Some(&file), None).unwrap();
+        (vod, clip)
+    };
+    assert_ne!(paths.vod_home(vod), paths.shared());
+    let files = [paths.shared().media().join(format!("{vod}.mp4")), paths.shared().clips().join(format!("{clip}.mp4"))];
+    let conn = rusqlite::Connection::open(paths.db()).unwrap();
+    let sql = ["UPDATE vods SET media_path = ?2 WHERE id = ?1", "UPDATE renders SET file_path = ?2 WHERE clip_id = ?1"];
+    for ((file, sql), (id, column)) in files.iter().zip(sql).zip([(vod, "media_path"), (clip, "file_path")]) {
+        write(file, column.as_bytes());
+        conn.execute(sql, params![id, crate::db::shown(file)]).unwrap();
+    }
+    (vod, clip, files)
+}
+
+/// The files `moved_in_073` moved, back in the VOD's own folder.
+fn are_back(db: &Db, paths: &Paths, (vod, clip, theirs): &(i64, i64, [PathBuf; 2])) {
+    let ours = [paths.source_video(*vod, "mp4"), paths.clip_file(*clip, "mp4")];
+    assert_eq!(ours.each_ref().map(text), ["media_path", "file_path"]);
+    assert!(theirs.iter().all(|file| !file.exists()), "left in the shared folders");
+    let ours = ours.map(|file| Some(crate::db::shown(&file)));
+    assert_eq!([db.media_path(*vod).unwrap(), db.clip(*clip).unwrap().unwrap().file_path], ours);
+    let recorded = [("vods", "media_path", *vod), ("renders", "file_path", *clip)];
+    assert_eq!(recorded.map(|(table, column, id)| old_column(paths, table, column, id)), ours);
+}
+
+/// 0.7.3, opened on this library (it knows nothing of `vods.folder`, nor of
+/// the mark that keeps later versions out), moves a VOD's video and clip to
+/// the shared folders; the next start here has them back in the VOD's own
+/// folder. A received file it leaves, taking it for the user's own
+/// (`library.rs`'s module doc).
+#[test]
+fn a_vods_files_073_moved_to_the_shared_folders_come_back_to_its_own() {
+    let (_root, paths) = new_library("settle-from-073");
+    let moved = moved_in_073(&paths);
+    let db = settled(Db::open_in(&paths).unwrap());
+    are_back(&db, &paths, &moved);
+}
+
+/// Those that can't be moved back yet (another program has them open) are
+/// where 0.7.3 left them, for the player and the clip bar too, which would
+/// let go of a clip whose file it takes for gone; the next start moves them
+/// (db.rs `moved_or_built`).
+#[cfg(unix)]
+#[test]
+fn a_file_that_cannot_be_moved_back_is_where_073_left_it() {
+    let (_root, paths) = new_library("settle-from-073-refused");
+    let moved = moved_in_073(&paths);
+    let (vod, clip, theirs) = &moved;
+    let db = Db::open_in(&paths).unwrap();
+    let refusing = [paths.shared().media(), paths.shared().clips()].map(Refusing::new);
+    assert!(settle(&db).is_err(), "moved after all");
+    let named =
+        [db.media_path(*vod).unwrap(), db.playable_path(*vod).unwrap(), db.clip(*clip).unwrap().unwrap().file_path];
+    let [video, cut] = theirs.each_ref().map(|file| Some(crate::db::shown(file)));
+    assert_eq!(named, [video.clone(), video, cut]);
+    drop(refusing);
+    are_back(&settled(db), &paths, &moved);
+}
+
+/// A kept video that can't be moved back is still the VOD's once its row has
+/// let go of it, deleted or its VOD removed: it's deleted where 0.7.3 left it
+/// as soon as it can be, at whichever start that is (db.rs
+/// `VideoLeft::Moved`).
+#[cfg(unix)]
+#[test]
+fn a_video_that_cannot_be_moved_back_is_deleted_where_073_left_it() {
+    let forget: [fn(&Db, i64); 2] =
+        [|db, vod| db.set_media_path(vod, None).unwrap(), |db, vod| db.set_gone(vod).unwrap()];
+    for forget in forget {
+        let (_root, paths) = new_library("settle-from-073-deleted");
+        let (vod, _, [video, _]) = moved_in_073(&paths);
+        let db = Db::open_in(&paths).unwrap();
+        let refusing = Refusing::new(paths.shared().media());
+        assert!(settle(&db).is_err(), "moved after all");
+        for _ in 0..2 {
+            // Again, as an erasure begun again does.
+            forget(&db, vod);
+            assert!(crate::pipeline::remove_media(&db, &paths, vod).unwrap(), "said to be gone");
+        }
+        assert_eq!(text(&video), "media_path");
+        drop(refusing);
+        let db = settled(db);
+        assert_eq!(db.media_path(vod).unwrap(), None, "it has it again");
+        assert!(!crate::pipeline::remove_media(&db, &paths, vod).unwrap());
+        assert!(!video.exists(), "left in the shared folder");
+        assert!(!paths.source_video(vod, "mp4").exists(), "moved to its own");
+        assert_eq!(db.video_left(vod).unwrap(), None);
+    }
+}
+
+/// So is one 0.7.1 kept, which that named for its title.
+#[cfg(unix)]
+#[test]
+fn a_video_that_cannot_be_moved_is_deleted_under_the_name_071_gave_it() {
+    let (_root, paths) = new_library("settle-071-deleted");
+    let vod = as_071(&paths, |db| vod_in(db, "v"));
+    let video = paths.shared().media().join(format!("Old [{vod:06}].mp4"));
+    write(&video, b"kept");
+    let sql = "UPDATE vods SET media_path = ?2 WHERE id = ?1";
+    rusqlite::Connection::open(paths.db()).unwrap().execute(sql, params![vod, crate::db::shown(&video)]).unwrap();
+    let db = Db::open_in(&paths).unwrap();
+    let refusing = Refusing::new(paths.shared().media());
+    assert!(settle(&db).is_err(), "moved after all");
+    db.set_gone(vod).unwrap();
+    drop(refusing);
+    assert!(!crate::pipeline::remove_media(&db, &paths, vod).unwrap());
+    assert!(!video.exists(), "left in the shared folder");
+}
+
+/// Downloaded again, a VOD's video takes the place of one still being
+/// deleted, wherever that is: while it can't be deleted the download is
+/// refused, or nothing would know of it any more (pipeline.rs `claim_media`).
+#[cfg(unix)]
+#[test]
+fn a_video_kept_again_waits_for_the_one_073_left() {
+    let (_root, paths) = new_library("settle-from-073-again");
+    let (vod, _, [video, _]) = moved_in_073(&paths);
+    let db = Db::open_in(&paths).unwrap();
+    let refusing = Refusing::new(paths.shared().media());
+    assert!(settle(&db).is_err(), "moved after all");
+    db.set_media_path(vod, None).unwrap();
+    assert!(crate::pipeline::claim_media(&db, &paths, vod, None).is_err());
+    assert!(db.video_left(vod).unwrap().is_some(), "forgotten");
+    drop(refusing);
+    crate::pipeline::claim_media(&db, &paths, vod, None).unwrap();
+    assert!(!video.exists(), "left in the shared folder");
+}
+
+/// A file of someone's with a VOD's or a clip's name in the shared folder,
+/// which 0.7.3 took for the row's own, as it looks nowhere else (a library
+/// moved, then opened there first), doesn't replace the one in the row's own
+/// folder, and stays where it is (`library.rs`, `settle_file`).
+#[test]
+fn a_file_073_took_for_a_rows_own_does_not_replace_it() {
+    let (_root, paths) = new_library("settle-from-073-theirs");
+    let (vod, clip, theirs) = moved_in_073(&paths);
+    let own = [paths.source_video(vod, "mp4"), paths.clip_file(clip, "mp4")];
+    own.iter().for_each(|file| write(file, b"its own"));
+    let db = settled(Db::open_in(&paths).unwrap());
+    assert_eq!(own.each_ref().map(text), ["its own"; 2]);
+    assert_eq!(theirs.each_ref().map(text), ["media_path", "file_path"]);
+    let named = [db.media_path(vod).unwrap(), db.clip(clip).unwrap().unwrap().file_path];
+    assert_eq!(named, own.map(|file| Some(crate::db::shown(&file))));
+}
+
+/// A VOD received from another app's drop, with its picture, in a folder of
+/// its own; then deleted from the library as 0.7.3 does it: its row goes,
+/// and its files are looked for in the shared folders alone. Its id, and the
+/// two files.
+fn removed_in_073(paths: &Paths) -> (i64, [PathBuf; 2]) {
+    let (vod, files) = {
+        let db = settled(Db::open_in(paths).unwrap());
+        let vod = vod_in(&db, "v");
+        let received = paths.source_received(vod, "mp4");
+        db.set_received(vod, &crate::db::shown(&received)).unwrap();
+        (vod, [received, paths.vod_home(vod).thumbs().join(format!("{vod}-5.jpg"))])
+    };
+    assert_ne!(paths.vod_home(vod), paths.shared());
+    files.iter().for_each(|file| write(file, b"its"));
+    let conn = rusqlite::Connection::open(paths.db()).unwrap();
+    conn.execute("DELETE FROM vods WHERE id = ?1", [vod]).unwrap();
+    // The next start knows the homes of the rows there are.
+    paths.forget_homes();
+    (vod, files)
+}
+
+/// 0.7.3, opened on this library, leaves the received file and the picture
+/// of a VOD removed there, which it doesn't find in the VOD's own folder:
+/// the next start here deletes them (`finish_removed`), and the folder,
+/// whose name says which VOD it was. A file someone put beside them stays.
+#[test]
+fn what_073_leaves_of_a_vod_removed_there_goes_at_the_next_start() {
+    let (_root, paths) = new_library("removed-in-073");
+    let (_, files) = removed_in_073(&paths);
+    let db = settled(Db::open_in(&paths).unwrap());
+    finish_removed(&db).unwrap();
+    for file in &files {
+        assert!(!file.exists(), "{} left", file.display());
+    }
+    assert!(!files[0].ancestors().nth(3).unwrap().exists(), "its folder left");
+    assert!(db.removed_vods().unwrap().is_empty(), "still noted");
+    drop(db);
+
+    let (_root, paths) = new_library("removed-in-073-beside");
+    let (_, files) = removed_in_073(&paths);
+    let theirs = files.clone().map(|file| file.with_file_name("wedding.mp4"));
+    theirs.iter().for_each(|file| write(file, b"theirs"));
+    finish_removed(&settled(Db::open_in(&paths).unwrap())).unwrap();
+    assert!(files.iter().all(|file| !file.exists()) && theirs.iter().all(|file| text(file) == "theirs"));
+}
+
+/// A kept video a power cut put back once its VOD was removed (the rename
+/// undone, the row's deletion not) goes at the next start too, by what the
+/// VOD's row said it had; one the row never said it had stays, as someone
+/// may have put it there (`finish_removed`).
+#[test]
+fn a_removed_vods_video_back_after_a_power_cut_goes_at_the_next_start() {
+    let (_root, paths) = new_library("removed-power-cut");
+    let db = settled(Db::open_in(&paths).unwrap());
+    let (had, never_had) = (vod_in(&db, "a"), vod_in(&db, "b"));
+    let [video, theirs] = [had, never_had].map(|vod| paths.source_video(vod, "mp4"));
+    db.set_media_path(had, Some(&crate::db::shown(&video))).unwrap();
+    db.delete_vod(had).unwrap();
+    db.delete_vod(never_had).unwrap();
+    write(&video, b"back");
+    write(&theirs, b"theirs");
+    finish_removed(&db).unwrap();
+    assert!(!video.exists(), "the removed VOD's video stayed");
+    assert_eq!(text(&theirs), "theirs");
+}
+
+/// A removed VOD's file that another VOD was added from is that one's now,
+/// the user's own, and stays (`pipeline::added_from`).
+#[test]
+fn a_removed_vods_file_another_vod_was_added_from_stays() {
+    let (_root, paths) = new_library("removed-added-from");
+    let (_, [received, picture]) = removed_in_073(&paths);
+    let db = settled(Db::open_in(&paths).unwrap());
+    let other = vod_in(&db, "other");
+    db.set_source_path(other, &crate::db::shown(&received)).unwrap();
+    finish_removed(&db).unwrap();
+    assert_eq!(text(&received), "its");
+    assert!(!picture.exists(), "its picture stayed");
+}
+
+/// Nothing is deleted through a link in place of the VOD's folder, a file of
+/// the user's named as the app's is among what it leads to
+/// (`finish_removed`).
+#[cfg(unix)]
+#[test]
+fn a_removed_vods_files_are_not_deleted_through_a_link() {
+    let (root, paths) = new_library("removed-link");
+    let (vod, [received, _]) = removed_in_073(&paths);
+    let home = received.ancestors().nth(3).unwrap().to_path_buf();
+    let elsewhere = root.join("elsewhere");
+    fs::rename(&home, &elsewhere).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, &home).unwrap();
+    finish_removed(&settled(Db::open_in(&paths).unwrap())).unwrap();
+    assert_eq!(text(elsewhere.join("media").join("received").join(format!("{vod}.mp4"))), "its");
 }

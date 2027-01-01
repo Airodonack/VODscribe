@@ -751,9 +751,9 @@ fn is_back(app: &TestApp, id: i64, held: &[u8]) {
     assert!(file == held, "not the file it had");
 }
 
-/// How many files and folders the clips folder has.
+/// How many files and folders there are among the clips' files.
 fn in_clips_folder(app: &TestApp) -> usize {
-    std::fs::read_dir(app.paths().clips()).into_iter().flatten().count()
+    app.in_homes(vodscribe_core::homes::Home::clips).len()
 }
 
 /// A new edit goes with the undo of what it was made for though the video of a

@@ -7,7 +7,15 @@ import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
 import { MINUTE, until } from "../lib/app.mjs";
-import { clipsDir, dataDirs, keptVideo } from "../lib/data.mjs";
+import { dataDirs, sharedHome } from "../lib/data.mjs";
+
+/** Files of the old library's, in the local data: a VOD's kept video and a
+ *  clip's file, named for their ids as the library keeps them. Of a VOD added
+ *  before each had a folder of its own, and of one with its own (`Paths::vod_home`). */
+const FILES = ["", path.join("sources", "twitch.tv", "v2901646294")].flatMap((home) => [
+  path.join(home, "media", "1.mp4"),
+  path.join(home, "clips", "1.mp4"),
+]);
 
 const DAMAGED = "This is not a SQLite database: the library's file, damaged.\n".repeat(100);
 
@@ -21,12 +29,11 @@ export default {
   before() {
     mkdirSync(dataDirs()[0], { recursive: true });
     writeFileSync(path.join(dataDirs()[0], "library.sqlite"), DAMAGED);
-    // A VOD's kept video, named for its id as the library keeps them.
-    mkdirSync(path.dirname(keptVideo(1, "mp4")), { recursive: true });
-    writeFileSync(keptVideo(1, "mp4"), "a kept video");
-    // And a clip's file, named for its id in the same way.
-    mkdirSync(clipsDir(), { recursive: true });
-    writeFileSync(path.join(clipsDir(), "1.mp4"), "a clip");
+    for (const file of FILES) {
+      const at = path.join(sharedHome(), file);
+      mkdirSync(path.dirname(at), { recursive: true });
+      writeFileSync(at, "a video");
+    }
   },
   async run(app, ctx) {
     await until(
@@ -50,16 +57,13 @@ export default {
     if ((await app.invoke("list_vods")).length !== 0) throw new Error("the new library isn't empty");
     const kept = readdirSync(dir).filter((f) => f.startsWith("library-broken-"));
     if (kept.length !== 1) throw new Error(`after the restart, the old library is: ${JSON.stringify(kept)}`);
-    // Its video went with it, where the new library's own VOD 1 can't take its place.
-    if (!existsSync(path.join(dataDirs().at(-1), kept[0], "media", "1.mp4")))
-      throw new Error(
-        `the old library's kept video is gone; ${kept[0]} has ${readdirSync(path.join(dataDirs().at(-1), kept[0])).join(", ")}`,
-      );
-    if (existsSync(keptVideo(1, "mp4"))) throw new Error("the old library's kept video was left in the new one");
-    if (!existsSync(path.join(dataDirs().at(-1), kept[0], "clips", "1.mp4")))
-      throw new Error(
-        `the old library's clip is gone; ${kept[0]} has ${readdirSync(path.join(dataDirs().at(-1), kept[0])).join(", ")}`,
-      );
-    if (existsSync(path.join(clipsDir(), "1.mp4"))) throw new Error("the old library's clip was left in the new one");
+    // Its files went with it, where the new library's own VOD 1 can't take their place.
+    const old = path.join(sharedHome(), kept[0]);
+    for (const file of FILES) {
+      if (!existsSync(path.join(old, file)))
+        throw new Error(`the old library's ${file} is gone; ${kept[0]} has ${readdirSync(old).join(", ")}`);
+      if (existsSync(path.join(sharedHome(), file)))
+        throw new Error(`the old library's ${file} was left in the new one`);
+    }
   },
 };

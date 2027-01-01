@@ -32,7 +32,7 @@ import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
 import { MINUTE, resizeInner, SAVED, until } from "../lib/app.mjs";
-import { dataDirs } from "../lib/data.mjs";
+import { sharedHome, vodHome } from "../lib/data.mjs";
 import { videos } from "../lib/fixtures.mjs";
 import * as os from "../lib/os.mjs";
 
@@ -57,7 +57,8 @@ export default {
     const work = path.join(ctx.out, "drop-virtual");
     rmSync(work, { recursive: true, force: true });
     mkdirSync(work, { recursive: true });
-    const received = path.join(dataDirs().at(-1), "media", "received");
+    // Where files dropped are written till their VODs are added.
+    const received = path.join(sharedHome(), "media", "received");
     await app.toLibrary();
     await listenToJobs(app);
     let giver = null;
@@ -78,6 +79,9 @@ export default {
     }
   },
 };
+
+/** The folder of VOD `id`'s own where the file received for it is kept (`Home::received`). */
+const receivedOf = (id) => path.join(vodHome(id), "media", "received");
 
 /** What's in the received files' folder `received`, and in its `arriving`,
  *  where they're written till they're added (receive.rs `make_incoming`). */
@@ -225,21 +229,22 @@ function waitForVideo(app, name) {
 }
 
 /**
- * VOD `id`, received, once its file is in `received`: it's added where it
+ * VOD `id`, received, once its file is in its own folder: it's added where it
  * arrived, and its row told once it's in its place (`vods::add_local`).
  */
-function keptIn(app, id, received) {
+function keptIn(app, id) {
+  const own = receivedOf(id);
   let at;
   return until(
     "the file received in its place",
     async () => {
       const vod = (await app.invoke("list_vods")).find((v) => v.id === id);
       at = vod?.source_path ?? "";
-      return path.dirname(at).toLowerCase() === received.toLowerCase() && vod;
+      return path.dirname(at).toLowerCase() === own.toLowerCase() && vod;
     },
     SAVED,
   ).catch((e) => {
-    throw new Error(`it isn't kept in ${received}: ${at} (${e.message})`);
+    throw new Error(`it isn't kept in ${own}: ${at} (${e.message})`);
   });
 }
 
@@ -258,7 +263,7 @@ async function receivedIntoLibrary(app, ctx, received) {
     throw e;
   });
   ctx.log("it opened once received");
-  const vod = await keptIn(app, id, received);
+  const vod = await keptIn(app, id);
   ctx.log(`kept as ${vod.source_path}`);
   if (!existsSync(vod.source_path)) throw new Error(`${vod.source_path} isn't there`);
   // Named for its VOD (`Paths::source_received`), so a library moved finds it.
@@ -277,9 +282,11 @@ async function receivedIntoLibrary(app, ctx, received) {
   if (!kinds.includes(`receive:${NAME}`)) throw new Error(`no "Receiving" job was listed: ${kinds.join(", ")}`);
   await until("the job's gone", async () => (await app.invoke("list_jobs")).length === 0, SAVED);
   // Part files, and (Linux) the hidden folder an archive manager saves into first.
-  const leftovers = () => inReceived(received).filter((f) => f.endsWith(".part") || f.startsWith(".dragndrop-"));
+  const own = receivedOf(id);
+  const leftovers = () =>
+    [...inReceived(received), ...readdirSync(own)].filter((f) => f.endsWith(".part") || f.startsWith(".dragndrop-"));
   await until("nothing left beside the video", () => leftovers().length === 0, SAVED).catch(() => {
-    throw new Error(`left in ${received}: ${leftovers().join(", ")}`);
+    throw new Error(`left in ${received} or ${own}: ${leftovers().join(", ")}`);
   });
 }
 
@@ -314,7 +321,7 @@ async function promiseAndFile(app, ctx, work, received) {
     offered(app, ctx);
     if (got.file.source_path !== plain)
       throw new Error(`the plain file isn't played where it is: ${got.file.source_path}`);
-    await keptIn(app, got.promised.id, received);
+    await keptIn(app, got.promised.id);
     ctx.log("a promise and a plain file dragged together: both came in");
     await until("the job's gone", async () => (await app.invoke("list_jobs")).length === 0, SAVED);
   } finally {

@@ -135,7 +135,7 @@ const READ_AGAIN: Duration = Duration::from_secs(5 * 60);
 pub(crate) async fn peaks(app: AppHandle, state: State<'_, AppState>, id: i64) -> CmdResult<tauri::ipc::Response> {
     let handle = app.clone();
     let read = move || read_peaks(&handle, id).inspect_err(|e| eprintln!("VOD {id}: read its waveform: {e:#}"));
-    let Some(levels) = peaks::load(&state.paths.peaks(), id) else {
+    let Some(levels) = peaks::load(&state.paths.vod_home(id).peaks(), id) else {
         let levels = tauri::async_runtime::spawn_blocking(read).await.map_err(err)?.map_err(err)?;
         return Ok(tauri::ipc::Response::new(levels));
     };
@@ -155,7 +155,7 @@ pub(crate) async fn peaks(app: AppHandle, state: State<'_, AppState>, id: i64) -
 /// file's drive may be slow to answer, or away.)
 fn read_peaks(app: &AppHandle, id: i64) -> Result<Vec<u8>> {
     let state = app.state::<AppState>();
-    let dir = state.paths.peaks();
+    let dir = state.paths.vod_home(id).peaks();
     let file = playable_file(&state.db.lock().unwrap(), id).map(PathBuf::from);
     let (Some(file), Some(ffmpeg)) = (file, tools::find_ffmpeg(&state.paths.bin())) else {
         return Ok(Vec::new());

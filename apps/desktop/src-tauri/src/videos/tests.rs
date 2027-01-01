@@ -86,10 +86,10 @@ fn parts(app: &TestApp, id: i64) -> Vec<std::path::PathBuf> {
     vodscribe_core::fetch::part_files(&app.paths().source_video_stem(id)).into_iter().map(|(p, _)| p).collect()
 }
 
-/// Whether VOD `id` has a file of its own in the kept videos' folder.
+/// Whether VOD `id` has a file of its own where its kept video goes.
 fn has_files(app: &TestApp, id: i64) -> bool {
     let stem = id.to_string();
-    let Ok(entries) = std::fs::read_dir(app.paths().media()) else { return false };
+    let Ok(entries) = std::fs::read_dir(app.paths().vod_home(id).media()) else { return false };
     entries.flatten().any(|e| e.file_name().to_string_lossy().split('.').next() == Some(stem.as_str()))
 }
 
@@ -99,7 +99,7 @@ fn has_files(app: &TestApp, id: i64) -> bool {
 /// kept videos' folder, the VOD then saying it has it; the page hears the
 /// download start, then end with no error (videos.rs, its module doc:
 /// "Downloading a VOD's whole video to this computer, on request … Kept
-/// like other sites' videos, in `Paths::media`"; videos.rs `keep_video`:
+/// like other sites' videos (`Paths::source_video`)"; videos.rs `keep_video`:
 /// "Queues the download of VOD `id`'s whole video"; videos.rs
 /// `VideoProgress`: "`progress` is None once it's over").
 #[test]
@@ -111,7 +111,10 @@ fn keep_video_downloads_a_site_vods_whole_video_and_keeps_it() {
     let ended = over(&app, vod.id);
     assert_eq!(ended["error"], Value::Null, "{ended}");
     let file = app.db().media_path(vod.id).unwrap().expect("its video recorded");
-    assert!(Path::new(&file).starts_with(app.paths().media()), "kept outside the videos' folder: {file}");
+    assert!(
+        Path::new(&file).starts_with(app.paths().vod_home(vod.id).media()),
+        "kept outside the videos' folder: {file}"
+    );
     let media = Media::read(Path::new(&file)).expect("its video");
     assert!(near(media.duration, 60.0), "not all of it: {}", media.duration);
     assert_eq!(media.cut_from, Some((vod.info.url.clone(), 0.0)));
@@ -293,10 +296,9 @@ fn a_video_that_came_as_a_section_is_kept_as_an_mp4_and_the_section_goes() {
     assert_eq!(media.container, "mp4");
     assert!(near(media.duration, 60.0), "not all of it: {}", media.duration);
     let section = vodscribe_core::footage::section_stem(vod.id, 0.0, 60.0);
-    let footage: Vec<_> = std::fs::read_dir(app.paths().source_footage())
-        .map(|d| d.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect())
-        .unwrap_or_default();
-    assert!(!footage.iter().any(|name| name.starts_with(&section)), "its section stays: {footage:?}");
+    let footage = app.in_homes(|home| home.footage());
+    let of_it = |file: &std::path::PathBuf| file.file_name().unwrap().to_string_lossy().starts_with(&section);
+    assert!(!footage.iter().any(of_it), "its section stays: {footage:?}");
 }
 
 /// Play, or Download video, downloads the video of a VOD a clip has all of
@@ -394,7 +396,7 @@ fn delete_fetched_video_leaves_the_section_a_video_is_being_kept_from() {
     keep(&app, vod.id).unwrap();
     copying.reached();
     app.invoke("clear_footage", json!({})).unwrap();
-    let left = vodscribe_core::footage::sections(&app.paths().source_footage(), vod.id).len();
+    let left = vodscribe_core::footage::sections(&app.paths().vod_home(vod.id).footage(), vod.id).len();
     copying.open();
     assert_eq!(over(&app, vod.id)["error"], Value::Null);
     assert_eq!(left, 1, "the section went as it was read");
@@ -471,7 +473,7 @@ fn a_sites_video_in_a_format_this_computer_does_not_play_is_downloaded_once() {
     assert!(!app.db().vod(vod.id).unwrap().unwrap().media);
     assert!(!has_files(&app, vod.id), "its download left behind");
     let hour = std::time::Duration::from_secs(3600);
-    let gone = vodscribe_core::footage::tidy(&app.paths().source_footage(), hour, u64::MAX, |_| false);
+    let gone = vodscribe_core::footage::tidy(&app.paths().vod_home(vod.id).footage(), hour, u64::MAX, |_| false);
     assert_eq!(gone.len(), 1, "its section stays");
 }
 
@@ -498,7 +500,7 @@ fn a_section_an_edit_downloaded_stays_its_own_though_it_does_not_play_here() {
     assert!(over(&app, vod.id)["error"].is_string(), "no error told");
     let told = progress_of(&app, vod.id);
     assert!(told.iter().any(|p| p["progress"].is_number() && p["streamed"] == false), "not tried whole: {told:?}");
-    let sections = vodscribe_core::footage::sections(&app.paths().source_footage(), vod.id);
+    let sections = vodscribe_core::footage::sections(&app.paths().vod_home(vod.id).footage(), vod.id);
     assert_eq!(sections.len(), 1, "the edit's footage went");
 }
 
@@ -674,7 +676,7 @@ fn a_download_stopped_while_waiting_takes_its_vods_untracked_files() {
     let first = a_youtube_vod(&app);
     let next = app.add_site_vod("twitch", "2901646294", "Day 4", 60.0);
     let left = app.paths().source_video(next.id, "mp4");
-    std::fs::create_dir_all(app.paths().media()).unwrap();
+    std::fs::create_dir_all(left.parent().unwrap()).unwrap();
     std::fs::write(&left, b"video").unwrap();
     for path in [Some(&*left.to_string_lossy()), None] {
         app.db().set_media_path(next.id, path).unwrap();
@@ -720,7 +722,8 @@ fn a_kept_video_that_was_away_is_the_vods_again_once_back() {
     keep(&app, vod.id).unwrap();
     over(&app, vod.id);
     let media = |app: &TestApp| app.invoke("list_vods", json!({})).unwrap()[0]["media"].clone();
-    let (folder, away) = (app.paths().media(), app.paths().media().with_extension("away"));
+    let folder = app.paths().vod_home(vod.id).media();
+    let away = folder.with_extension("away");
     std::fs::rename(&folder, &away).unwrap();
     app.invoke("media_url", json!({ "id": vod.id })).unwrap_err();
     assert_eq!(media(&app), json!(false));
@@ -742,7 +745,7 @@ fn a_missing_video_asked_for_again_is_the_vods_till_another_is_in() {
         over(&app, vod.id);
         let media = || app.invoke("list_vods", json!({})).unwrap()[0]["media"].clone();
         let file = app.paths().source_video(vod.id, "mp4");
-        let away = app.paths().media().with_file_name("away.mp4");
+        let away = app.paths().vod_home(vod.id).media().with_file_name("away.mp4");
         std::fs::rename(&file, &away).unwrap();
         let begun = Gate::new();
         if ends == "refused" {
@@ -845,7 +848,7 @@ fn a_deleted_video_that_was_open_goes_a_moment_later() {
         keep(&app, vod.id).unwrap();
         over(&app, vod.id);
         let file = app.db().media_path(vod.id).unwrap().expect("its video recorded");
-        let media = app.paths().media();
+        let media = app.paths().vod_home(vod.id).media();
         let mode = |m| std::fs::set_permissions(&media, std::fs::Permissions::from_mode(m)).unwrap();
         mode(0o555);
         let answer = app.invoke(ask, json!({ "id": vod.id }));
@@ -893,7 +896,7 @@ fn a_video_on_a_disk_thats_away_isnt_forgotten_with_what_edits_use_of_it() {
         keep(&app, vod.id).unwrap();
         kept(&app, vod.id);
         app.yt_dlp.refuses(&vod.info.url);
-        let folder = app.paths().media();
+        let folder = app.paths().vod_home(vod.id).media();
         let away = folder.with_extension("away");
         std::fs::rename(&folder, &away).unwrap();
         if mounted {
@@ -968,7 +971,7 @@ fn delete_all_videos_deletes_the_parts_a_download_left() {
     let app = TestApp::new();
     let vod = a_youtube_vod(&app);
     let part = std::path::PathBuf::from(format!("{}.part", app.paths().source_video(vod.id, "mp4").display()));
-    std::fs::create_dir_all(app.paths().media()).unwrap();
+    std::fs::create_dir_all(part.parent().unwrap()).unwrap();
     std::fs::write(&part, b"half").unwrap();
     assert_eq!(app.invoke("delete_all_videos", json!({})), Ok(json!({ "stopping": 0, "coming": 0, "unkept": 0 })));
     assert!(!part.exists(), "its parts stay");
@@ -1188,8 +1191,8 @@ fn a_downloads_end_is_told_before_its_video_can_be_asked_for_again() {
 /// Waits till transcribing all of VOD `id` has been passed over, another at
 /// its video's file, or has some of the video in.
 fn transcription_waits_or_downloads(app: &TestApp, id: i64) {
-    let media = app.paths().media();
-    let waits = |(m, v, w): &(PathBuf, i64, Writer)| *m == media && *v == id && *w == Writer::Transcription;
+    let library = app.paths().local;
+    let waits = |(l, v, w): &(PathBuf, i64, Writer)| *l == library && *v == id && *w == Writer::Transcription;
     eventually("the transcription waits, or downloads", || {
         turns().passed.iter().any(waits) || !parts(app, id).is_empty()
     });
@@ -1288,6 +1291,7 @@ fn a_waiting_download_stopped_is_deleted_with_the_app_going_on() {
     keep(&app, first.id).unwrap();
     begun.reached();
     keep(&app, vod.id).unwrap();
+    std::fs::create_dir_all(app.paths().vod_home(vod.id).media()).unwrap();
     std::fs::write(app.paths().source_video(vod.id, "mp4.part"), b"half").unwrap();
     app.holds_video_deletes(&deleting);
     let stopping = asking(&app, "stop_video", vod.id);
@@ -1325,16 +1329,27 @@ fn a_download_stopped_under_way_is_deleted_with_the_app_going_on() {
 
 // The kept videos' folder.
 
-/// Settings › Storage opens the kept videos' folder in the file manager,
-/// made first if no video has been kept yet (videos.rs `open_videos_dir`:
-/// "Opens the folder of downloaded videos in the system file manager").
+/// Settings › Storage opens the folder that every kept video is in, in the
+/// file manager, made first if none has been kept yet (videos.rs
+/// `open_videos_dir`: "Opens the folder the downloaded videos are in"): the
+/// VODs' own, and the library's only where a VOD from before 0.7.5 has one too.
 #[test]
-fn open_videos_dir_opens_the_kept_videos_folder_made_if_missing() {
+fn open_videos_dir_opens_the_folder_every_kept_video_is_in() {
     let app = TestApp::new();
-    let _ = std::fs::remove_dir(app.paths().media());
-    assert_eq!(app.invoke("open_videos_dir", json!({})), Ok(Value::Null));
-    assert_eq!(app.desktop().opened(), [app.paths().media()]);
-    assert!(app.paths().media().is_dir());
+    let paths = app.paths();
+    let opened = || {
+        assert_eq!(app.invoke("open_videos_dir", json!({})), Ok(Value::Null));
+        app.desktop().opened().pop().expect("a folder opened")
+    };
+    assert_eq!(opened(), paths.shared().media());
+    assert!(paths.shared().media().is_dir(), "opened, and not there");
+    let vod = a_youtube_vod(&app);
+    keep(&app, vod.id).unwrap();
+    kept(&app, vod.id);
+    assert!(paths.vod_home(vod.id).media().starts_with(paths.sources()));
+    assert_eq!(opened(), paths.sources());
+    std::fs::write(paths.shared().media().join("371.mp4"), b"kept").unwrap();
+    assert_eq!(opened(), paths.local);
 }
 
 // A video deleted while its download, or a new one, is under way.

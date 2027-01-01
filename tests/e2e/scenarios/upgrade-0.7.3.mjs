@@ -33,7 +33,7 @@ const fixtures = path.dirname(LANDED);
 
 /** `rows` of 0.7.3's library, as it was before the upgrade: the copy kept of it. */
 function before(sql) {
-  const copy = path.join(dataDirs()[0], `library-v${FROM}.sqlite`);
+  const copy = path.join(dataDirs()[0], `library-kept-v${FROM}.sqlite`);
   if (!existsSync(copy)) throw new Error(`no copy of the ${VERSION} library at ${copy}`);
   const db = new DatabaseSync(copy, { readOnly: true });
   try {

@@ -1,3 +1,4 @@
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -12,6 +13,7 @@ use crate::Paths;
 use crate::db::{Db, Status, VideoLeft, Vod};
 use crate::fetch;
 use crate::footage;
+use crate::homes::{Folders, Home};
 use crate::stretches::Stretch;
 use crate::tools::{self, YtDlp};
 use crate::transcript::{Segment, Segmenter, Word};
@@ -258,7 +260,7 @@ fn footage_section(
     cancel: &AtomicBool,
     report: &mut impl FnMut(Status, f64),
 ) -> Result<Option<PathBuf>> {
-    let Some(footage) = crate::footage::find(db, &paths.source_footage(), vod.id, start, end)? else {
+    let Some(footage) = crate::footage::find(db, &paths.vod_home(vod.id).footage(), vod.id, start, end)? else {
         return Ok(None);
     };
     fs::create_dir_all(paths.work())?;
@@ -336,7 +338,7 @@ fn download(
     let selector = keep.map(|(playable, height)| (playable.selector(height), height));
     let (out, wanted) = match &selector {
         Some((selector, height)) => {
-            fs::create_dir_all(paths.media())?;
+            fs::create_dir_all(paths.vod_home(vod.id).media())?;
             (paths.source_video_part_stem(vod.id, *height), fetch::Wanted::Video { selector, ffmpeg: tools.ffmpeg })
         }
         None => (paths.source_audio_stem(vod.id), fetch::Wanted::Audio),
@@ -440,13 +442,14 @@ pub(crate) fn unfinished(name: &str) -> Option<i64> {
     id.parse::<i64>().ok().filter(|n| n.to_string() == id)
 }
 
-/// Removes from `Paths::media` what downloads left unfinished (`unfinished`)
-/// for VODs no longer in the library, whose VODs are `vods` and whose next
-/// one gets id `next` (`Db::next_vod_id`): left by a crash, say, as one was
-/// removed. Files of VODs still there stay, as a paused download carries on
-/// from its parts.
+/// Removes from among the kept videos, in every home there is on the disk
+/// (`folders`), what downloads left unfinished (`unfinished`) for VODs no
+/// longer in the library, whose VODs are `vods` and whose next one gets id
+/// `next` (`Db::next_vod_id`): left by a crash, say, as one was removed.
+/// Files of VODs still there stay, as a paused download carries on from its
+/// parts.
 ///
-/// The folder can be opened from Settings, so what's in it may be someone's
+/// The folders can be opened from Settings, so what's in them may be someone's
 /// own, and only what's shown to be a download's goes. A whole video stays:
 /// nothing in it or its name says who put it there, and a removed VOD's is
 /// deleted by its row, which is kept till its files are gone (the app's
@@ -454,9 +457,8 @@ pub(crate) fn unfinished(name: &str) -> Option<i64> {
 /// Nor does a link go, which no download leaves, nor a file a VOD was added
 /// from (`added_from`; none should be named as these are: adding one is
 /// refused).
-pub fn tidy_media(paths: &Paths, vods: &[Vod], next: i64) {
-    let Ok(entries) = fs::read_dir(paths.media()) else { return };
-    for entry in entries.flatten() {
+pub fn tidy_media(folders: &Folders, vods: &[Vod], next: i64) {
+    for entry in folders.of(Home::media).iter().flat_map(fs::read_dir).flatten().flatten() {
         let Some(id) = unfinished(&entry.file_name().to_string_lossy()) else { continue };
         // (An entry's type is its own, not its target's.)
         let removed = (1..next).contains(&id) && vods.iter().all(|v| v.id != id);
@@ -532,18 +534,20 @@ fn downloaded_for(name: &str) -> Option<i64> {
     named.then_some(vod)
 }
 
-/// Removes from `Paths::work` and `Paths::source_footage` what was downloaded
-/// for VODs not in the library, whose VODs are `vods`: left by a crash, or by
-/// a power cut that undid a VOD's add. The next VOD added is given that one's
-/// number, and would take these for its own: another VOD's sound for its
-/// transcript, say. So before any VOD can be added.
+/// Removes from `Paths::work` and every home's footage (`folders`) what was
+/// downloaded for VODs not in the library, whose VODs are `vods`: left by a
+/// crash, or by a power cut that undid a VOD's add. The next VOD added is
+/// given that one's number, and would take these for its own: another VOD's
+/// sound for its transcript, say. So before any VOD can be added.
 ///
 /// Only files named exactly as the app names them (`downloaded_for`,
 /// `footage::section_for`), never a link, which no download leaves, nor a file
 /// a VOD was added from (`added_from`).
-pub fn tidy_downloads(paths: &Paths, vods: &[Vod]) {
+pub fn tidy_downloads(paths: &Paths, folders: &Folders, vods: &[Vod]) {
     tidy_downloads_in(&paths.work(), downloaded_for, vods);
-    tidy_downloads_in(&paths.source_footage(), footage::section_for, vods);
+    for dir in folders.of(Home::footage) {
+        tidy_downloads_in(&dir, footage::section_for, vods);
+    }
 }
 
 /// `tidy_downloads` in `dir`, where `vod_of` says which VOD a file is of by its
@@ -722,11 +726,18 @@ fn own_files(db: &Db, paths: &Paths, vod_id: i64) -> Result<Vec<(Own, PathBuf)>>
     let left = db.video_left(vod_id)?;
     let mut own: Vec<(Own, PathBuf)> = Vec::new();
     own.extend(db.media_path(vod_id)?.map(PathBuf::from).filter(is_file).map(|file| (Own::Kept, file)));
-    if let Some(VideoLeft::Deleting(ext) | VideoLeft::Downloading(Some(ext))) = &left {
-        own.extend(Some(paths.source_video(vod_id, ext)).filter(is_file).map(|file| (Own::Left, file)));
-    }
+    // Where a version from before 0.7.5 left it, not moved to its place yet (`library`).
+    let moved = db.video_in_shared(vod_id)?;
+    own.extend(moved.filter(|file| own.iter().all(|(_, kept)| kept != file)).map(|file| (Own::Kept, file)));
+    let known = match &left {
+        Some(VideoLeft::Deleting(ext) | VideoLeft::Downloading(Some(ext))) => Some(paths.source_video(vod_id, ext)),
+        Some(VideoLeft::Moved(name)) => Some(paths.source_video_moved(name)),
+        Some(VideoLeft::Downloading(None)) | None => None,
+    };
+    own.extend(known.filter(is_file).map(|file| (Own::Left, file)));
     let downloading = matches!(left, Some(VideoLeft::Downloading(_)));
-    for entry in fs::read_dir(paths.media()).into_iter().flatten().flatten() {
+    let homes = paths.homes_left(vod_id);
+    for entry in homes.iter().flat_map(|home| fs::read_dir(home.media())).flatten().flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
         let what = if unfinished(&name) == Some(vod_id) {
             Own::Part
@@ -741,24 +752,32 @@ fn own_files(db: &Db, paths: &Paths, vod_id: i64) -> Result<Vec<(Own, PathBuf)>>
             own.push((what, path));
         }
     }
-    if own.is_empty() {
-        return Ok(own);
+    let theirs = sources_among(db, own.iter().map(|(_, path)| path.as_path()))?;
+    own.retain(|(_, path)| !theirs.contains(path));
+    Ok(own)
+}
+
+/// Those of `files` that a VOD was added from: someone's own, whatever
+/// they're named and wherever they are.
+pub(crate) fn sources_among<'a>(db: &Db, files: impl Iterator<Item = &'a Path> + Clone) -> Result<Vec<PathBuf>> {
+    if files.clone().next().is_none() {
+        return Ok(Vec::new());
     }
     // Only sources named as one of them are looked at: another may be on a drive that's slow or away.
     let named = |path: &Path| path.file_name().map(|n| n.to_ascii_lowercase());
     let sources: Vec<PathBuf> = db.source_paths()?.into_iter().map(PathBuf::from).collect();
     let sources: Vec<PathBuf> = sources
         .into_iter()
-        .filter(|source| own.iter().any(|(_, path)| named(path) == named(source)))
+        .filter(|source| files.clone().any(|path| named(path) == named(source)))
         .filter_map(|source| fs::canonicalize(source).ok())
         .collect();
-    own.retain(|(_, path)| fs::canonicalize(path).map_or(sources.is_empty(), |path| !sources.contains(&path)));
-    Ok(own)
+    let is_theirs = |path: &&Path| fs::canonicalize(path).map_or(!sources.is_empty(), |path| sources.contains(&path));
+    Ok(files.filter(is_theirs).map(Path::to_path_buf).collect())
 }
 
-/// The files among the kept videos (`Paths::media`) that are VOD `vod_id`'s,
-/// to delete with it. The folder can be opened from Settings, and what's in
-/// it may be someone's own, so no whole video is taken for the VOD's by its
+/// The files among the kept videos (`Paths::homes_left`) that are VOD
+/// `vod_id`'s, to delete with it. The folder can be opened from Settings, and
+/// what's in it may be someone's own, so no whole video is taken for the VOD's by its
 /// name: it's the one the VOD's row says it has, or had till its deletion
 /// began, or one made by a download that was recorded before it began
 /// (`claim_media`), on its way (`on_its_way`) or in its place
@@ -786,10 +805,11 @@ pub fn remove_left(db: &Db, paths: &Paths, vod_id: i64) -> Result<()> {
 }
 
 /// The VODs that a download's files, unfinished (`unfinished`) or on their
-/// way (`on_its_way`), are among the kept videos for: those `own_media` may
-/// find a file of that no row names.
-pub fn media_owners(paths: &Paths) -> std::collections::HashSet<i64> {
-    let entries = fs::read_dir(paths.media()).into_iter().flatten().flatten();
+/// way (`on_its_way`), are among the kept videos of any home (`folders`) for:
+/// those `own_media` may find a file of that no row names.
+pub fn media_owners(folders: &Folders) -> std::collections::HashSet<i64> {
+    let dirs = folders.of(Home::media);
+    let entries = dirs.iter().flat_map(fs::read_dir).flatten().flatten();
     let names = entries.map(|e| e.file_name().to_string_lossy().into_owned());
     names.filter_map(|name| unfinished(&name).or_else(|| on_its_way(&name))).collect()
 }
@@ -819,7 +839,7 @@ pub fn remove_media(db: &Db, paths: &Paths, vod_id: i64) -> Result<bool> {
 /// deleted, goes, as this one goes there.
 pub fn claim_media(db: &Db, paths: &Paths, vod_id: i64, ext: Option<&str>) -> Result<()> {
     let own = own_files(db, paths, vod_id)?;
-    for entry in fs::read_dir(paths.media()).into_iter().flatten().flatten() {
+    for entry in fs::read_dir(paths.vod_home(vod_id).media()).into_iter().flatten().flatten() {
         let (name, path) = (entry.file_name().to_string_lossy().into_owned(), entry.path());
         // `71.MP4` too, the same file as `71.mp4` on Windows and macOS.
         if downloaded(&name.to_ascii_lowercase()) != Some(vod_id) {
@@ -827,6 +847,14 @@ pub fn claim_media(db: &Db, paths: &Paths, vod_id: i64, ext: Option<&str>) -> Re
         }
         let left = own.iter().any(|(what, file)| *what == Own::Left && *file == path);
         if !left || (on_its_way(&name).is_none() && fs::remove_file(&path).is_err()) {
+            return Err(taken(&name));
+        }
+    }
+    // One being deleted where an older version left it is in no one's way,
+    // but nothing would know of it any more.
+    if let Some(VideoLeft::Moved(name)) = db.video_left(vod_id)? {
+        let file = paths.source_video_moved(&name);
+        if own.iter().any(|(_, its)| *its == file) && fs::remove_file(&file).is_err() {
             return Err(taken(&name));
         }
     }
@@ -956,16 +984,22 @@ pub fn mark_partial(paths: &Paths, vod: &mut Vod) {
     vod.partial = may_be_partial(vod) && partial_download(paths, vod).is_some();
 }
 
-/// `mark_partial`, for a list: the folders are read once, not for each VOD
+/// `mark_partial`, for a list: the work folder is read once, not for each VOD
 /// of it, and not at all with no download to look for.
 pub fn mark_partials(paths: &Paths, vods: &mut [Vod]) {
     if !vods.iter().any(may_be_partial) {
         return;
     }
-    // (Where `partial_download` looks: both name them by the VOD's id.)
-    let [media, work] = [paths.media(), paths.work()].map(|dir| fetch::numbered_parts(&dir));
+    // (Where `partial_download` looks: both name them by the VOD's id. Of the
+    // homes, one read before is kept: many VODs may share one.)
+    let work = fetch::numbered_parts(&paths.work());
+    let mut read: HashMap<PathBuf, HashSet<i64>> = HashMap::new();
     for vod in vods {
-        vod.partial = may_be_partial(vod) && (media.contains(&vod.id) || work.contains(&vod.id));
+        vod.partial = may_be_partial(vod)
+            && (work.contains(&vod.id) || {
+                let media = paths.vod_home(vod.id).media();
+                read.entry(media).or_insert_with_key(|dir| fetch::numbered_parts(dir)).contains(&vod.id)
+            });
     }
 }
 

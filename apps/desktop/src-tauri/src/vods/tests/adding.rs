@@ -590,8 +590,8 @@ fn a_sound_file_is_added_as_sound_alone() {
 fn a_file_of_the_apps_own_data_is_added_only_if_it_was_received() {
     let app = TestApp::new();
     let paths = app.paths();
-    let kept = paths.media().join("4.mp4");
-    let clip = paths.clips().join("Day 3 0.10.mp4");
+    let kept = paths.shared().media().join("4.mp4");
+    let clip = paths.shared().clips().join("Day 3 0.10.mp4");
     let arrived = paths.received_incoming().join("Day 3.mp4");
     Media::video(60.0).write(&kept);
     Media::video(10.0).write(&clip);

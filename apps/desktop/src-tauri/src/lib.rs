@@ -58,6 +58,7 @@ use anyhow::Context;
 use tauri::Manager;
 use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 use vodscribe_core::db::Db;
+use vodscribe_core::homes::{Folders, Home};
 use vodscribe_core::{Paths, model};
 
 use worker::Worker;
@@ -352,11 +353,13 @@ fn start_library(app: &mut tauri::App<Rt>, paths: Paths, db: Db) {
 /// can't be had, which the recovery screen says. The tests' app starts
 /// on it too (testkit.rs), so it starts as the app does.
 fn open_library(app: &AppHandle, paths: Paths, db: Db) -> Option<std::sync::mpsc::Receiver<i64>> {
-    let sections = tidy_at_start(&paths, &db);
+    // Once for all that's tidied: there may be thousands.
+    let folders = paths.folders();
+    let sections = tidy_at_start(&paths, &folders, &db);
     match manage_library(app, paths.clone(), db) {
         Ok(chat_rx) => {
             app.manage(recovery::Problem::none(paths.db()));
-            start_queues(app, &sections);
+            start_queues(app, &folders, &sections);
             // The window comes next.
             if let Err(e) = app.state::<AppState>().db.lock().unwrap().started() {
                 eprintln!("The library's writes wait their turn only briefly: {e:#}");
@@ -372,9 +375,10 @@ fn open_library(app: &AppHandle, paths: Paths, db: Db) -> Option<std::sync::mpsc
 }
 
 /// What's left from before this start that nothing uses: tidied before
-/// anything runs on the library. Returns the footage sections that were
-/// downloading (`footage::tidy_work`), for the queues to download again.
-fn tidy_at_start(paths: &Paths, db: &Db) -> Vec<(i64, f64, f64)> {
+/// anything runs on the library, whose folders are `folders`. Returns the
+/// footage sections that were downloading (`footage::tidy_work`), for the
+/// queues to download again.
+fn tidy_at_start(paths: &Paths, folders: &Folders, db: &Db) -> Vec<(i64, f64, f64)> {
     // Edits' preview segments, from before edits played in the app's own
     // player (up to 2 GB): nothing reads them now.
     let _ = std::fs::remove_dir_all(paths.temp_preview());
@@ -385,12 +389,11 @@ fn tidy_at_start(paths: &Paths, db: &Db) -> Vec<(i64, f64, f64)> {
     let sections = footage::tidy_work(&paths.work());
     // And those on their way from there into the folder they're kept in (not
     // through a link, where the files would be the user's).
-    let kept = paths.source_footage();
-    if receive::own_folder(&kept) {
-        vodscribe_core::footage::delete_left_moving(&kept);
+    for kept in folders.of(Home::footage).iter().filter(|kept| receive::own_folder(kept)) {
+        vodscribe_core::footage::delete_left_moving(kept);
     }
     vodscribe_core::pipeline::tidy_look_ups(paths);
-    storyboards::tidy(&paths.storyboards());
+    folders.of(Home::storyboards).iter().for_each(|dir| storyboards::tidy(dir));
     // Only tidying from here, so a library that can't be read isn't a
     // reason not to start.
     // VODs 0.7.3 added back and left gone are VODs like any other again,
@@ -408,19 +411,25 @@ fn tidy_at_start(paths: &Paths, db: &Db) -> Vec<(i64, f64, f64)> {
     if let Ok(vods) = vods {
         let library: Vec<i64> = vods.iter().map(|v| v.id).collect();
         if let Ok(next) = db.next_vod_id() {
-            vodscribe_core::pipeline::tidy_media(paths, &vods, next);
+            vodscribe_core::pipeline::tidy_media(folders, &vods, next);
         }
         // What VODs added before the library kept their channel's login and
         // page lack, from their info where it's still kept.
         vodscribe_core::pipeline::fill_channels(db, paths, &vods);
-        vodscribe_core::peaks::tidy(&paths.peaks(), &library);
+        folders.of(Home::peaks).iter().for_each(|dir| vodscribe_core::peaks::tidy(dir, &library));
         // Before a VOD can be added, which may be given a number they're named for.
-        vodscribe_core::pipeline::tidy_downloads(paths, &vods);
+        vodscribe_core::pipeline::tidy_downloads(paths, folders, &vods);
     }
     // Kept videos whose deletion, or download, an end partway left.
     if let Err(e) = vodscribe_core::pipeline::finish_media(db, paths) {
         eprintln!("kept videos left partway: {e:#}");
     }
+    // Files a version that doesn't know VODs' own folders left there.
+    if let Err(e) = vodscribe_core::library::finish_removed(db) {
+        eprintln!("files of removed VODs left: {e:#}");
+    }
+    // Last, what the tidying above may have emptied.
+    paths.remove_empty_homes(folders);
     sections
 }
 
@@ -468,11 +477,12 @@ fn manage_library(app: &AppHandle, paths: Paths, db: Db) -> anyhow::Result<std::
 
 /// Starts the queues that work on the library (`manage_library`'s state),
 /// each taking up what a quit (or a crash) left unfinished; `sections` are
-/// the footage sections that were downloading (`tidy_at_start`). One that
-/// can't start, as when it can't read what was left (in a library a newer
-/// version changed, say), is no reason for the others or the app not to:
-/// it's logged, and listed for the page to say (`not_started`).
-fn start_queues(app: &AppHandle, sections: &[(i64, f64, f64)]) {
+/// the footage sections that were downloading (`tidy_at_start`), and
+/// `folders` the library's, as this start found them. One that can't start,
+/// as when it can't read what was left (in a library a newer version changed,
+/// say), is no reason for the others or the app not to: it's logged, and
+/// listed for the page to say (`not_started`).
+fn start_queues(app: &AppHandle, folders: &Folders, sections: &[(i64, f64, f64)]) {
     let state = app.state::<AppState>();
     let started = |what: &'static str, run: anyhow::Result<()>| {
         if let Err(e) = run {
@@ -485,21 +495,22 @@ fn start_queues(app: &AppHandle, sections: &[(i64, f64, f64)]) {
     vods::end_unlisted_requests(app);
     // (A test may hold the worker's start, as a busy start would hold it.)
     #[cfg(test)]
-    match crate::testkit::worker_start_held(&state.paths.clips()) {
+    match crate::testkit::worker_start_held(&state.paths.local) {
         Some(gate) => state.worker.run_at(gate),
         None => state.worker.run(),
     }
     #[cfg(not(test))]
     state.worker.run();
-    started("making clips and edits", state.clips.run(app.clone()));
+    started("making clips and edits", state.clips.run(app.clone(), folders));
     // What was left to erase of the VODs nothing uses any more (stopped, or the app quit first).
-    started("erasing removed VODs", state.sweeper.run(app.clone()));
+    started("erasing removed VODs", state.sweeper.run(app.clone(), folders));
     started("downloading videos", state.videos.run(app.clone()));
-    started("fetching video for clips and edits", state.footage.run(app.clone(), sections.to_vec()));
+    let footage = folders.of(Home::footage);
+    started("fetching video for clips and edits", state.footage.run(app.clone(), sections.to_vec(), footage));
     // The GPU add-on's download, if a quit stopped it.
     setup::resume_addon(app);
     // Beside its queue: the storyboards missing, of files changed since, or unfinished.
-    started("the thumbnails shown when scrubbing", state.storyboards.run(app.clone()));
+    started("the thumbnails shown when scrubbing", state.storyboards.run(app.clone(), folders.of(Home::storyboards)));
     // Files received whole from a drop, not yet added.
     #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
     receive::take_up(app);

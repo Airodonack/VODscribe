@@ -59,7 +59,7 @@ export default {
         `the settings are ${JSON.stringify(settings)}, not 0.5.0's dark theme and MP4 clips, with no key bindings`,
       );
 
-    const copy = path.join(dataDirs()[0], "library-v26.sqlite");
+    const copy = path.join(dataDirs()[0], "library-kept-v26.sqlite");
     if (!existsSync(copy)) throw new Error(`no copy of the ${VERSION} library at ${copy}`);
     const kept = new DatabaseSync(copy, { readOnly: true });
     const old = kept.prepare("SELECT count(*) AS n FROM vods").get().n;

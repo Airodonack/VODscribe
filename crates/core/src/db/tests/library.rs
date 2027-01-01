@@ -71,7 +71,7 @@ fn a_broken_library_is_set_aside_not_deleted() {
     std::fs::write(&path, b"not a database").unwrap();
     assert!(Db::open(&path).is_err());
     std::fs::write(dir.join("data/library.sqlite-wal"), b"wal").unwrap();
-    std::fs::create_dir_all(paths.media()).unwrap();
+    std::fs::create_dir_all(paths.shared().media()).unwrap();
     std::fs::write(paths.source_video(1, "mp4"), b"video").unwrap();
     let aside = set_aside(&paths).unwrap();
     let name = aside.file_name().unwrap().to_string_lossy().into_owned();
@@ -81,7 +81,7 @@ fn a_broken_library_is_set_aside_not_deleted() {
     assert_eq!(std::fs::read(old.db()).unwrap(), b"not a database");
     assert!(aside.join("library.sqlite-wal").exists(), "its WAL goes with it");
     assert_eq!(std::fs::read(old.source_video(1, "mp4")).unwrap(), b"video", "its kept video goes with it");
-    assert!(!path.exists() && !paths.media().exists());
+    assert!(!path.exists() && !paths.shared().media().exists());
     // A new library opens in its place; a second one set aside the same day gets -2.
     drop(Db::open(&path).unwrap());
     let again = set_aside(&paths).unwrap();
@@ -100,7 +100,7 @@ fn a_librarys_file_is_the_last_of_it_set_aside() {
     paths.ensure().unwrap();
     std::fs::write(paths.db(), b"not a database").unwrap();
     std::fs::write(dir.join("data/library.sqlite-wal"), b"wal").unwrap();
-    std::fs::create_dir_all(paths.clips()).unwrap();
+    std::fs::create_dir_all(paths.shared().clips()).unwrap();
     std::fs::write(paths.clip_make(1, 1, "mp4"), b"a clip").unwrap();
     let rename = |from: &Path, to: &Path| {
         assert!(paths.db().is_file(), "gone with {} still there", from.display());
@@ -118,11 +118,12 @@ fn a_library_partly_set_aside_says_what_is_left() {
     let paths = crate::Paths::new(dir.join("data"));
     paths.ensure().unwrap();
     std::fs::write(paths.db(), b"not a database").unwrap();
-    std::fs::create_dir_all(paths.media()).unwrap();
+    std::fs::create_dir_all(paths.shared().media()).unwrap();
     std::fs::write(paths.source_video(1, "mp4"), b"video").unwrap();
     // The thumbnails move, the downloads under way (the last) don't, and
     // the thumbnails can't go back.
-    let (work, thumbs) = (paths.work(), paths.thumbs());
+    let (work, thumbs) = (paths.work(), paths.shared().thumbs());
+    std::fs::create_dir_all(&thumbs).unwrap();
     let rename = |from: &Path, to: &Path| {
         if from == work || to == thumbs {
             return Err(std::io::Error::other("refused"));
@@ -147,7 +148,8 @@ fn a_library_partly_set_aside_in_two_folders_names_each_path() {
     let paths = crate::Paths::split(dir.join("roaming"), dir.join("local"));
     paths.ensure().unwrap();
     std::fs::write(paths.db(), b"not a database").unwrap();
-    let (work, thumbs) = (paths.work(), paths.thumbs());
+    let (work, thumbs) = (paths.work(), paths.shared().thumbs());
+    std::fs::create_dir_all(&thumbs).unwrap();
     let rename = |from: &Path, to: &Path| {
         if from == work || to == thumbs {
             return Err(std::io::Error::other("refused"));
@@ -173,7 +175,8 @@ fn a_library_partly_set_aside_by_an_open_file_says_only_which() {
     let paths = crate::Paths::new(dir.join("data"));
     paths.ensure().unwrap();
     std::fs::write(paths.db(), b"not a database").unwrap();
-    let (work, thumbs) = (paths.work(), paths.thumbs());
+    let (work, thumbs) = (paths.work(), paths.shared().thumbs());
+    std::fs::create_dir_all(&thumbs).unwrap();
     let open = work.join("1.mp4");
     let rename = |from: &Path, to: &Path| {
         if from == work || to == thumbs {
@@ -213,16 +216,17 @@ fn a_library_that_cannot_be_set_aside_stays_whole() {
     let paths = crate::Paths::split(dir.join("roaming"), dir.join("local"));
     paths.ensure().unwrap();
     std::fs::write(paths.db(), b"not a database").unwrap();
-    std::fs::create_dir_all(paths.media()).unwrap();
+    std::fs::create_dir_all(paths.shared().media()).unwrap();
     std::fs::write(paths.source_video(1, "mp4"), b"video").unwrap();
+    std::fs::create_dir_all(paths.shared().thumbs()).unwrap();
     // Moving a folder elsewhere writes its "..": refused without write permission.
     let mode = |p: &Path, m| std::fs::set_permissions(p, std::fs::Permissions::from_mode(m)).unwrap();
-    mode(&paths.media(), 0o500);
+    mode(&paths.shared().media(), 0o500);
     let failed = set_aside(&paths);
-    mode(&paths.media(), 0o700);
+    mode(&paths.shared().media(), 0o700);
     assert!(failed.is_err(), "{failed:?}");
     assert_eq!(std::fs::read(paths.db()).unwrap(), b"not a database", "its file is back");
-    assert!(paths.source_video(1, "mp4").exists() && paths.thumbs().is_dir());
+    assert!(paths.source_video(1, "mp4").exists() && paths.shared().thumbs().is_dir());
     let left = |d: &Path| {
         std::fs::read_dir(d).unwrap().flatten().any(|e| e.file_name().to_string_lossy().starts_with("library-broken-"))
     };
@@ -270,10 +274,10 @@ fn a_library_with_a_clip_open_elsewhere_stays_whole_and_says_which() {
     let paths = crate::Paths::split(dir.join("roaming"), dir.join("local"));
     paths.ensure().unwrap();
     std::fs::write(paths.db(), b"not a database").unwrap();
-    std::fs::create_dir_all(paths.media()).unwrap();
+    std::fs::create_dir_all(paths.shared().media()).unwrap();
     std::fs::write(paths.source_video(1, "mp4"), b"video").unwrap();
     let clip = paths.clip_file(1, "mp4");
-    std::fs::create_dir_all(paths.clips()).unwrap();
+    std::fs::create_dir_all(paths.shared().clips()).unwrap();
     std::fs::write(&clip, b"clip").unwrap();
     // Shared for reading only, as a player or an editor opens it.
     let open = std::fs::OpenOptions::new().read(true).share_mode(1).open(&clip).unwrap();

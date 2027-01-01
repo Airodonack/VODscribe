@@ -309,7 +309,7 @@ fn a_quit_while_pictures_are_made_again_leaves_nothing_running() {
         names.sort();
         names
     };
-    let dir = folder.paths().clip_thumbs();
+    let dir = folder.paths().vod_home(vod.id).clip_thumbs();
     let at_quit = thumbs(&dir);
     // Nothing to wait for: what's looked for is that nothing happens.
     std::thread::sleep(std::time::Duration::from_millis(500));

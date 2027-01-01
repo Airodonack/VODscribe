@@ -49,7 +49,7 @@ export default {
       throw new Error(`key bindings ${JSON.stringify(settings.key_bindings)}`);
     checkFormat(VERSION, 16);
 
-    const copy = path.join(dataDirs()[0], "library-v16.sqlite");
+    const copy = path.join(dataDirs()[0], "library-kept-v16.sqlite");
     if (!existsSync(copy)) throw new Error(`no copy of the ${VERSION} library at ${copy}`);
     const kept = new DatabaseSync(copy, { readOnly: true });
     const old = kept.prepare("SELECT count(*) AS n FROM vods").get().n;
