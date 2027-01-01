@@ -9,10 +9,10 @@
 // begun before the worker wrote a line could land after a range read that
 // has it, and take it away again until the next range read.
 
-import type { Line, Stretch } from "./api";
+import type { EditStretches, Line, Stretch } from "./api";
 
-/** What a read gives: the lines it read, and (a VOD's) the stretches. */
-export type Read = { lines: Line[]; stretches?: Stretch[] };
+/** What a read gives: the lines it read, and the stretches: a VOD's, or those of an edit's VODs (`parts`). */
+export type Read = { lines: Line[]; stretches?: Stretch[]; parts?: EditStretches[] };
 
 export interface Shown {
   /** The lines shown now, which a range's answer goes into. */

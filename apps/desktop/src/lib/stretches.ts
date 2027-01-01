@@ -4,7 +4,7 @@
 // much a row says is transcribed (VodRow.svelte), and where a site VOD's
 // waveform has no levels yet (Scrubber.svelte).
 
-import type { Status, Stretch, Vod, api } from "./api";
+import type { EditStretches, Status, Stretch, Vod, api } from "./api";
 
 /** A request's status in words, as a VOD's row and the transcript's rows say it; none for done or nothing asked. */
 export const statusLabel: Record<Status, string> = {
@@ -75,6 +75,10 @@ export interface Gap {
   end: number | null;
   /** The request that will transcribe it, if one does. */
   request: Stretch | null;
+  /** On an edit's timeline (`editGaps`): the stretch of its VOD it is. */
+  of?: { vodId: number; start: number; end: number };
+  /** Whether `request` was asked from this edit, so is its to stop. */
+  mine?: boolean;
 }
 
 /** `ranges` in order and apart, the empty ones left out, those `edge` or less apart as one. */
@@ -173,32 +177,73 @@ export function shownGaps(
   return lines > 0 || transcribed !== "none" || found.some((g) => g.request) ? found : [];
 }
 
-/** What stands where the transcript of an edit without a line goes: that nothing is said in its `pieces`, or that
- *  not all they play is transcribed, by the stretches of their VODs (`of`, by VOD), or that it's coming, where requests
- *  waiting or running have all that's lacking. What it uses of a VOD out of the library (`listed`) can't be
- *  transcribed any more. */
-export function editWithoutLines(
-  pieces: { vod_id: number; start: number; end: number }[],
-  of: Map<number, Stretch[]>,
-  listed: (vod: number) => boolean,
-): string {
-  const transcribed = ({ vod_id, start, end }: (typeof pieces)[number]) =>
-    covered(of.get(vod_id) ?? []).reduce((sum, [a, b]) => sum + Math.max(0, Math.min(b, end) - Math.max(a, start)), 0);
-  const lacking = pieces.filter((p) => p.end - p.start - transcribed(p) > EDGE);
-  if (!lacking.length) return "Nothing is said in this edit.";
-  const asked = ({ request }: Gap) => request !== null && request.status !== "paused" && request.status !== "error";
-  const coming = ({ vod_id, start, end }: (typeof pieces)[number]) =>
-    gaps(of.get(vod_id) ?? [], null).every(
-      (gap) => asked(gap) || Math.min(gap.end ?? Infinity, end) - Math.max(gap.start, start) <= EDGE,
-    );
-  // As the page of a VOD being transcribed says (Transcript.svelte).
-  if (lacking.every(coming)) return "The transcript appears here as it is produced.";
-  const said = pieces.some((p) => transcribed(p) > 0)
+/** A stretch an edit plays, in its order: `start`..`end` of VOD `vod_id`; a
+ *  `hole`'s footage is gone. (media.ts `playedSpans` of its pieces.) */
+export type Played = { vod_id: number; start: number; end: number; hole: boolean };
+
+/** The parts of an edit that plays `played`, one after another, not
+ *  transcribed, on its timeline, from what of its VODs is (`parts`): a VOD's
+ *  gaps where its pieces play them, pieces that meet as one. A hole has
+ *  none, nor has a VOD not in `parts` (gone). A request paused or failed
+ *  that was asked elsewhere isn't on its way: the part is as if not asked for. */
+export function editGaps(played: Played[], parts: EditStretches[]): Gap[] {
+  const of = new Map(
+    parts.map((p) => {
+      const mine = new Set(p.mine);
+      const stopped = (s: Stretch) => (s.status === "paused" || s.status === "error") && !mine.has(s.id);
+      // What a stopped one has transcribed so far stays so.
+      const seen = p.stretches.map((s): Stretch =>
+        stopped(s) ? { ...s, status: "done", end: s.reached ?? s.start } : s,
+      );
+      return [p.vod_id, { mine, gaps: gaps(seen, null) }];
+    }),
+  );
+  const out: Gap[] = [];
+  let at = 0;
+  for (const span of played) {
+    const vod = span.hole ? undefined : of.get(span.vod_id);
+    for (const gap of vod?.gaps ?? []) {
+      const [a, b] = [Math.max(gap.start, span.start), Math.min(gap.end ?? Infinity, span.end)];
+      if (b - a <= EDGE) continue;
+      const [start, end] = [at + a - span.start, at + b - span.start];
+      const last = out.at(-1);
+      if (
+        last?.of?.vodId === span.vod_id &&
+        last.request?.id === gap.request?.id &&
+        Math.abs(last.of.end - a) <= EDGE &&
+        Math.abs((last.end ?? Infinity) - start) <= EDGE
+      ) {
+        last.end = end;
+        last.of.end = b;
+        continue;
+      }
+      const mine = gap.request !== null && !!vod?.mine.has(gap.request.id);
+      out.push({ start, end, request: gap.request, mine, of: { vodId: span.vod_id, start: a, end: b } });
+    }
+    at += span.end - span.start;
+  }
+  return out;
+}
+
+/** Whether nothing an edit plays is transcribed or asked for, its `gaps`
+ *  being all of it but holes: the empty state offers all of it at once. */
+export function editUntouched(played: Played[], parts: EditStretches[], gaps: Gap[]): boolean {
+  const spans = played.filter((s) => !s.hole && parts.some((p) => p.vod_id === s.vod_id));
+  const total = spans.reduce((sum, s) => sum + s.end - s.start, 0);
+  const open = gaps.reduce((sum, g) => sum + (g.end ?? Infinity) - g.start, 0);
+  return gaps.length > 0 && gaps.every((g) => !g.request) && total - open <= EDGE * spans.length;
+}
+
+/** What stands where the transcript of an edit without a line goes, nothing in it being left to transcribe: that
+ *  nothing is said in what it plays (`played`), or in what's transcribed of it (`parts`), the rest being gone. */
+export function editWithoutLines(played: Played[], parts: EditStretches[]): string {
+  const of = new Map(parts.map((p) => [p.vod_id, covered(p.stretches)]));
+  const transcribed = ({ vod_id, start, end }: Played) =>
+    (of.get(vod_id) ?? []).reduce((sum, [a, b]) => sum + Math.max(0, Math.min(b, end) - Math.max(a, start)), 0);
+  if (played.every((p) => p.end - p.start - transcribed(p) <= EDGE)) return "Nothing is said in this edit.";
+  return played.some((p) => transcribed(p) > 0)
     ? "Nothing is said in what's transcribed of this edit."
-    : "Not transcribed yet.";
-  if (!lacking.some((p) => listed(p.vod_id))) return said;
-  const vods = pieces.every((p) => p.vod_id === pieces[0].vod_id) ? "VOD" : "VODs";
-  return `${said} Transcribe the ${vods} it uses to read what's said here.`;
+    : "Not transcribed.";
 }
 
 /** `vod`'s note, as its row says it. What it's transcribed with is noted as that starts (worker.rs `transcribe`): said

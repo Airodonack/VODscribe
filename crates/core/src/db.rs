@@ -969,6 +969,20 @@ CREATE INDEX removed_marks_by_clip ON removed_marks (clip_id, at);";
 const MIGRATE_V51: &str = "
 ALTER TABLE vods ADD COLUMN muted TEXT;";
 
+/// Version 52: which listed clip a request was asked from (`stretches.rs`),
+/// so taking a VOD out of the list ends only the transcriptions started from
+/// it: an edit's id (or, for a clip on a VOD's clip bar that holds another
+/// VOD too, that bar's VOD's own clip), or null for one asked from its VOD,
+/// as every one before this was. No foreign key: a version before this one
+/// may delete the edit, and its request is then ended, its lines kept, at
+/// the next start (`Db::orphaned_requests`), where a cascade would drop what
+/// it had transcribed. Such a version reads and writes the stretches by
+/// their other columns' names, so what it asks is the VOD's; it runs an
+/// edit's request of a listed VOD as the VOD's, and one of a removed VOD
+/// waits (0.7.3) or is ended at its start, its lines kept (0.7.4).
+const MIGRATE_V52: &str = "
+ALTER TABLE stretches ADD COLUMN asked_by INTEGER;";
+
 /// Version 39: no path to a file of the library's own is read from the
 /// library; each is built from its kind and its row's id (`Paths`), and the
 /// row keeps what can't be derived: the extension, which says too that the
@@ -1393,6 +1407,7 @@ pub(crate) const MIGRATIONS: &[&str] = &[
     MIGRATE_V49,
     MIGRATE_V50,
     MIGRATE_V51,
+    MIGRATE_V52,
 ];
 
 /// How many copies of the library from before upgrades are kept.

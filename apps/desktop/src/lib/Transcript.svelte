@@ -6,9 +6,11 @@
     events,
     type ChatOverview,
     type ChatWindow,
+    type EditStretches,
     type Line,
     type Mark,
     type SearchHit,
+    type Status,
     type Stretch,
     type Vod,
   } from "./api";
@@ -20,7 +22,7 @@
   import { glides } from "./glide";
   import { Marks } from "./marks.svelte";
   import { lessMotion } from "./motion";
-  import { firstPlays, playedLength, playsSame } from "./media";
+  import { firstPlays, playedLength, playedSpans, playsSame } from "./media";
   import { formatTime } from "./platform";
   import { pressToDrag } from "./pressToDrag";
   import {
@@ -40,6 +42,8 @@
   import { speechModel } from "./speechModel.svelte";
   import {
     KEEPS_TRYING,
+    editGaps,
+    editUntouched,
     editWithoutLines,
     lineStep,
     partToCome,
@@ -121,8 +125,8 @@
   let cast = $derived(vod ? (annotated.of(vod.id)?.cast ?? []) : []);
   // What of the VOD is transcribed, and asked to be (stretches.ts).
   let stretches = $state.raw<Stretch[]>([]);
-  // The same of an edit's VODs, by VOD, read when there are no lines: why there are none.
-  let editStretches = $state.raw(new Map<number, Stretch[]>());
+  // An edit's: of each of its VODs, and whose each request is.
+  let parts = $state.raw<EditStretches[]>([]);
   // The lines couldn't be read (over them), and whether that was all of them.
   let error = $state<string | null>(null);
   let wholeFailed = false;
@@ -147,6 +151,26 @@
   // at each change to a VOD it uses; not at its own news, which a chapter or a
   // highlight put in it brings too.
   let placed = $derived(edit !== null && (edits.pieces.length || edits.open?.pieces === 0) ? edits.pieces : null);
+  // An edit's VODs may be out of the library's list, so none here has their
+  // state: their progress itself says when to read again (`heard`), and how
+  // far each request is (`live`, by its id).
+  let heard = $state(0);
+  let live = $state.raw(new Map<number, { status: Status; progress: number }>());
+  $effect(() => {
+    if (edit === null) return;
+    const plays = (id: number) => edits.pieces.some((p) => p.vod_id === id);
+    // As a VOD's lines are: again at each step of a stretch.
+    const steps = new Map<number, string>();
+    const news = events.vodProgress((id, stretch, status, progress) => {
+      if (!plays(id)) return;
+      live = new Map(live).set(stretch, { status, progress });
+      const step = status === "transcribing" ? `${status} ${lineStep(progress)}` : status;
+      if (steps.get(stretch) === step) return;
+      steps.set(stretch, step);
+      heard++;
+    });
+    return () => void news.then((stop) => stop());
+  });
   let duration = $derived(edit !== null ? edits.length : (vod?.duration ?? 0));
   // One read at a time, the latest asked counting (transcriptReads.ts), so a
   // slow older read can't land over the lines a newer one brought.
@@ -157,6 +181,7 @@
       keepPlace(() => {
         lines = r.lines;
         if (r.stretches) stretches = r.stretches;
+        if (r.parts) parts = r.parts;
         // A stretch's read that failed is put right by the next one.
         if (whole || !wholeFailed) error = null;
         if (whole) {
@@ -179,16 +204,12 @@
     }
     // Annotations imported bring a transcript of their own.
     void annotated.imports(vod?.id);
+    void heard;
     const of = edit;
     reads.whole(async () => {
       if (of !== null) {
-        const lines = await api.editLines(of);
-        if (!lines.length) {
-          const ids = [...new Set(edits.pieces.map((p) => p.vod_id))];
-          const read = ids.map(async (id) => [id, await api.transcriptStretches(id)] as const);
-          editStretches = new Map(await Promise.all(read));
-        }
-        return { lines };
+        const [lines, parts] = await Promise.all([api.editLines(of), api.editStretches(of)]);
+        return { lines, parts };
       }
       const [l, s] = await Promise.all([api.transcript(id), api.transcriptStretches(id)]);
       return { lines: l, stretches: s };
@@ -220,12 +241,32 @@
   // if any: rows of their own among the lines, even with none yet (a part
   // transcribed that was silence). Before anything is transcribed or asked
   // for, the empty state says so instead (stretches.ts `shownGaps`).
-  let gaps = $derived(vod && read ? shownGaps(stretches, vod.duration, vod.transcribed, lines.length) : []);
+  // An edit's are those of what it plays, on its timeline.
+  let played = $derived(
+    edit === null
+      ? []
+      : edits.pieces.flatMap(({ vod_id, start, end, hole }) =>
+          playedSpans(start, end).map(([start, end]) => ({ vod_id, start, end, hole })),
+        ),
+  );
+  let editRest = $derived(read ? editGaps(played, parts) : []);
+  let untouched = $derived(lines.length === 0 && editUntouched(played, parts, editRest));
+  let gaps = $derived.by(() => {
+    if (!vod) return untouched ? [] : editRest;
+    return read ? shownGaps(stretches, vod.duration, vod.transcribed, lines.length) : [];
+  });
 
   /** Asks for `start` to `end` (null: the end) to be transcribed. */
   function transcribe(start: number, end: number | null) {
     if (!vod) return;
     api.transcribeStretch(vod.id, start, end).catch((e) => toast.error(String(e)));
+  }
+
+  /** Asks, from the edit, for what it plays to be transcribed: all of it, or gap `gap`'s part; a request of
+   *  its own there that was paused or failed goes on. */
+  function transcribeEdit(gap?: Gap) {
+    if (edit === null) return;
+    api.transcribeEdit(edit, gap?.of).catch((e) => (error = String(e)));
   }
 
   // "Transcribe from here": how much from the playhead, from the player
@@ -244,15 +285,20 @@
   }
 
   speechModel.start();
-  /** Request `request` as it is now: the VOD's own events have the latest of the one it shows. */
-  const latest = (request: Stretch) => (vod?.stretch === request.id ? vod : request);
+  /** Request `request` as it is now: the VOD's own events have the latest of the one it shows, and an edit's (`live`)
+   *  of what it plays, only while it's still at what its progress was of. */
+  function latest(request: Stretch) {
+    if (vod?.stretch === request.id) return vod;
+    const news = live.get(request.id);
+    return news?.status === request.status ? { ...request, ...news } : request;
+  }
   /** Request `request`'s state, as far as it's got. */
   function requestLabel(request: Stretch): string {
-    const live = latest(request);
-    if (partToCome(request, live) && ffmpeg.said) return ffmpeg.said;
-    const label = requestSays(live, vod, speechModel.wait);
-    const busy = live.status === "downloading" || live.status === "transcribing";
-    return busy ? `${label} ${Math.round(live.progress * 100)}%` : label;
+    const now = latest(request);
+    if (partToCome(request, now) && ffmpeg.said) return ffmpeg.said;
+    const label = requestSays(now, vod, speechModel.wait);
+    const busy = now.status === "downloading" || now.status === "transcribing";
+    return busy ? `${label} ${Math.round(now.progress * 100)}%` : label;
   }
   /** What request `request`'s row says, pointed at: why it failed, or that its site is out of reach. */
   function requestWhy(request: Stretch): string | undefined {
@@ -1361,11 +1407,14 @@
 </script>
 
 <!-- A part not transcribed: where it is, whether it's asked for, and Transcribe or Stop;
-     Try again or Resume too, for one that failed or is paused. -->
+     Try again or Resume too, for one that failed or is paused. In an edit that's for a request
+     of its own: one asked elsewhere (from its VOD, say) only says how far it is. -->
 {#snippet gapRow(gap: Gap)}
   {@const request = gap.request}
   <!-- Its audio is here, and the speech model it needs didn't download. -->
   {@const noModel = request !== null && latest(request).status === "ready" && speechModel.wait === "failed"}
+  <!-- Whether its request is this page's to stop and go on with. -->
+  {@const ours = request !== null && (!gap.of || !!gap.mine)}
   <div class="row gap" data-time={gap.start}>
     <span class="time"></span>
     <span class="muted" title={request ? requestWhy(request) : undefined}>
@@ -1373,18 +1422,23 @@
         ? `${formatTime(gap.start)} – ${formatTime(gap.end ?? duration)}`
         : `from ${formatTime(gap.start)}`} · {request ? requestLabel(request) : "not transcribed"}{noModel
         ? `: ${speechModel.error}`
-        : ""} ·
+        : ""}{#if !request || ours || noModel}&nbsp;·{/if}
+      {#if noModel}
+        <button class="link accent" onclick={() => speechModel.retry()}>Try again</button>{#if ours}&nbsp;·{/if}
+      {:else if ours && request && (request.status === "error" || request.status === "paused")}
+        {@const status = request.status}
+        <button class="link accent" onclick={() => (gap.of ? transcribeEdit(gap) : goOn(status))}
+          >{status === "error" ? "Try again" : "Resume"}</button
+        > ·
+      {/if}
       {#if request}
-        {#if noModel}
-          <button class="link accent" onclick={() => speechModel.retry()}>Try again</button> ·
-        {:else if request.status === "error" || request.status === "paused"}
-          {@const status = request.status}
-          <button class="link accent" onclick={() => goOn(status)}>{status === "error" ? "Try again" : "Resume"}</button
-          > ·
+        {#if ours}
+          <button class="link accent" onclick={() => stop(request.id)}>Stop</button>
         {/if}
-        <button class="link accent" onclick={() => stop(request.id)}>Stop</button>
       {:else}
-        <button class="link accent" onclick={() => transcribe(gap.start, gap.end)}>Transcribe</button>
+        <button class="link accent" onclick={() => (gap.of ? transcribeEdit(gap) : transcribe(gap.start, gap.end))}
+          >Transcribe</button
+        >
       {/if}
     </span>
   </div>
@@ -1521,8 +1575,11 @@
       {/if}
       {#if read && lines.length === 0 && gaps.length === 0}
         <p class="muted">
-          {#if !vod}
-            {editWithoutLines(edits.pieces, editStretches, (id) => vods.has(id))}
+          {#if untouched}
+            Not transcribed yet.
+            <button class="link accent" onclick={() => transcribeEdit()}>Transcribe this edit</button>
+          {:else if !vod}
+            {editWithoutLines(played, parts)}
           {:else if vod.transcribed === "none" && vod.status === "none"}
             Not transcribed yet.
             <button class="link accent" onclick={() => transcribe(0, null)}>Transcribe the whole VOD</button> ·

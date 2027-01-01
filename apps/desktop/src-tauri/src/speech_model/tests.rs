@@ -231,6 +231,28 @@ fn cancel_pauses_what_waited_and_the_model_comes_only_once_asked() {
     assert_eq!(asked(&model, &recorded), [(0, None), (1, None), (2, None)]);
 }
 
+/// Transcribe in an edit, for what it plays, is an ask for the model too:
+/// canceled before, it downloads again (vods.rs `transcription_asked`: "the
+/// speech model it needs downloads if it isn't here, though it was canceled
+/// or failed before"), and the edit's transcription runs.
+#[test]
+fn an_edits_transcription_downloads_the_model_canceled_before() {
+    let (app, model) = set_up();
+    let gate = held_partway(&app, &model);
+    cancel_job(&app);
+    eventually("what it had gone", || !staging(&app).exists());
+    gate.open();
+    let vod = app.add_video_file("Day 3.mp4", 60.0).id;
+    let edit = app.db().add_edit("Best of").unwrap().id;
+    app.db().add_piece(edit, vod, (10.0, 30.0), "p", None).unwrap();
+    app.worker().hears(said(10.0, "The Eagle has landed."));
+    model.served_by(&app.net);
+    app.invoke("transcribe_edit", json!({ "id": edit })).unwrap();
+    eventually("transcribed", || app.db().requests_asked_by(edit).unwrap().is_empty());
+    assert_eq!(lines(&app, vod).len(), 1);
+    assert!(here(&app));
+}
+
 /// Asked for again before a canceled download has stopped, it begins once
 /// that one has, and is listed meanwhile: the ask isn't lost.
 #[test]

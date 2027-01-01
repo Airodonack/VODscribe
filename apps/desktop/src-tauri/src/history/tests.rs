@@ -941,6 +941,42 @@ fn a_new_edit_with_a_video_stays_when_what_was_put_in_it_is_undone() {
     assert_eq!(pieces(&app, edit), [(20.0, 30.0)]);
 }
 
+/// A new edit being transcribed stays when what was put in it is undone, as
+/// the list of jobs still shows it (history.rs `goes`: "nor while what it
+/// asked to be transcribed waits or runs").
+#[test]
+fn a_new_edit_being_transcribed_stays_when_what_was_put_in_it_is_undone() {
+    let app = TestApp::new();
+    let vod = app.add_video_file("Day 3.mp4", 60.0).id;
+    open(&app, Some(vod_view(vod)));
+    let edit = new_edit_with(&app, json!([{ "kind": "range", "vodId": vod, "start": 20.0, "end": 30.0 }]), false);
+    // (No test installs the transcriber: it waits.)
+    app.invoke("transcribe_edit", json!({ "id": edit })).unwrap();
+    assert_eq!(undo(&app, vod_view(vod)).as_deref(), Some("Piece added"));
+    assert_eq!(listed(&app), [(edit, "Edit 1".to_string())], "gone, its transcription still waiting");
+    assert_eq!(app.db().requests_asked_by(edit).unwrap().len(), 1);
+}
+
+/// One whose transcription is only paused goes, and that ends with it: no
+/// edit would show it any more (edits.rs `remove`: "What it had asked to be
+/// transcribed, paused or failed by now, ends as there").
+#[test]
+fn a_new_edits_paused_transcription_ends_as_the_edit_goes_with_its_undo() {
+    let app = TestApp::new();
+    let vod = app.add_video_file("Day 3.mp4", 60.0).id;
+    open(&app, Some(vod_view(vod)));
+    let edit = new_edit_with(&app, json!([{ "kind": "range", "vodId": vod, "start": 20.0, "end": 30.0 }]), false);
+    let state = app.state();
+    let (_held, _) = state.worker.hold_starts();
+    app.invoke("transcribe_edit", json!({ "id": edit })).unwrap();
+    app.invoke("pause_vod", json!({ "id": vod })).unwrap();
+    assert_eq!(undo(&app, vod_view(vod)).as_deref(), Some("Piece added"));
+    assert_eq!(listed(&app), []);
+    assert_eq!(app.db().requests(vod).unwrap(), [], "asked by an edit that's gone");
+    assert_eq!(redo(&app, vod_view(vod)).as_deref(), Some("Piece added"));
+    assert_eq!(pieces(&app, edit), [(20.0, 30.0)]);
+}
+
 /// A render isn't a change undo takes back: undo after it takes back the
 /// change before it (history.rs, its module doc: "Renders, downloads and
 /// deleting a VOD or an edit aren't undone").

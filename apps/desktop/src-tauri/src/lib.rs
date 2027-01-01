@@ -225,6 +225,7 @@ fn emit_vod_noting(app: &AppHandle, db: &Db, id: i64, note: Option<&str>) -> Cmd
         }
         crate::page::emit(app, "vod", vod);
     }
+    job_list::transcriptions_changed(app, db);
     Ok(())
 }
 
@@ -867,6 +868,8 @@ fn commands() -> impl Fn(tauri::ipc::Invoke<Rt>) -> bool + Send + Sync + 'static
         vods::transcript,
         vods::transcript_stretches,
         vods::transcribe_stretch,
+        vods::transcribe_edit,
+        vods::edit_stretches,
         chats::chat_overview,
         chats::chat_windows,
         chats::chat_emotes,

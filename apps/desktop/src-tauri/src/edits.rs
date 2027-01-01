@@ -592,7 +592,8 @@ pub(crate) async fn rename_edit(app: AppHandle, id: i64, title: String) -> CmdRe
 }
 
 /// Deletes edit `id`, and its video if it was rendered; the clips on its
-/// clip bar go with it, as a VOD's do.
+/// clip bar go with it, as a VOD's do, and the transcription started from it
+/// ends, its lines so far kept.
 #[tauri::command]
 pub(crate) async fn delete_edit(app: AppHandle, state: State<'_, AppState>, id: i64) -> CmdResult<()> {
     let gone = {
@@ -601,6 +602,7 @@ pub(crate) async fn delete_edit(app: AppHandle, state: State<'_, AppState>, id: 
         let giving = |clip| state.clips.is_giving(clip);
         let gone = delete_edit_in(&db, id, &[], giving, files, |clip| state.clips.stop(clip)).map_err(err)?;
         state.history.forget(Doc::Edit(id));
+        crate::vods::cancel_asked_by(&app, &db, id, |_| true);
         gone
     };
     after_delete(&app, id, gone);
@@ -613,7 +615,8 @@ pub(crate) async fn delete_edit(app: AppHandle, state: State<'_, AppState>, id: 
 /// way back stay (`clips::keep_for_redo`); if that can't be listed, so does the
 /// edit, empty, with the clips still held. Those clips' pictures stay as well,
 /// till the next start (`clips::tidy_pictures`), and the page has heard that
-/// they're gone (`clips::take_off`).
+/// they're gone (`clips::take_off`). What it had asked to be transcribed, paused
+/// or failed by now, ends as there.
 pub(crate) fn remove(app: &AppHandle, db: &Db, id: i64) -> Result<()> {
     let state = app.state::<AppState>();
     let kept = crate::clips::keep_for_redo(app, db, &db.bar_clips(id)?)?;
@@ -621,6 +624,7 @@ pub(crate) fn remove(app: &AppHandle, db: &Db, id: i64) -> Result<()> {
     let giving = |clip| state.clips.is_giving(clip);
     let mut gone = delete_edit_in(db, id, &kept, giving, files, |clip| state.clips.stop(clip))?;
     gone.clips.retain(|(clip, _)| !kept.contains(&clip.id));
+    crate::vods::cancel_asked_by(app, db, id, |_| true);
     after_delete(app, id, gone);
     Ok(())
 }

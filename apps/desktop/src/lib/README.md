@@ -112,7 +112,7 @@ Svelte components (`.svelte`), modules (`.ts`) and stores (`.svelte.ts`). The we
 - `cuts.svelte.ts`: a VOD's or an edit's cuts, chapters and highlights.
 - `MarkEditor.svelte`: a chapter's title or a highlight's note.
 - `markHover.svelte.ts`: the mark under the pointer, lit in both places.
-- `stretches.ts`: what of a VOD is transcribed.
+- `stretches.ts`: what of a VOD, or of what an edit plays, is transcribed.
 
 ## Clips and edits
 

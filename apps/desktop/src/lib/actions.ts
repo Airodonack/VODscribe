@@ -8,7 +8,7 @@
 
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { untrack } from "svelte";
-import { api, type Edit, type Vod } from "./api";
+import { api, type Edit, type Stretch, type Vod } from "./api";
 import { ask, choose } from "./ask";
 import { cuts } from "./cuts.svelte";
 import { edits } from "./edits.svelte";
@@ -83,9 +83,13 @@ export async function copyChapters(chapters: { start: number; text: string | nul
 }
 
 /** What Cancel asks of `vod`'s transcription: the question, the button that cancels it and the one that
- *  doesn't. A paused one isn't going, so it's neither stopped nor kept going. */
-export function cancelAsks(vod: Vod): [string, string, string] {
-  const rest = `What's transcribed so far is kept${onDisk(vod) ? "" : "; what's downloaded for the rest is deleted"}.`;
+ *  doesn't. A paused one isn't going, so it's neither stopped nor kept going. It ends all that's asked of
+ *  the VOD (`stretches`), an edit's too. */
+export function cancelAsks(vod: Vod, stretches: Pick<Stretch, "status" | "asked_by">[] = []): [string, string, string] {
+  const edits = stretches.some((s) => s.status !== "done" && s.asked_by != null)
+    ? " Your edits' transcription of it stops too."
+    : "";
+  const rest = `What's transcribed so far is kept${onDisk(vod) ? "" : "; what's downloaded for the rest is deleted"}.${edits}`;
   return vod.status === "paused"
     ? [`Cancel transcribing “${vod.title}”? ${rest}`, "Cancel it", "Keep it paused"]
     : [`Stop transcribing “${vod.title}”? ${rest}`, "Stop", "Keep going"];

@@ -452,3 +452,32 @@ fn two_pieces_of_the_same_stretch_are_each_kept() {
     assert!(db.realize_piece(two, second, db.revision(b).unwrap().unwrap()).unwrap());
     assert!(db.pieces_using(vod).unwrap().is_empty());
 }
+
+/// What an edit asked to be transcribed of a stretch goes with the stretch
+/// as it's kept: asked of the new source, in its time, for the part the
+/// piece plays; a paused one stays paused, and the VOD's own aren't asked
+/// (sources.rs `realize_piece`: "What the piece's edit asked to be
+/// transcribed there, and isn't yet, it asks of `to` too"). One that only
+/// reaches into the piece from its neighbour, to the edge of a line, isn't
+/// asked of it ("nor a sliver").
+#[test]
+fn an_edits_transcription_goes_with_the_stretch_kept() {
+    let db = Db::open(Path::new(":memory:")).unwrap();
+    let vod = db.add_vod(&info("x")).unwrap().0.id;
+    let (edit, piece) = an_edit(&db, vod, 10.0, 20.0);
+    db.request(vod, 11.0, Some(12.0)).unwrap();
+    db.request_from(vod, 5.0, Some(14.0), Some(edit)).unwrap();
+    let paused = db.request_from(vod, 16.0, Some(18.0), Some(edit)).unwrap().id;
+    db.set_stretch_status(paused, crate::db::Status::Paused, 0.0, None).unwrap();
+    db.request_from(vod, 19.7, Some(30.0), Some(edit)).unwrap();
+    let kept = db.add_realized(vod, 10.0, 20.0).unwrap();
+    assert!(db.realize_piece(piece, kept, db.revision(edit).unwrap().unwrap()).unwrap());
+    let asked: Vec<_> = db.requests(kept).unwrap().iter().map(|s| (s.start, s.end, s.status, s.asked_by)).collect();
+    assert_eq!(
+        asked,
+        [
+            (0.0, Some(4.0), crate::db::Status::Queued, Some(edit)),
+            (6.0, Some(8.0), crate::db::Status::Paused, Some(edit)),
+        ]
+    );
+}

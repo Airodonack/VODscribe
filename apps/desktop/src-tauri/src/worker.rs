@@ -336,9 +336,22 @@ impl Worker {
     /// Returns whether a stage was running one. The library's lock is
     /// taken before this, as for `control`.
     pub fn control_vod(&self, vod_id: i64, reason: Stop, idle: impl FnOnce(&[i64]) -> Result<()>) -> Result<bool> {
+        self.control_vod_but(vod_id, reason, &[], idle)
+    }
+
+    /// `control_vod`, less the requests `spared` (another entry's, going on
+    /// as the VOD is removed): one of those running isn't stopped, nor
+    /// given to `idle`, nor counted.
+    pub fn control_vod_but(
+        &self,
+        vod_id: i64,
+        reason: Stop,
+        spared: &[i64],
+        idle: impl FnOnce(&[i64]) -> Result<()>,
+    ) -> Result<bool> {
         let queue = self.lock_to_control();
         let mut running = Vec::new();
-        for job in queue.jobs.iter().filter(|j| j.vod_id == vod_id) {
+        for job in queue.jobs.iter().filter(|j| j.vod_id == vod_id && !spared.contains(&j.stretch_id)) {
             job.stop(reason);
             running.push(job.stretch_id);
         }
@@ -514,6 +527,10 @@ fn run(stage: Stage, mut ctx: Ctx, rx: Receiver<()>) {
                 let stop = *reason.lock().unwrap();
                 let finished = finish(stage, &ctx.db, &ctx.paths, stretch.id, &result, stop, progress)
                     .and_then(|()| if was_gone { Ok(()) } else { forget_if_erased(&ctx.db, vod.id) });
+                let finished = finished.and_then(|()| match stage {
+                    Stage::Transcribe => end_others_met(&ctx.db, &ctx.paths, vod.id, &queue),
+                    Stage::Download => Ok(()),
+                });
                 let Err(e) = finished else {
                     queue.jobs.retain(|j| !Arc::ptr_eq(&j.flag, &flag));
                     break result.as_ref().err().filter(|_| stop.is_none()).and_then(unsaved);
@@ -536,6 +553,9 @@ fn run(stage: Stage, mut ctx: Ctx, rx: Receiver<()>) {
                 return;
             }
         };
+        if stage == Stage::Transcribe && stretch.asked_by.is_some() {
+            crate::job_list::transcribing(&ctx.app, None);
+        }
         // Its files dealt with (`cancel`): Play's download may write them now.
         ctx.turn = None;
         // Nothing could be saved, so it's back in its queue (`finish`): begun
@@ -737,16 +757,40 @@ pub(crate) fn let_audio_go(db: &Db, paths: &Paths, vod_id: i64) -> Result<()> {
     Ok(())
 }
 
+/// Ends request `stretch`, no stage at it but the caller's, if it has
+/// nothing left to do (`Db::is_met`: an edit's, its stretch transcribed
+/// since for another entry): whether it did. It goes with its audio; its
+/// lines are there.
+pub fn ended_as_met(db: &Db, paths: &Paths, stretch: &Stretch) -> Result<bool> {
+    if !db.is_met(stretch)? {
+        return Ok(false);
+    }
+    pipeline::remove_section(paths, stretch.vod_id, stretch.id);
+    db.end_met(stretch)?;
+    let_audio_go(db, paths, stretch.vod_id)?;
+    Ok(true)
+}
+
+/// As a stage lets go of a stretch of VOD `vod_id` transcribed: ends the
+/// requests it left with nothing to do (`ended_as_met`), a paused or failed
+/// one too, which no stage would take up to find out. One a stage is at
+/// (`queue`) finds out itself.
+fn end_others_met(db: &Db, paths: &Paths, vod_id: i64, queue: &Queue) -> Result<()> {
+    for request in db.requests(vod_id)? {
+        if queue.jobs.iter().all(|j| j.stretch_id != request.id) {
+            ended_as_met(db, paths, &request)?;
+        }
+    }
+    Ok(())
+}
+
 /// A progress reporter that remembers the last value, and throttles a
 /// download's events. A transcription's come a few at once, then none for a
 /// while: each is sent, or the page would go on showing the first.
-/// The event says which request of which VOD, and its progress within it.
-fn reporter<'a>(
-    app: &'a AppHandle,
-    vod_id: i64,
-    stretch_id: i64,
-    progress: &'a mut f64,
-) -> impl FnMut(Status, f64) + 'a {
+/// The event says which request of which VOD, and its progress within it;
+/// the list of jobs hears of an edit's too.
+fn reporter<'a>(app: &'a AppHandle, stretch: &Stretch, progress: &'a mut f64) -> impl FnMut(Status, f64) + 'a {
+    let (vod_id, stretch_id, asked_by) = (stretch.vod_id, stretch.id, stretch.asked_by);
     let mut last = (Status::Queued, Instant::now());
     move |status, p| {
         *progress = p;
@@ -754,11 +798,22 @@ fn reporter<'a>(
         if status != last.0 || status == Status::Transcribing || now - last.1 >= PROGRESS_INTERVAL {
             last = (status, now);
             crate::page::emit(app, "vod-progress", (vod_id, stretch_id, status, p));
+            match asked_by {
+                Some(entry) if status == Status::Transcribing => {
+                    crate::job_list::transcribing(app, Some((entry, p)));
+                }
+                // Another part of an edit's may be at the transcriber.
+                Some(_) => crate::job_list::changed(app),
+                None => {}
+            }
         }
     }
 }
 
 fn download(ctx: &mut Ctx, vod: &Vod, stretch: &Stretch, flag: &AtomicBool, progress: &mut f64) -> Result<()> {
+    if ended_as_met(&ctx.db, &ctx.paths, stretch)? {
+        return Ok(());
+    }
     let bin = ctx.paths.bin();
     // Local files don't need the video downloader; pipeline::download asks for it otherwise.
     let yt_dlp = tools::find_yt_dlp(&bin);
@@ -773,7 +828,7 @@ fn download(ctx: &mut Ctx, vod: &Vod, stretch: &Stretch, flag: &AtomicBool, prog
     let relays = ctx.turn.is_some();
     let mut last_relayed: Option<Instant> = None;
     let found = {
-        let mut report = reporter(&app, vod.id, stretch.id, progress);
+        let mut report = reporter(&app, stretch, progress);
         let report = |status: Status, p: f64| {
             report(status, p);
             let due = last_relayed.is_none_or(|at| at.elapsed() >= PROGRESS_INTERVAL);
@@ -850,6 +905,9 @@ fn download(ctx: &mut Ctx, vod: &Vod, stretch: &Stretch, flag: &AtomicBool, prog
 }
 
 fn transcribe(ctx: &mut Ctx, vod: &Vod, stretch: &Stretch, flag: &AtomicBool, progress: &mut f64) -> Result<()> {
+    if ended_as_met(&ctx.db, &ctx.paths, stretch)? {
+        return Ok(());
+    }
     // Its own section, its 0 at its start; or else the VOD's whole audio.
     let file = |path: Option<String>| path.map(std::path::PathBuf::from).filter(|p| p.is_file());
     let audio = match file(stretch.audio.clone()) {
@@ -869,7 +927,7 @@ fn transcribe(ctx: &mut Ctx, vod: &Vod, stretch: &Stretch, flag: &AtomicBool, pr
     ctx.emit_vod(vod.id);
 
     let app = ctx.app.clone();
-    let mut report = reporter(&app, vod.id, stretch.id, progress);
+    let mut report = reporter(&app, stretch, progress);
     // The pipeline holds the stage's connection, so notices go through a second one.
     let notes = Db::open_in(&ctx.paths)?;
     let on_card = ctx.on_card.clone();

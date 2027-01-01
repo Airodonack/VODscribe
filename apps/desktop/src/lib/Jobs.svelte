@@ -1,20 +1,21 @@
 <script lang="ts">
   // The jobs under way, at the bottom of the library (as a file manager
   // shows its copies): the clips and edits being made, one at a time, the
-  // removed VODs being erased beside them, files dropped on the window
-  // being received, and the speech model, the YouTube helper (Deno) and the
-  // GPU add-on downloading (desktop job_list.rs). A line says what's going on, with the progress of
-  // what's being made; clicked, it opens the list above it: each job with its
-  // name, what it's doing and how far, and Cancel; past three, "N more" shows
-  // the rest. The clips and edits waiting can be dragged into another order.
-  // A speech model that didn't download stays, with why and Try again. Shown
+  // removed VODs being erased and the edits being transcribed beside them,
+  // files dropped on the window being received, and the speech model, the
+  // YouTube helper (Deno) and the GPU add-on downloading (desktop
+  // job_list.rs). A line says what's going on, with the progress of what's
+  // being made; clicked, it opens the list above it: each job with its name,
+  // what it's doing and how far, and Cancel; past three, "N more" shows the
+  // rest. The clips and edits waiting can be dragged into another order. A
+  // speech model that didn't download stays, with why and Try again. Shown
   // only while there's something to show.
   import { onMount } from "svelte";
   import { api, events, type Job } from "./api";
   import { DEMO } from "./demo";
   import { ffmpeg } from "./ffmpeg.svelte";
   import Icon from "./Icon.svelte";
-  import { cancelHint, inOrder, jobLine, summary, waitingIds, waitingJobs } from "./jobs";
+  import { cancelHint, inOrder, isBeside, jobLine, summary, waitingIds, waitingJobs } from "./jobs";
   import Popover from "./Popover.svelte";
   import Progress from "./Progress.svelte";
   import { Reorder } from "./reorder.svelte";
@@ -68,7 +69,8 @@
   const running = $derived(jobs.filter((j) => j.kind !== "erase" && (j.running || j.error !== null)));
   /** The one whose progress the button shows. */
   const first = $derived(running.find((j) => j.running));
-  const erasing = $derived(jobs.filter((j) => j.kind === "erase"));
+  // Erasures, and the transcriptions waiting: neither can be dragged.
+  const beside = $derived(jobs.filter((j) => isBeside(j) && !(j.kind === "transcribe" && j.running)));
   const byId = $derived(new Map(waitingJobs(jobs).map((j) => [j.id, j])));
 
   // The clips and edits waiting, dragged into another order: shown so at
@@ -83,15 +85,13 @@
   const waiting = $derived(reorder.order.map((id) => byId.get(id)).filter((j) => j !== undefined));
 
   // Folded, the first three: those being made, then those waiting, then
-  // those being erased. The waiting ones folded away aren't drawn, so a
-  // dragged row goes no further than the last shown (Reorder skips rows
+  // those beside them (erased, or to be transcribed). The waiting ones
+  // folded away aren't drawn, so a dragged row goes no further than the last shown (Reorder skips rows
   // that aren't drawn).
   const hidden = $derived(expanded ? 0 : Math.max(0, jobs.length - SHOWN));
   const shownRunning = $derived(expanded ? running : running.slice(0, SHOWN));
   const shownWaiting = $derived(expanded ? waiting : waiting.slice(0, SHOWN - shownRunning.length));
-  const shownErasing = $derived(
-    expanded ? erasing : erasing.slice(0, SHOWN - shownRunning.length - shownWaiting.length),
-  );
+  const shownBeside = $derived(expanded ? beside : beside.slice(0, SHOWN - shownRunning.length - shownWaiting.length));
 
   // It leaves the list with the news that it's out of the queue (one being
   // made, once its ffmpeg has ended).
@@ -174,7 +174,7 @@
         </div>
       {/each}
     </div>
-    {#each shownErasing as job (job.id)}
+    {#each shownBeside as job (`${job.kind}-${job.id}`)}
       <div class="job" role="listitem" data-job="{job.kind}-{job.id}">{@render inner(job)}</div>
     {/each}
   </div>

@@ -2062,3 +2062,47 @@ fn what_is_muted_is_news_only_when_it_changed() {
     assert!(db.set_muted(vod, &[]).unwrap(), "no longer muted");
     assert!(db.vod(vod).unwrap().unwrap().muted.is_empty());
 }
+
+/// V52 only adds who a request was asked by (db.rs `MIGRATE_V52`): every
+/// other table and column is as it was, so 0.7.3 and 0.7.4, which read and
+/// write them by name, lose nothing on a library this version opened.
+#[test]
+fn v52_adds_who_asked_to_the_stretches_and_changes_nothing_else() {
+    let format = MIGRATIONS.iter().position(|migration| *migration == MIGRATE_V52).unwrap();
+    let before = schema_at(format);
+    let mut after = schema_at(format + 1);
+    let stretches = after.iter_mut().find(|(t, _)| t == "stretches").expect("no stretches table");
+    assert_eq!(stretches.1.pop().as_deref(), Some("asked_by"));
+    assert_eq!(after, before);
+}
+
+/// 0.7.3 on a library this version has opened, then this version again
+/// (db.rs `MIGRATE_V52`: "what it asks is the VOD's"; "its request is then
+/// ended, its lines kept, at the next start"): what 0.7.3 asked is its
+/// VOD's, and the request of an edit it deleted is still there, with what it
+/// had transcribed, its entry gone.
+#[test]
+fn an_edits_request_outlives_the_edit_deleted_by_0_7_3_and_what_0_7_3_asks_is_the_vods() {
+    let (_dir, path) = library("v52-and-back");
+    let (vod, edit, edits) = {
+        let db = Db::open(&path).unwrap();
+        let vod = db.add_vod(&info("a")).unwrap().0.id;
+        let edit = db.add_edit("Best of").unwrap().id;
+        db.add_piece(edit, vod, (0.0, 50.0), "p", None).unwrap();
+        let edits = db.request_from(vod, 0.0, Some(50.0), Some(edit)).unwrap().id;
+        db.set_reached(edits, Some(20.0)).unwrap();
+        (vod, edit, edits)
+    };
+    // 0.7.3, as it writes the library: the edit deleted, a request made.
+    let older = Connection::open(&path).unwrap();
+    older.execute_batch("PRAGMA foreign_keys = ON").unwrap();
+    older.execute("DELETE FROM clips WHERE id = ?1", [edit]).unwrap();
+    older
+        .execute("INSERT INTO stretches (vod_id, start, end, status) VALUES (?1, 300.0, 350.0, 'queued')", [vod])
+        .unwrap();
+    drop(older);
+    let db = upgraded(&path);
+    let requests: Vec<_> = db.requests(vod).unwrap().iter().map(|s| (s.start, s.reached, s.asked_by)).collect();
+    assert_eq!(requests, [(0.0, Some(20.0), Some(edit)), (300.0, None, None)]);
+    assert_eq!(db.orphaned_requests().unwrap().iter().map(|s| s.id).collect::<Vec<_>>(), [edits]);
+}

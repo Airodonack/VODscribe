@@ -673,3 +673,270 @@ fn a_cancel_keeps_a_video_downloaded_on_request() {
     assert!(Path::new(&video).is_file(), "its video stays");
     assert_eq!(app.db().media_path(vod).unwrap(), Some(video));
 }
+
+/// Transcribe pressed in edit `edit`'s transcript, for all it plays
+/// (`transcribe_edit`).
+fn transcribe_edit(app: &TestApp, edit: i64) {
+    app.invoke("transcribe_edit", json!({ "id": edit })).unwrap();
+}
+
+/// Transcribe in an edit transcribes what the edit plays and no more of its
+/// VOD (vods.rs `transcribe_edit`: "Only what the pieces play is asked for,
+/// not the VOD around it").
+#[test]
+fn an_edit_transcribed_has_only_what_it_plays_of_its_vod_transcribed() {
+    let app = transcribing();
+    app.hears(&[(10.0, "Said before it."), (330.0, "Said in the edit."), (500.0, "Said after it.")]);
+    let vod = app.file("Ten minutes.mp4", 10.0);
+    let edit = app.edit_of(&[(vod, 300.0, 360.0)]);
+    transcribe_edit(&app, edit);
+    app.settled(vod);
+    assert_eq!(app.lines(vod), lines(&[(330.0, "Said in the edit.")]));
+    assert_eq!(app.stretches(vod), [(300.0, Some(360.0), Status::Done)]);
+    let shown = app.invoke("edit_lines", json!({ "id": edit })).unwrap();
+    assert_eq!(shown[0]["text"], json!("Said in the edit."));
+}
+
+/// A part of what an edit plays can be asked for alone, from its row in the
+/// edit's transcript (vods.rs `transcribe_edit`: "with `vod_id`, `start` and
+/// `end` ..., what it plays of that stretch").
+#[test]
+fn a_part_of_an_edit_is_transcribed_alone() {
+    let app = transcribing();
+    app.hears(&[(330.0, "Said in the edit.")]);
+    let vod = app.file("Ten minutes.mp4", 10.0);
+    let edit = app.edit_of(&[(vod, 0.0, 60.0), (vod, 300.0, 360.0)]);
+    app.invoke("transcribe_edit", json!({ "id": edit, "vodId": vod, "start": 330.0, "end": 420.0 })).unwrap();
+    app.settled(vod);
+    assert_eq!(app.stretches(vod), [(330.0, Some(360.0), Status::Done)]);
+}
+
+/// A VOD removed can still be transcribed from an edit that uses it, though
+/// not as a VOD (vods.rs `transcribe_edit`; `transcribe_stretch`).
+#[test]
+fn a_removed_vods_footage_an_edit_uses_is_transcribed_from_the_edit() {
+    let app = transcribing();
+    app.hears(&[(330.0, "Said in the edit.")]);
+    let vod = app.file("Ten minutes.mp4", 10.0);
+    let edit = app.edit_of(&[(vod, 300.0, 360.0)]);
+    app.invoke("delete_vod", json!({ "id": vod })).unwrap();
+    assert!(app.ask(vod, 300.0, Some(360.0)).is_err(), "asked as a VOD of the list");
+    transcribe_edit(&app, edit);
+    app.settled(vod);
+    assert_eq!(app.lines(vod), lines(&[(330.0, "Said in the edit.")]));
+}
+
+/// The same stretch asked from its VOD and from an edit is transcribed once:
+/// the edit's request ends with nothing to do (worker.rs `ended_as_met`).
+#[test]
+fn a_stretch_asked_from_a_vod_and_an_edit_is_transcribed_once() {
+    let app = transcribing();
+    app.hears(&[(330.0, "Said in the edit.")]);
+    let vod = app.file("Ten minutes.mp4", 10.0);
+    let edit = app.edit_of(&[(vod, 300.0, 360.0)]);
+    let gate = Gate::new();
+    app.worker().holds(&gate);
+    {
+        // The edit's asked first, then the VOD's, ahead of it.
+        let state = app.state();
+        let (_held, _) = state.worker.hold_starts();
+        transcribe_edit(&app, edit);
+        let own = app.asked(vod, 300.0, Some(360.0));
+        app.db().keep_place_first(Queue::Transcribe, own);
+    }
+    app.held(vod, &gate);
+    // What a second transcription of it would hear.
+    app.hears(&[(330.0, "Said again.")]);
+    gate.open();
+    app.settled(vod);
+    assert_eq!(app.requests(vod), []);
+    assert_eq!(app.stretches(vod), [(300.0, Some(360.0), Status::Done)]);
+    assert_eq!(app.lines(vod), lines(&[(330.0, "Said in the edit.")]));
+}
+
+/// An edit's parts are transcribed in the order asked, before a VOD asked
+/// for after them: each is made ready while the one before is transcribed
+/// (core stretches.rs `next_stretch`).
+#[test]
+fn an_edits_parts_go_before_a_vod_asked_for_after_them() {
+    let app = transcribing();
+    let vod = app.file("Ten minutes.mp4", 10.0);
+    let after = app.file("Day 4.mp4", 10.0);
+    let edit = app.edit_of(&[(vod, 0.0, 120.0), (vod, 200.0, 260.0), (vod, 300.0, 360.0)]);
+    let gate = Gate::new();
+    app.worker().holds(&gate);
+    transcribe_edit(&app, edit);
+    app.asked(after, 0.0, None);
+    app.held(vod, &gate);
+    let parts: Vec<i64> = app.requests(vod).iter().map(|s| s.id).collect();
+    app.ready(parts[1]);
+    app.ready(parts[2]);
+    assert_eq!(app.vod(after).status, Status::Queued, "it's ahead of the edit's parts");
+}
+
+/// A site's VOD, ten minutes, 5:00 to 7:00 of it asked for from an edit,
+/// its section downloaded, and the site refusing any download from then on;
+/// the worker held at `gate`, the first minute's line written. The VOD's id
+/// and the edit's.
+fn held_section(app: &TestApp, gate: &Gate) -> (i64, i64) {
+    app.hears(&[(310.0, "The Eagle has landed."), (400.0, "Said later on.")]);
+    let vod = app.add_site_vod("youtube", "noa29qsTc4g", "Day 3", 600.0);
+    let edit = app.edit_of(&[(vod.id, 300.0, 420.0)]);
+    app.worker().holds(gate);
+    transcribe_edit(app, edit);
+    app.held(vod.id, gate);
+    app.yt_dlp.refuses(&vod.info.url);
+    (vod.id, edit)
+}
+
+/// An edit's paused part goes on from the audio it has, with its site
+/// refusing or no network, on Resume in the VOD's row (vods.rs
+/// `requeue_request`: "the transcriber's if its audio is here, so it goes on
+/// with no site to ask").
+#[test]
+fn an_edits_part_resumed_uses_the_audio_it_has() {
+    let app = transcribing();
+    let gate = Gate::new();
+    let (vod, _) = held_section(&app, &gate);
+    app.on("pause_vod", vod);
+    app.settled(vod);
+    gate.open();
+    app.on("resume_vod", vod);
+    assert_eq!(app.settled(vod).error, None);
+    assert_eq!(app.stretches(vod), [(300.0, Some(420.0), Status::Done)]);
+    assert_eq!(app.lines(vod), lines(&[(310.0, "The Eagle has landed."), (400.0, "Said later on.")]));
+}
+
+/// An edit's failed part goes on from the audio it has too, on Try again in
+/// the edit's transcript (vods.rs `transcribe_edit`: "Its own requests there
+/// that were paused or failed go on again").
+#[test]
+fn an_edits_failed_part_tried_again_uses_the_audio_it_has() {
+    let app = transcribing();
+    app.hears(&[(310.0, "The Eagle has landed.")]);
+    let vod = app.add_site_vod("youtube", "noa29qsTc4g", "Day 3", 600.0);
+    let edit = app.edit_of(&[(vod.id, 300.0, 420.0)]);
+    app.worker().fails_at(0.0, "Error: the model couldn't be read");
+    transcribe_edit(&app, edit);
+    assert_eq!(app.settled(vod.id).status, Status::Error);
+    app.yt_dlp.refuses(&vod.info.url);
+    app.worker().works();
+    transcribe_edit(&app, edit);
+    assert_eq!(app.settled(vod.id).error, None);
+    assert_eq!(app.stretches(vod.id), [(300.0, Some(420.0), Status::Done)]);
+    assert_eq!(app.lines(vod.id), lines(&[(310.0, "The Eagle has landed.")]));
+}
+
+/// An edit's paused part that its VOD's own transcription then does ends:
+/// nothing would show it any more (worker.rs `end_others_met`: "a paused or
+/// failed one too, which no stage would take up to find out").
+#[test]
+fn an_edits_paused_part_ends_once_its_vod_is_transcribed() {
+    let app = transcribing();
+    app.hears(&[(330.0, "Said in the edit.")]);
+    let vod = app.file("Ten minutes.mp4", 10.0);
+    let edit = app.edit_of(&[(vod, 300.0, 360.0)]);
+    {
+        let state = app.state();
+        let (_held, _) = state.worker.hold_starts();
+        transcribe_edit(&app, edit);
+        app.on("pause_vod", vod);
+        app.asked(vod, 0.0, None);
+    }
+    eventually("nothing asked any more", || app.requests(vod).is_empty());
+    assert_eq!(app.vod(vod).status, Status::Done);
+    assert_eq!(app.lines(vod), lines(&[(330.0, "Said in the edit.")]));
+}
+
+/// An edit's paused part whose piece was taken out of it is ended at the next
+/// start, and one it still plays is kept (vods.rs `end_unlisted_requests`:
+/// "its paused or failed ones of what it no longer plays").
+#[test]
+fn an_edits_paused_part_it_no_longer_plays_is_ended_at_the_next_start() {
+    let app = TestApp::new();
+    let vod = app.file("Ten minutes.mp4", 10.0);
+    let edit = app.edit_of(&[(vod, 100.0, 160.0), (vod, 300.0, 360.0)]);
+    {
+        let state = app.state();
+        let (_held, _) = state.worker.hold_starts();
+        transcribe_edit(&app, edit);
+        app.on("pause_vod", vod);
+    }
+    let shown = app.invoke("get_edit", json!({ "id": edit })).unwrap();
+    app.invoke("remove_piece", json!({ "id": shown["pieces"][0]["id"] })).unwrap();
+    assert_eq!(app.requests(vod).len(), 2, "ended before an undo could bring it back");
+    let app = TestApp::on(app.quit());
+    let left: Vec<_> = app.requests(vod).iter().map(|s| (s.start, s.status)).collect();
+    assert_eq!(left, [(300.0, Status::Paused)]);
+}
+
+/// Transcribing again only what's outdated leaves an edit's failed part of
+/// the rest as it is (vods.rs `retranscribe_vod`: "an edit's failed one of
+/// another part stays").
+#[test]
+fn transcribing_whats_outdated_leaves_an_edits_failed_part_elsewhere() {
+    let app = TestApp::new();
+    let vod = app.file("Ten minutes.mp4", 10.0);
+    let edit = app.edit_of(&[(vod, 30.0, 50.0), (vod, 300.0, 360.0)]);
+    let state = app.state();
+    let (_held, _) = state.worker.hold_starts();
+    transcribe_edit(&app, edit);
+    for request in app.requests(vod) {
+        app.db().set_stretch_status(request.id, Status::Error, 0.0, Some("It failed.")).unwrap();
+    }
+    {
+        // The first minute transcribed before models were recorded.
+        let mut db = app.db();
+        vodscribe_core::testkit::library::says(&mut db, vod, said(10.0, "The old start."));
+        db.atomically(|db| db.finish_stretch(db.request(vod, 0.0, Some(60.0))?.id)).unwrap();
+    }
+    app.invoke("retranscribe_vod", json!({ "id": vod, "outdated": true })).unwrap();
+    let asked: Vec<_> = app.requests(vod).iter().map(|s| (s.start, s.asked_by)).collect();
+    assert_eq!(asked, [(300.0, Some(edit)), (0.0, None)]);
+}
+
+/// What an edit's transcript reads of its VODs says which requests are the
+/// edit's own (vods.rs `EditStretches::mine`: "The ids of the requests among
+/// them asked from this edit").
+#[test]
+fn an_edits_transcript_tells_its_own_requests_from_its_vods() {
+    let app = TestApp::new();
+    let vod = app.file("Ten minutes.mp4", 10.0);
+    let edit = app.edit_of(&[(vod, 0.0, 60.0), (vod, 300.0, 360.0)]);
+    app.asked(vod, 0.0, Some(60.0));
+    transcribe_edit(&app, edit);
+    let read = app.invoke("edit_stretches", json!({ "id": edit })).unwrap();
+    let vods = read.as_array().unwrap();
+    assert_eq!(vods.len(), 1, "a VOD it plays twice is read once: {read}");
+    assert_eq!(vods[0]["vod_id"], json!(vod));
+    let requests = app.requests(vod);
+    let whose: Vec<_> = requests.iter().map(|s| (s.start, s.asked_by)).collect();
+    assert_eq!(whose, [(0.0, None), (300.0, Some(edit))]);
+    assert_eq!(vods[0]["stretches"].as_array().unwrap().len(), 2, "{read}");
+    assert_eq!(vods[0]["mine"], json!([requests[1].id]));
+}
+
+/// An edit deleted ends the transcription started from it, keeping its lines
+/// so far, and not its VOD's (edits.rs `delete_edit`: "the transcription
+/// started from it ends, its lines so far kept").
+#[test]
+fn deleting_an_edit_ends_its_transcription_keeping_its_lines_and_not_the_vods() {
+    let app = transcribing();
+    app.hears(&[(10.0, "The Eagle has landed.")]);
+    let vod = app.file("Ten minutes.mp4", 10.0);
+    let edit = app.edit_of(&[(vod, 0.0, 180.0), (vod, 200.0, 260.0)]);
+    let gate = Gate::new();
+    app.worker().holds(&gate);
+    transcribe_edit(&app, edit);
+    app.held(vod, &gate);
+    let vods = app.asked(vod, 400.0, Some(460.0));
+    app.on("delete_edit", edit);
+    eventually("the edit's requests ended", || app.requests(vod).iter().all(|s| s.id == vods));
+    gate.open();
+    app.settled(vod);
+    assert_eq!(app.lines(vod), lines(&[(10.0, "The Eagle has landed.")]));
+    let stretches = app.stretches(vod);
+    assert!(stretches.iter().all(|s| s.2 == Status::Done), "{stretches:?}");
+    assert_eq!(stretches.last().map(|s| (s.0, s.1)), Some((400.0, Some(460.0))), "the VOD's own ended too");
+    assert!(stretches.iter().all(|s| s.0 != 200.0), "what waited was transcribed: {stretches:?}");
+}

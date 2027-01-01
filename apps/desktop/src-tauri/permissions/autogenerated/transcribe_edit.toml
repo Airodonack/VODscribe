@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-transcribe-edit"
+description = "Enables the transcribe_edit command without any pre-configured scope."
+commands.allow = ["transcribe_edit"]
+
+[[permission]]
+identifier = "deny-transcribe-edit"
+description = "Denies the transcribe_edit command without any pre-configured scope."
+commands.deny = ["transcribe_edit"]

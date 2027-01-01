@@ -1,15 +1,17 @@
 //! The list of jobs the library shows (Jobs.svelte): the clips' queue (clips
 //! cut and edits rendered, one at a time: `clips::Cutter`), then the
 //! erasures of removed VODs (`vods::Sweeper`), which run beside it, then the
-//! files dropped on the window being received (`receive`), then the speech
-//! model's download (`speech_model`), Deno's (`setup::begin_deno`) and the
-//! GPU add-on's (`setup::start_addon`), each with how far it is. Sent whole
-//! as `jobs` whenever it changes, by a thread of its own: the queues
+//! edits being transcribed (`vods::transcribe_edit`), which no VOD's row may
+//! show, then the files dropped on the window being received (`receive`), then
+//! the speech model's download (`speech_model`), Deno's (`setup::begin_deno`)
+//! and the GPU add-on's (`setup::start_addon`), each with how far it is. Sent
+//! whole as `jobs` whenever it changes, by a thread of its own: the queues
 //! (`Jobs::watch`) and the progress of what's running only send it word, so
 //! nothing that changes a queue while holding the library's lock waits on
 //! the list's reads.
 
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 
 use serde::{Deserialize, Serialize};
@@ -30,6 +32,9 @@ pub(crate) enum Kind {
     Edit,
     /// A removed VOD's transcript, chat and files, erased.
     Erase,
+    /// What an edit plays, transcribed: one job for all it asked for
+    /// (`vods::transcribe_edit`). A VOD's own shows in its row.
+    Transcribe,
     /// A file dropped on the window, received from the app it came from.
     Receive,
     /// The speech model, downloading, or its download failed.
@@ -53,7 +58,8 @@ pub(crate) enum Queue {
 #[derive(Serialize, Clone, Debug, PartialEq)]
 pub(crate) struct Job {
     kind: Kind,
-    /// The clip's or edit's id; the VOD's, for an erasure; the file's own
+    /// The clip's or edit's id (the entry's it was asked from, for a
+    /// transcription); the VOD's, for an erasure; the file's own
     /// (`receive`), for one received.
     id: i64,
     /// The clip's or edit's title; the VOD's, for an erasure; the file's name.
@@ -72,6 +78,11 @@ pub(crate) struct JobList {
     /// The progress of each queue's running job, by its id.
     rendering: Mutex<Option<Reported>>,
     erasing: Mutex<Option<Reported>>,
+    /// The progress of the edit's request being transcribed, by the edit's id.
+    transcribing: Mutex<Option<Reported>>,
+    /// Whether the list may show a transcription: from the first time one
+    /// was asked from an edit. Till then no word is sent for them.
+    transcribes: AtomicBool,
     /// Its thread, for `close` to wait for.
     #[cfg(test)]
     thread: Mutex<Option<std::thread::JoinHandle<()>>>,
@@ -86,6 +97,8 @@ impl JobList {
             word: Mutex::default(),
             rendering: Mutex::default(),
             erasing: Mutex::default(),
+            transcribing: Mutex::default(),
+            transcribes: AtomicBool::default(),
             #[cfg(test)]
             thread: Mutex::default(),
         }
@@ -160,6 +173,28 @@ pub(crate) fn progressed_on(app: &AppHandle, queue: Queue, id: i64, progress: f6
     }
 }
 
+/// Word that VODs' requests changed: the edits being transcribed may have.
+pub(crate) fn transcriptions_changed(app: &AppHandle, db: &Db) {
+    let Some(state) = app.try_state::<AppState>() else { return };
+    let transcribes = &state.job_list.transcribes;
+    if !transcribes.load(Ordering::Relaxed) {
+        if db.clips_transcribing().is_ok_and(|clips| clips.is_empty()) {
+            return;
+        }
+        transcribes.store(true, Ordering::Relaxed);
+    }
+    changed(app);
+}
+
+/// How far the request being transcribed is, by the id of the edit it was
+/// asked from; None once it's over.
+pub(crate) fn transcribing(app: &AppHandle, along: Option<Reported>) {
+    if let Some(state) = app.try_state::<AppState>() {
+        *state.job_list.transcribing.lock().unwrap() = along;
+        changed(app);
+    }
+}
+
 /// Sends the list each time word comes that it may have changed, if it has.
 fn send_changes(app: &AppHandle, heard: Receiver<()>) {
     let mut last = None;
@@ -185,11 +220,37 @@ fn listed(app: &AppHandle) -> Vec<Job> {
     let db = state.reads.lock().unwrap();
     let out = |id| state.clips.is_out(id);
     let mut jobs = arrange(render, erase, (rendering, erasing), |queue, id| describe(&db, queue, id, out));
+    jobs.extend(edits_transcribed(&state, &db));
     jobs.extend(receiving(&state));
     jobs.extend(speech_model(&state));
     jobs.extend(deno(&state));
     jobs.extend(addon(&state));
     jobs
+}
+
+/// The edits with transcriptions of theirs waiting or running, as jobs: one
+/// each, however many stretches it asked for, its progress that of the one
+/// being transcribed.
+fn edits_transcribed(state: &AppState, db: &Db) -> Vec<Job> {
+    let clips = db.clips_transcribing().unwrap_or_else(|e| {
+        eprintln!("the edits being transcribed: {e:#}");
+        Vec::new()
+    });
+    if !clips.is_empty() {
+        state.job_list.transcribes.store(true, Ordering::Relaxed);
+    }
+    let along = *state.job_list.transcribing.lock().unwrap();
+    let progress =
+        |id: i64, running: bool| along.filter(|&(of, _)| running && of == id).map(|(_, p)| p.clamp(0.0, 1.0));
+    let job = |(id, label, running): (i64, String, bool)| Job {
+        kind: Kind::Transcribe,
+        id,
+        label,
+        running,
+        progress: progress(id, running),
+        error: None,
+    };
+    clips.into_iter().map(job).collect()
 }
 
 /// The speech model's download, as a job, while it's under way, and once it
@@ -313,7 +374,9 @@ pub(crate) async fn reorder_jobs(app: AppHandle, ids: Vec<i64>) -> CmdResult<()>
 
 /// Cancels a job from the list: a clip or edit is taken out of the queue or
 /// stopped (`Cutter::cancel_job`); an erasure is stopped, what's left of the
-/// VOD erased at the next start (`Sweeper::cancel`); a file being received
+/// VOD erased at the next start (`Sweeper::cancel`); an edit's transcription
+/// ends, its lines so far kept, but for its parts paused or failed, which
+/// aren't in the job (`vods::cancel_asked_by`); a file being received
 /// stops, and what came of it goes (`Receives::cancel`); the speech model's
 /// download stops, or is given up once it has failed, and what it had goes
 /// (`speech_model::cancel`), as the GPU add-on's does (`setup::cancel_addon`);
@@ -324,6 +387,7 @@ pub(crate) async fn cancel_job(app: AppHandle, kind: Kind, id: i64) -> CmdResult
     match kind {
         Kind::Clip | Kind::Edit => state.clips.cancel_job(&app, id),
         Kind::Erase => state.sweeper.cancel(id),
+        Kind::Transcribe => crate::vods::cancel_asked_by(&app, &state.db.lock().unwrap(), id, |s| !s.is_stopped()),
         Kind::Receive => {
             if state.receives.cancel(id) {
                 changed(&app);

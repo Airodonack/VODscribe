@@ -206,3 +206,12 @@ test("a drag naming other jobs than are waiting now shows the list as the news h
   assert.deepEqual(ids(inOrder(jobs, [4, 2, 3, 6])), [1, 4, 2, 3, 9], "an id no longer waiting doesn't count");
   assert.deepEqual(ids(inOrder(jobs, [])), [1, 2, 3, 4, 9]);
 });
+
+/** jobs.ts `summary`: "then the edits being transcribed"; `isBeside`: "of a queue beside the clips'". */
+test("an edit being transcribed is counted and said, and can't be dragged", () => {
+  const jobs = [job("clip", 1, true), job("clip", 2), job("transcribe", 3), job("erase", 4, true)];
+  assert.match(summary(jobs), /Erasing .* · Transcribing 1 edit$/);
+  assert.equal(jobLine(job("transcribe", 3, true, 0.42)), "Transcribing · 42%");
+  assert.equal(jobLine(job("transcribe", 3)), "Waiting");
+  assert.deepEqual(waitingIds(jobs), [2]);
+});

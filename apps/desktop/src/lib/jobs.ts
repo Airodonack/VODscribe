@@ -6,13 +6,14 @@ import type { Job } from "./api";
 const counted = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
 /** The button's line: the clips being made, the edits being rendered, then
- *  what's being erased, then what's being received, then the speech model,
- *  then Deno, then the GPU add-on ("Making 2 clips · Rendering 1 edit ·
- *  Erasing 1 removed VOD · Receiving 1 file · Downloading the speech model ·
- *  Downloading the YouTube helper · Downloading the GPU add-on"); empty with
- *  no jobs. A speech model that failed to download says so. `ffmpeg` (what's
- *  said while that downloads: ffmpeg.svelte.ts) comes first of all if one waits
- *  for it: a long line is cut at its end, and its percent would be. */
+ *  what's being erased, then the edits being transcribed, then what's being
+ *  received, then the speech model, then Deno, then the GPU add-on ("Making 2
+ *  clips · Rendering 1 edit · Erasing 1 removed VOD · Transcribing 1 edit ·
+ *  Receiving 1 file · Downloading the speech model · Downloading the YouTube
+ *  helper · Downloading the GPU add-on"); empty with no jobs. A speech model
+ *  that failed to download says so. `ffmpeg` (what's said while that
+ *  downloads: ffmpeg.svelte.ts) comes first of all if one waits for it: a long
+ *  line is cut at its end, and its percent would be. */
 export function summary(jobs: Job[], ffmpeg: string | null = null): string {
   const of = (kind: Job["kind"]) => jobs.filter((j) => j.kind === kind).length;
   const [clips, edits, erasing, receiving] = [of("clip"), of("edit"), of("erase"), of("receive")];
@@ -21,6 +22,7 @@ export function summary(jobs: Job[], ffmpeg: string | null = null): string {
   if (clips) parts.push(`Making ${counted(clips, "clip", "clips")}`);
   if (edits) parts.push(`Rendering ${counted(edits, "edit", "edits")}`);
   if (erasing) parts.push(`Erasing ${counted(erasing, "removed VOD", "removed VODs")}`);
+  if (of("transcribe")) parts.push(`Transcribing ${counted(of("transcribe"), "edit", "edits")}`);
   if (receiving) parts.push(`Receiving ${counted(receiving, "file", "files")}`);
   const model = jobs.find((j) => j.kind === "model");
   if (model) parts.push(`${model.error === null ? "Downloading" : "Couldn't download"} the speech model`);
@@ -41,6 +43,7 @@ export function jobLine(job: Job, ffmpeg: string | null = null): string {
   if (ffmpeg && footageToCome(job)) return ffmpeg;
   const doing = {
     erase: "Erasing",
+    transcribe: "Transcribing",
     edit: "Rendering",
     receive: "Receiving",
     clip: "Making the clip",
@@ -58,6 +61,9 @@ export function cancelHint(kind: Job["kind"]): string {
   if (kind === "deno") return "Cancel: it downloads when VODscribe next starts";
   return "Cancel";
 }
+
+/** Whether `job` is of a queue beside the clips': an erasure or a transcription. */
+export const isBeside = (job: Job) => job.kind === "erase" || job.kind === "transcribe";
 
 /** The clips and edits waiting, in their order: the ones that can be dragged
  *  (files being received and downloads never wait). */

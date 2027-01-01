@@ -24,6 +24,16 @@ export interface Stretch {
   model: string | null;
   /** Its audio is here (its own section or the VOD's whole audio), and so its waveform. */
   audio: boolean;
+  /** A request's: the edit (a clip of the library's list) it was asked from; none for its VOD. */
+  asked_by?: number | null;
+}
+
+/** What of one of an edit's VODs is transcribed and asked for (vods.rs `edit_stretches`). */
+export interface EditStretches {
+  vod_id: number;
+  stretches: Stretch[];
+  /** The ids of the requests among them asked from this edit. */
+  mine: number[];
 }
 
 export interface Vod {
@@ -359,12 +369,12 @@ export type ClipStatus = "waiting" | "cutting" | "ready" | "error";
 
 /** A job in the library's list (desktop job_list.rs): a clip or an edit
  *  being made, one at a time, or a removed VOD being erased, beside them,
- *  or a file dropped on the window being received, or the speech model or
- *  the GPU add-on downloading. */
+ *  or what an edit plays being transcribed, or a file dropped on the window
+ *  being received, or the speech model, Deno or the GPU add-on downloading. */
 export interface Job {
-  kind: "clip" | "edit" | "erase" | "receive" | "model" | "deno" | "addon";
-  /** The clip's or edit's id; the VOD's, for an erasure; the file's own, for one received; 0 for the speech model,
-   *  Deno and the GPU add-on. */
+  kind: "clip" | "edit" | "erase" | "transcribe" | "receive" | "model" | "deno" | "addon";
+  /** The clip's or edit's id (the edit's, for its transcription); the VOD's, for an erasure; the file's own, for
+   *  one received; 0 for the speech model, Deno and the GPU add-on. */
   id: number;
   /** The clip's or edit's title; the VOD's, for an erasure; the file's name; "Speech model"; "YouTube helper"
    *  (Deno); "GPU add-on". */
@@ -1154,6 +1164,12 @@ export const api = {
   /** Asks for `start`..`end` (null: to the end) of a VOD to be transcribed. */
   transcribeStretch: (vodId: number, start: number, end: number | null) =>
     invoke<Stretch>("transcribe_stretch", { vodId, start, end }),
+  /** Asks, from edit (any clip) `id`, for what it plays to be transcribed where it isn't yet: all of it, or what
+   *  it plays of stretch `of` (`editGaps`); its own requests there, paused or failed, go on. */
+  transcribeEdit: (id: number, of?: { vodId: number; start: number; end: number }) =>
+    invoke<void>("transcribe_edit", { id, ...of }),
+  /** What of each of edit (any clip) `id`'s VODs is transcribed and asked for; none of a VOD that's gone. */
+  editStretches: (id: number) => invoke<EditStretches[]>("edit_stretches", { id }),
   /** A VOD's chat count, messages per each of `bins` stretches of `duration`, and its
    *  events; `events: false` leaves those out (`events` is then null). */
   chatOverview: (vodId: number, duration: number, bins: number, events = true) =>

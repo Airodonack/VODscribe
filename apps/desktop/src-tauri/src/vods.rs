@@ -634,14 +634,19 @@ fn stretches_used(db: &Db, id: i64) -> anyhow::Result<Vec<(f64, f64)>> {
 /// (`Sweeper`). Refused by the library (a full disk), nothing is removed, and
 /// a download of its video begins again.
 ///
+/// A transcription started from an edit that uses it goes on
+/// (`transcribe_edit`).
+///
 /// With `delete_video`, it's erased now: first each stretch other clips use
 /// is realized (`realize_all`); if one can't be (offline, a full disk),
 /// nothing is removed, a download of its video begins again, and the answer
 /// is why, for the page to ask what then (otherwise none). With `anyway`
 /// too, it's erased without that: the pieces other clips have of it are
-/// holes. Its transcription stops first (a moment); still stopping after a
-/// while, it's erased once it has, by the sweeper's job. Added back
-/// meanwhile, it's left as it is.
+/// holes. All its transcription stops first, whatever it was started from
+/// (a moment; what an edit asked of a stretch realized, it has asked of
+/// that: core `Db::realize_piece`); still stopping after a while, it's
+/// erased once it has, by the sweeper's job. Added back meanwhile, it's left
+/// as it is.
 #[tauri::command]
 pub(crate) async fn delete_vod(
     app: AppHandle,
@@ -657,6 +662,8 @@ pub(crate) async fn delete_vod(
     if delete_video && !anyway {
         let handle = app.clone();
         let realized = tauri::async_runtime::spawn_blocking(move || realize_all(&handle, id)).await.map_err(err)?;
+        // For what edits asked of the stretches realized, though one failed.
+        state.worker.wake();
         if let Err(e) = realized {
             // It may stay: its video downloads as before, from its start.
             if let Some((_, height)) = downloading {
@@ -678,6 +685,8 @@ pub(crate) async fn delete_vod(
         }
         state.clips.stop_vod(&db, id);
     }
+    // Its own clip: what clips on its clip bar asked of other VODs is its own too.
+    let own = state.db.lock().unwrap().vod_clip(id).map_err(err)?;
     #[cfg(test)]
     crate::testkit::removes(&app);
     let removed = (|| {
@@ -741,11 +750,15 @@ pub(crate) async fn delete_vod(
         let db = state.db.lock().unwrap();
         if listed(&db) {
             added_back = true;
-        } else if let Err(e) = cancel_requests_in(&state, &db, id, |_| true) {
-            // It's out of the list all the same: no stage takes a request of
-            // a VOD out of it (`Db::next_stretch`), and the next start ends
-            // them (`end_unlisted_requests`).
+        } else if let Err(e) = cancel_requests_in(&state, &db, id, |s| delete_video || s.asked_by.is_none()) {
+            // It's out of the list all the same: no stage takes a request
+            // asked from a VOD out of it (`Db::next_stretch`), and the next
+            // start ends them (`end_unlisted_requests`).
             eprintln!("VOD {id}'s requests: {e:#}");
+        }
+        // Its clip bar went with it, added back or not.
+        if let Some(own) = own {
+            cancel_asked_by(&app, &db, own, |_| true);
         }
     }
     if delete_video && !added_back {
@@ -816,25 +829,50 @@ pub(crate) async fn delete_vod(
         state.sweeper.removed(&db, id);
     }
     crate::page::emit(&app, "vod-removed", id);
+    crate::job_list::transcriptions_changed(&app, &db);
     Ok(None)
 }
 
-/// At start, before the queue runs: the requests an older version left
-/// paused or waiting on VODs out of the list (it paused them as they were
-/// removed) are ended, their lines so far kept, as Remove now does. Only
-/// tidying: an error is said, and passed over; no stage takes them meanwhile
-/// (`Db::next_stretch`).
+/// At start, before the queue runs: the requests left whose entry is gone
+/// (`Db::orphaned_requests`) are ended, their lines so far kept, as Remove
+/// now does: those an older version left paused or waiting on VODs out of
+/// the list (it paused them as they were removed), and those of an edit it
+/// deleted. So are an edit's with nothing left to do (`worker::ended_as_met`),
+/// and its paused or failed ones of what it no longer plays, which it shows
+/// nowhere (an undo could bring that back till the quit). Only tidying: an
+/// error is said, and passed over; no stage takes those of an entry gone
+/// meanwhile (`Db::next_stretch`).
 pub(crate) fn end_unlisted_requests(app: &AppHandle) {
     let state = app.state::<AppState>();
-    let vods = match state.db.lock().unwrap().vods() {
-        Ok(vods) => vods,
-        Err(e) => return eprintln!("VODs out of the list: {e:#}"),
+    let db = state.db.lock().unwrap();
+    let requests = match db.orphaned_requests() {
+        Ok(requests) => requests,
+        Err(e) => return eprintln!("requests of entries gone: {e:#}"),
     };
-    for vod in vods.into_iter().filter(|v| !v.listed) {
-        if let Err(e) = cancel_requests(&state, vod.id, |_| true) {
-            eprintln!("VOD {}'s requests: {e:#}", vod.id);
+    for request in requests {
+        if let Err(e) = cancel_request(&state, &db, request.id) {
+            eprintln!("VOD {}'s request {}: {e:#}", request.vod_id, request.id);
         }
     }
+    let requests = db.edits_requests().unwrap_or_else(|e| {
+        eprintln!("the requests asked from edits: {e:#}");
+        Vec::new()
+    });
+    for request in requests {
+        if let Err(e) = end_if_left(&state, &db, &request) {
+            eprintln!("VOD {}'s request {}: {e:#}", request.vod_id, request.id);
+        }
+    }
+}
+
+/// Ends `request`, an edit's, if it's one the start tidies away
+/// (`end_unlisted_requests`): met, or stopped and of nothing the edit plays.
+fn end_if_left(state: &AppState, db: &Db, request: &Stretch) -> anyhow::Result<()> {
+    let Some(entry) = request.asked_by else { return Ok(()) };
+    if !worker::ended_as_met(db, &state.paths, request)? && request.is_stopped() && !db.plays_any(entry, request)? {
+        cancel_request(state, db, request.id)?;
+    }
+    Ok(())
 }
 
 /// Erases VOD `id`'s files, footage and pictures (its transcript and chat
@@ -1386,13 +1424,8 @@ pub(crate) fn requeue(db: &Db, id: i64, which: &[Status]) -> anyhow::Result<()> 
         }
         return Ok(());
     }
-    // The VOD's whole audio serves any request of it.
-    let whole = db.audio_path(id)?.is_some_and(|p| Path::new(&p).is_file());
     for stretch in requests.into_iter().filter(|s| which.contains(&s.status)) {
-        let downloaded = whole || stretch.audio.as_ref().is_some_and(|p| Path::new(p).is_file());
-        let progress = if stretch.status == Status::Paused { stretch.progress } else { 0.0 };
-        let status = if downloaded { Status::Ready } else { Status::Queued };
-        db.requeue_request(stretch.id, status, progress)?;
+        requeue_request(db, &stretch)?;
     }
     Ok(())
 }
@@ -1403,6 +1436,18 @@ pub(crate) fn requeue(db: &Db, id: i64, which: &[Status]) -> anyhow::Result<()> 
 fn transcription_asked(app: &AppHandle) {
     crate::speech_model::ask(app);
     app.state::<AppState>().worker.asked();
+}
+
+/// Puts request `stretch`, paused or failed, back in the queue of the stage
+/// it needs next (`requeue`): the transcriber's if its audio is here, so it
+/// goes on with no site to ask.
+fn requeue_request(db: &Db, stretch: &Stretch) -> anyhow::Result<()> {
+    // The VOD's whole audio serves any request of it.
+    let whole = db.audio_path(stretch.vod_id)?.is_some_and(|p| Path::new(&p).is_file());
+    let downloaded = whole || stretch.audio.as_ref().is_some_and(|p| Path::new(p).is_file());
+    let progress = if stretch.status == Status::Paused { stretch.progress } else { 0.0 };
+    let status = if downloaded { Status::Ready } else { Status::Queued };
+    db.requeue_request(stretch.id, status, progress)
 }
 
 #[tauri::command]
@@ -1416,8 +1461,9 @@ pub(crate) async fn retry_vod(app: AppHandle, state: State<'_, AppState>, id: i6
 
 /// Transcribes a finished VOD again, e.g. with a better model: a request for
 /// all of it, whose lines replace the old ones as they come (a failed
-/// request it replaces goes). With `outdated`, only the parts transcribed
-/// by a model this version no longer uses, each a request.
+/// request it replaces goes; an edit's failed one of another part stays).
+/// With `outdated`, only the parts transcribed by a model this version no
+/// longer uses, each a request.
 #[tauri::command]
 pub(crate) async fn retranscribe_vod(
     app: AppHandle,
@@ -1431,16 +1477,18 @@ pub(crate) async fn retranscribe_vod(
         _ => return Err("Only finished VODs can be transcribed again.".into()),
     }
     db.atomically(|db| {
+        let again = if outdated == Some(true) { db.outdated_ranges(id)? } else { vec![(0.0, None)] };
+        let replaces = |s: &Stretch| {
+            again.iter().any(|&(a, b)| a <= s.start && b.is_none_or(|b| s.end.is_some_and(|end| end <= b)))
+        };
         for failed in db.requests(id)?.into_iter().filter(|s| s.status == Status::Error) {
-            db.delete_stretch(failed.id)?;
+            if failed.asked_by.is_none() || replaces(&failed) {
+                db.delete_stretch(failed.id)?;
+            }
         }
         db.set_note(id, None)?;
-        if outdated == Some(true) {
-            for (start, end) in db.outdated_ranges(id)? {
-                db.request(id, start, end)?;
-            }
-        } else {
-            db.request(id, 0.0, None)?;
+        for (start, end) in again {
+            db.request(id, start, end)?;
         }
         anyhow::Ok(())
     })
@@ -1486,7 +1534,8 @@ pub(crate) async fn resume_vod(app: AppHandle, state: State<'_, AppState>, id: i
 }
 
 /// Ends a VOD's requests, keeping the lines they wrote (`worker::cancel`);
-/// Retry then asks for the rest.
+/// Retry then asks for the rest. All of them, as its row shows them, an
+/// edit's too; so do Pause, Resume and Retry.
 #[tauri::command]
 pub(crate) async fn cancel_vod(app: AppHandle, state: State<'_, AppState>, id: i64) -> CmdResult<()> {
     cancel_requests(&state, id, |_| true).map_err(err)?;
@@ -1494,8 +1543,8 @@ pub(crate) async fn cancel_vod(app: AppHandle, state: State<'_, AppState>, id: i
 }
 
 /// `cancel_vod`'s work, on the requests `which` picks: the running ones are
-/// told to stop (their stage ends them), the rest ended now. Returns whether
-/// one was running.
+/// told to stop (their stage ends them), the rest ended now. One it doesn't
+/// pick goes on, running or not. Returns whether one picked was running.
 fn cancel_requests(state: &AppState, id: i64, which: impl Fn(&Stretch) -> bool) -> anyhow::Result<bool> {
     // The library's lock before the queue's (`Worker::control`).
     cancel_requests_in(state, &state.db.lock().unwrap(), id, which)
@@ -1503,12 +1552,38 @@ fn cancel_requests(state: &AppState, id: i64, which: impl Fn(&Stretch) -> bool) 
 
 /// `cancel_requests`, the library's lock taken already (`db`).
 fn cancel_requests_in(state: &AppState, db: &Db, id: i64, which: impl Fn(&Stretch) -> bool) -> anyhow::Result<bool> {
-    state.worker.control_vod(id, Stop::Cancel, |running| {
+    let spared: Vec<i64> = db.requests(id)?.into_iter().filter(|s| !which(s)).map(|s| s.id).collect();
+    state.worker.control_vod_but(id, Stop::Cancel, &spared, |running| {
         for stretch in db.requests(id)?.into_iter().filter(|s| !running.contains(&s.id) && which(s)) {
             worker::cancel(db, &state.paths, stretch.id)?;
         }
         Ok(())
     })
+}
+
+/// Ends request `id` alone, keeping the lines it wrote, as `cancel_requests` does.
+fn cancel_request(state: &AppState, db: &Db, id: i64) -> anyhow::Result<bool> {
+    // The library's lock (`db`) before the queue's (`Worker::control`).
+    state.worker.control(id, Stop::Cancel, || worker::cancel(db, &state.paths, id))
+}
+
+/// Ends the requests asked from listed clip `entry` (an edit, as it's
+/// deleted or its job canceled; a VOD's own clip), of whichever VODs, that
+/// `which` picks, keeping the lines they wrote. One that can't be is said, and passed over: once
+/// the entry is gone no stage takes it, and the next start ends it
+/// (`end_unlisted_requests`).
+pub(crate) fn cancel_asked_by(app: &AppHandle, db: &Db, entry: i64, which: impl Fn(&Stretch) -> bool) {
+    let state = app.state::<AppState>();
+    let requests = db.requests_asked_by(entry).unwrap_or_else(|e| {
+        eprintln!("the requests asked from clip {entry}: {e:#}");
+        Vec::new()
+    });
+    for request in requests.into_iter().filter(which) {
+        let ended = cancel_request(&state, db, request.id).map_err(err);
+        if let Err(e) = ended.and_then(|_| emit_vod(app, db, request.vod_id)) {
+            eprintln!("request {} asked from clip {entry}: {e}", request.id);
+        }
+    }
 }
 
 /// Cancels VOD `id`'s transcription, running or waiting (a paused or failed
@@ -1550,7 +1625,7 @@ pub(crate) async fn cancel_stretch(app: AppHandle, state: State<'_, AppState>, i
     // The library's lock before the queue's (`Worker::control`).
     let db = state.db.lock().unwrap();
     let Some(vod_id) = db.stretch(id).map_err(err)?.map(|s| s.vod_id) else { return Ok(()) };
-    state.worker.control(id, Stop::Cancel, || worker::cancel(&db, &state.paths, id)).map_err(err)?;
+    cancel_request(&state, &db, id).map_err(err)?;
     emit_vod(&app, &db, vod_id)
 }
 
@@ -1572,6 +1647,86 @@ pub(crate) async fn transcribe_stretch(
     emit_vod(&app, &db, vod_id)?;
     transcription_asked(&app);
     Ok(stretch)
+}
+
+/// Asks, from edit `id` (or a clip open in the editor), for what it plays to
+/// be transcribed where it isn't yet nor asked for, by whoever
+/// (`Db::request_for_clip`): all of it, or with `vod_id`, `start` and `end`
+/// (the VOD's seconds), what it plays of that stretch. Only what the pieces
+/// play is asked for, not the VOD around it. Its own requests there that
+/// were paused or failed go on again. The requests are the edit's: they end
+/// when it's deleted, and go on when their VOD is taken out of the list.
+#[tauri::command]
+pub(crate) async fn transcribe_edit(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: i64,
+    vod_id: Option<i64>,
+    start: Option<f64>,
+    end: Option<f64>,
+) -> CmdResult<()> {
+    let within = match (vod_id, start, end) {
+        (Some(vod), Some(start), Some(end)) => {
+            check_stretch(None, start, Some(end))?;
+            Some((vod, start, end))
+        }
+        _ => None,
+    };
+    let db = state.db.lock().unwrap();
+    let pieces = crate::edits::pieces(&app, &db, id).map_err(err)?;
+    let plays =
+        pieces.iter().filter(|p| !p.hole).flat_map(|p| p.spans().into_iter().map(move |(a, b)| (p.vod_id, a, b)));
+    let ranges: Vec<(i64, f64, f64)> = match within {
+        Some((vod, start, end)) => {
+            plays.filter(|p| p.0 == vod).map(|(vod, a, b)| (vod, a.max(start), b.min(end))).collect()
+        }
+        None => plays.collect(),
+    };
+    let asked = db.request_for_clip(id, &ranges).map_err(err)?;
+    for request in &asked.stopped {
+        requeue_request(&db, request).map_err(err)?;
+    }
+    let vods: HashSet<i64> = asked.made.iter().chain(&asked.stopped).map(|s| s.vod_id).collect();
+    for vod in vods {
+        emit_vod(&app, &db, vod)?;
+    }
+    transcription_asked(&app);
+    Ok(())
+}
+
+/// What of one of an edit's VODs is transcribed and asked for (`edit_stretches`).
+#[derive(Serialize)]
+pub(crate) struct EditStretches {
+    vod_id: i64,
+    /// In time order.
+    stretches: Vec<Stretch>,
+    /// The ids of the requests among them asked from this edit (or, for a
+    /// clip open in the editor, from the entry whose clip bar it's on): the
+    /// edit's to stop.
+    mine: Vec<i64>,
+}
+
+/// The stretches of the VODs edit `id` (or a clip open in the editor) plays,
+/// transcribed and asked for, whoever asked; none of a VOD that's gone,
+/// which can't be transcribed.
+#[tauri::command]
+pub(crate) async fn edit_stretches(app: AppHandle, id: i64) -> CmdResult<Vec<EditStretches>> {
+    crate::with_reads(app, move |db| {
+        let mut out: Vec<EditStretches> = Vec::new();
+        for piece in db.edit_pieces(id)? {
+            let vod_id = piece.vod_id;
+            if out.iter().any(|v| v.vod_id == vod_id) || db.is_gone(vod_id)? {
+                continue;
+            }
+            let asker = db.asker(id, vod_id)?;
+            let stretches = db.stretches(vod_id)?;
+            let mine = stretches.iter().filter(|s| s.status != Status::Done && s.asked_by == asker);
+            let mine = mine.map(|s| s.id).collect();
+            out.push(EditStretches { vod_id, stretches, mine });
+        }
+        Ok(out)
+    })
+    .await
 }
 
 /// Why `start`..`end` (None: to the end) of a VOD `duration` long can't be

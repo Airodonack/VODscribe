@@ -5,6 +5,8 @@ import { PEAKS_RATE } from "./media.ts";
 import { formatTime } from "./platform.ts";
 import {
   covered,
+  editGaps,
+  editUntouched,
   editWithoutLines,
   gaps,
   lineStep,
@@ -486,45 +488,24 @@ test("a length that ends exactly at the VOD's end is not offered beside to the e
   });
 });
 
-/** Transcript.svelte's page of a VOD ("Not transcribed yet."), for an edit: it said nothing is said in one that's
- *  just not transcribed. */
+/** Transcript.svelte's page of a VOD, for an edit: it said nothing is said in one that's just not transcribed. What can
+ *  still be transcribed has rows of its own, or Transcribe this edit (`editGaps`, `editUntouched`). */
 test("an edit without lines says whether what it uses is transcribed", () => {
-  const pieces = [
-    { vod_id: 1, start: 10, end: 20 },
-    { vod_id: 2, start: 100, end: 160 },
+  const played = [
+    { vod_id: 1, start: 10, end: 20, hole: false },
+    { vod_id: 2, start: 100, end: 160, hole: true },
   ];
-  /** @param {import("./api").Stretch[]} one @param {import("./api").Stretch[]} two @param {number[]} listed */
-  const words = (one, two, listed = [1, 2]) =>
-    editWithoutLines(
-      pieces,
-      new Map([
-        [1, one],
-        [2, two],
-      ]),
-      (id) => listed.includes(id),
-    );
-  const advice = " Transcribe the VODs it uses to read what's said here.";
+  /** @param {import("./api").Stretch[]} one @param {import("./api").Stretch[]} [two] */
+  const words = (one, two) =>
+    editWithoutLines(played, [
+      { vod_id: 1, stretches: one, mine: [] },
+      ...(two ? [{ vod_id: 2, stretches: two, mine: [] }] : []),
+    ]);
   assert.equal(words([stretch(0, null)], [stretch(100, 160)]), "Nothing is said in this edit.");
-  assert.equal(words([], [stretch(300, 400)]), "Not transcribed yet." + advice);
-  assert.equal(words([stretch(0, 60)], []), "Nothing is said in what's transcribed of this edit." + advice);
-  assert.equal(words([], [], []), "Not transcribed yet.", "none of its VODs in the library to transcribe");
-  assert.equal(words([], [stretch(0, null)], [2]), "Nothing is said in what's transcribed of this edit.");
-  assert.equal(
-    editWithoutLines([], new Map(), () => true),
-    "Nothing is said in this edit.",
-  );
-  // One VOD, which a clip open in the editor mostly has.
-  assert.equal(
-    editWithoutLines([pieces[0], { vod_id: 1, start: 40, end: 50 }], new Map(), () => true),
-    "Not transcribed yet. Transcribe the VOD it uses to read what's said here.",
-  );
-  // Asked for already: as a VOD's own page says it (Transcript.svelte), not to transcribe it.
-  const coming = "The transcript appears here as it is produced.";
-  assert.equal(words([stretch(0, null, "queued")], [stretch(0, null, "transcribing", 120)]), coming);
-  assert.equal(words([stretch(0, null)], [stretch(90, 200, "downloading")]), coming, "the other has nothing said");
-  for (const status of /** @type {const} */ (["paused", "error"]))
-    assert.equal(words([stretch(0, null, status)], [stretch(0, null, "queued")]), "Not transcribed yet." + advice);
-  assert.equal(words([stretch(0, 5, "queued")], [stretch(0, null, "queued")]), "Not transcribed yet." + advice);
+  assert.equal(words([stretch(0, 60)], []), "Nothing is said in what's transcribed of this edit.");
+  assert.equal(words([stretch(0, 60)]), "Nothing is said in what's transcribed of this edit.", "the other VOD gone");
+  assert.equal(editWithoutLines([played[1]], []), "Not transcribed.");
+  assert.equal(editWithoutLines([], []), "Nothing is said in this edit.");
 });
 
 /** worker.rs `transcribe` notes what a VOD is transcribed with as it starts, not once it's done. */
@@ -595,4 +576,64 @@ test("a ready stretch is heard in full, and a gap of a level is a gap", () => {
 test("a stretch listed past a VOD's end leaves no gap there", () => {
   assert.deepEqual(silent([stretch(0, 100), stretch(700, null)], 600), [[100, 600]]);
   assert.deepEqual(silent([stretch(0, 650), stretch(700, null)], 600), []);
+});
+
+/** What an edit plays of VOD `vod_id`. @param {number} vod_id @param {number} start @param {number} end */
+const plays = (vod_id, start, end, hole = false) => ({ vod_id, start, end, hole });
+
+/** A VOD's part of `edit_stretches`: `mine` those asked from the edit.
+ *  @param {number} vod_id @param {import("./api").Stretch[]} stretches @param {import("./api").Stretch[]} mine */
+const part = (vod_id, stretches, mine = []) => ({
+  vod_id,
+  stretches,
+  mine: mine.map((s) => s.id),
+});
+
+/** @param {import("./stretches").Gap[]} found */
+const placed = (found) => found.map((g) => [g.start, g.end, g.of?.vodId, g.of?.start, g.of?.end]);
+
+/** stretches.ts `editGaps`: "a VOD's gaps where its pieces play them, pieces that meet as one. A hole has none". */
+test("an edit's parts not transcribed are placed where its pieces play them", () => {
+  const played = [plays(1, 100, 160), plays(2, 0, 30, true), plays(3, 40, 50), plays(1, 300, 320), plays(1, 320, 340)];
+  const found = editGaps(played, [part(1, [stretch(0, 120)]), part(2, []), part(3, [stretch(0, 100)])]);
+  assert.deepEqual(placed(found), [
+    [20, 60, 1, 120, 160],
+    [100, 140, 1, 300, 340],
+  ]);
+  assert.ok(found.every((g) => g.request === null));
+});
+
+/** stretches.ts `editGaps`: "nor has a VOD not in `parts` (gone)". */
+test("an edit's piece of a VOD that's gone has no part to transcribe", () => {
+  assert.deepEqual(editGaps([plays(1, 0, 60)], []), []);
+});
+
+/** stretches.ts `editGaps`: "A request paused or failed that was asked elsewhere isn't on its way". */
+test("an edit shows its own paused request, and another's as not asked for", () => {
+  const [own, other, waits] = [stretch(0, 60, "paused"), stretch(100, 160, "paused", 130), stretch(200, 260, "queued")];
+  const played = [plays(1, 0, 60), plays(1, 100, 160), plays(1, 200, 260)];
+  const found = editGaps(played, [part(1, [own, other, waits], [own])]);
+  assert.deepEqual(
+    found.map((g) => [g.start, g.end, g.request?.id ?? null, g.mine]),
+    [
+      [0, 60, own.id, true],
+      [90, 120, null, false],
+      [120, 180, waits.id, false],
+    ],
+  );
+});
+
+/** stretches.ts `editUntouched`: "Whether nothing an edit plays is transcribed or asked for". */
+test("an edit is offered whole only while nothing it plays is transcribed or asked for", () => {
+  const played = [plays(1, 0, 60), plays(2, 0, 30, true)];
+  /** @param {import("./api").Stretch[]} stretches */
+  const untouched = (stretches) => {
+    const parts = [part(1, stretches)];
+    return editUntouched(played, parts, editGaps(played, parts));
+  };
+  assert.equal(untouched([]), true);
+  assert.equal(untouched([stretch(300, 400)]), true, "what's transcribed isn't in it");
+  assert.equal(untouched([stretch(0, 20)]), false);
+  assert.equal(untouched([stretch(0, 60, "queued")]), false);
+  assert.equal(untouched([stretch(0, 60)]), false, "all of it transcribed");
 });

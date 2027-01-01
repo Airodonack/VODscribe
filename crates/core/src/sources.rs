@@ -243,6 +243,27 @@ impl Db {
                 "UPDATE items SET vod_id = ?2, start = 0, end = ?3, origin = ?4 WHERE id = ?1",
                 params![piece, to, (end - shift).0, origin.0],
             )?;
+            // What the piece's edit asked to be transcribed there, and isn't
+            // yet, it asks of `to` too, from the start of the piece's part of
+            // it (lines may have come since `to` copied them); its request of
+            // the VOD ends with the VOD's removal. One that failed isn't
+            // asked again, nor a sliver (a request reaches past its piece to
+            // the edges of a line: `snap_stretch`).
+            let Some((asked_by, _)) = db.entry_of(row.clip_id)? else { return Ok(()) };
+            let (from, until) = (row.start.seconds(), end.seconds());
+            for request in db.requests_asked_by(asked_by)? {
+                let (a, b) = (request.start.max(from), request.end.unwrap_or(until).min(until));
+                if request.vod_id != row.vod_id
+                    || request.status == crate::db::Status::Error
+                    || b - a <= crate::stretches::EDGE
+                {
+                    continue;
+                }
+                let moved = db.request_from(to, a - from, Some(b - from), Some(asked_by))?;
+                if request.status == crate::db::Status::Paused {
+                    db.set_stretch_status(moved.id, request.status, 0.0, None)?;
+                }
+            }
             Ok(())
         })?;
         Ok(true)

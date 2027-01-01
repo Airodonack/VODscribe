@@ -32,6 +32,7 @@ fn stretch(id: i64, start: f64, end: Option<f64>, status: Status, reached: Optio
         reached,
         error: None,
         model: Some(crate::model::CPU_MODEL.id.into()),
+        asked_by: None,
         audio: None,
         audio_here: false,
     }
@@ -203,8 +204,8 @@ fn a_request_stopped_before_any_line_leaves_the_vod_untranscribed() {
 }
 
 /// stretches.rs `Db::next_stretch`: "The first request asked for with
-/// `status`, of a VOD in the library's list ... Taking a VOD out of the list
-/// ends its requests; one left on it anyway isn't taken up." (A file on this
+/// `status` whose entry is there ... Taking a VOD out of the list ends its
+/// requests, as deleting an edit does; one left anyway isn't taken up." (A file on this
 /// computer's own queue, `local_only`, is `local_files_queue_separately` in
 /// db/tests.rs.)
 #[test]
@@ -730,4 +731,181 @@ fn a_request_waiting_for_its_site_says_so_till_the_site_answers() {
     db.set_stretch_status(id, Status::Error, 0.0, Some("private")).unwrap();
     assert_eq!(db.site_answered(id).unwrap(), None);
     assert_eq!(says(&db).as_deref(), Some("private"));
+}
+
+/// A library with VOD "a", ten minutes long, and an edit playing `pieces`
+/// (start, end) of it: their ids.
+fn an_edit_of(pieces: &[(f64, f64)]) -> (Db, i64, i64) {
+    let db = Db::open(std::path::Path::new(":memory:")).unwrap();
+    let vod = db.add_vod(&info("a", Some(600.0))).unwrap().0.id;
+    let edit = db.add_edit("Best of").unwrap().id;
+    for &piece in pieces {
+        db.add_piece(edit, vod, piece, "p", None).unwrap();
+    }
+    (db, vod, edit)
+}
+
+/// Requests as (start, end).
+fn asked_for(requests: &[Stretch]) -> Vec<(f64, Option<f64>)> {
+    requests.iter().map(|s| (s.start, s.end)).collect()
+}
+
+/// `start`..`end` of `vod` transcribed.
+fn transcribe_now(db: &Db, vod: i64, start: f64, end: f64) {
+    let id = db.request(vod, start, Some(end)).unwrap().id;
+    db.set_stretch_status(id, Status::Done, 1.0, None).unwrap();
+}
+
+/// stretches.rs `Db::request_from`: "The same stretch asked from two entries
+/// is two requests, so that either entry can go without the other's".
+#[test]
+fn the_same_stretch_asked_from_a_vod_and_an_edit_is_a_request_of_each() {
+    let (db, vod, edit) = an_edit_of(&[(300.0, 360.0)]);
+    let vods = db.request(vod, 300.0, Some(360.0)).unwrap();
+    let edits = db.request_from(vod, 300.0, Some(360.0), Some(edit)).unwrap();
+    assert_ne!(vods.id, edits.id);
+    assert_eq!((vods.asked_by, edits.asked_by), (None, Some(edit)));
+    assert_eq!(db.request_from(vod, 300.0, Some(360.0), Some(edit)).unwrap().id, edits.id, "asked twice from it");
+    assert_eq!(db.requests_asked_by(edit).unwrap(), [edits]);
+}
+
+/// stretches.rs `Db::next_stretch`: "whose entry is there (its VOD in the
+/// library's list, or the edit it was asked from)"; `Db::orphaned_requests`.
+#[test]
+fn an_edits_request_is_taken_up_while_the_edit_is_there_whether_or_not_its_vod_is_listed() {
+    let (db, vod, edit) = an_edit_of(&[(300.0, 360.0)]);
+    let vods = db.request(vod, 0.0, None).unwrap().id;
+    let edits = db.request_from(vod, 300.0, Some(360.0), Some(edit)).unwrap().id;
+    let orphans = || db.orphaned_requests().unwrap().iter().map(|s| s.id).collect::<Vec<_>>();
+    let next = || db.next_stretch(Status::Queued, false).unwrap().map(|(_, s)| s.id);
+    assert_eq!((next(), orphans()), (Some(vods), vec![]));
+    db.remove_entry(vod).unwrap();
+    assert_eq!((next(), orphans()), (Some(edits), vec![vods]), "the VOD out of the list");
+    db.delete_edit(edit).unwrap();
+    assert_eq!((next(), orphans()), (None, vec![vods, edits]), "the edit deleted");
+}
+
+/// stretches.rs `Db::request_for_clip`: "a request for each part not
+/// transcribed yet nor on its way to be, whoever asked for that. Parts of
+/// pieces that meet in their VOD are one."
+#[test]
+fn an_edit_asks_only_for_what_it_plays_that_is_neither_transcribed_nor_on_its_way() {
+    let (db, vod, edit) = an_edit_of(&[]);
+    transcribe_now(&db, vod, 0.0, 120.0);
+    db.request(vod, 200.0, Some(230.0)).unwrap();
+    let plays = [(vod, 300.0, 330.0), (vod, 100.0, 150.0), (vod, 330.0, 360.0), (vod, 210.0, 260.0)];
+    let asked = db.request_for_clip(edit, &plays).unwrap();
+    assert_eq!(asked_for(&asked.made), [(120.0, Some(150.0)), (230.0, Some(260.0)), (300.0, Some(360.0))]);
+    assert!(asked.made.iter().all(|s| s.asked_by == Some(edit)));
+    assert_eq!(asked.stopped, []);
+    assert_eq!(db.request_for_clip(edit, &plays).unwrap(), AskedForClip::default(), "asked twice");
+}
+
+/// stretches.rs `Db::request_for_clip`: "Another entry's paused or failed
+/// request isn't on its way; the clip's own is given back".
+#[test]
+fn an_edits_own_stopped_request_is_given_back_and_anothers_is_asked_beside() {
+    let (db, vod, edit) = an_edit_of(&[]);
+    let own = db.request_from(vod, 0.0, Some(60.0), Some(edit)).unwrap().id;
+    let vods = db.request(vod, 100.0, Some(160.0)).unwrap().id;
+    for id in [own, vods] {
+        db.set_stretch_status(id, Status::Paused, 0.0, None).unwrap();
+    }
+    let asked = db.request_for_clip(edit, &[(vod, 0.0, 60.0), (vod, 100.0, 160.0)]).unwrap();
+    assert_eq!(asked.stopped.iter().map(|s| s.id).collect::<Vec<_>>(), [own]);
+    assert_eq!(asked_for(&asked.made), [(100.0, Some(160.0))]);
+}
+
+/// stretches.rs `Db::request_for_clip`: "A VOD that's gone has nothing to
+/// transcribe."
+#[test]
+fn an_edit_asks_for_nothing_of_a_vod_that_is_gone() {
+    let (db, vod, edit) = an_edit_of(&[(0.0, 60.0)]);
+    db.remove_entry(vod).unwrap();
+    db.set_gone(vod).unwrap();
+    assert_eq!(db.request_for_clip(edit, &[(vod, 0.0, 60.0)]).unwrap(), AskedForClip::default());
+}
+
+/// stretches.rs `Db::asker`: "its entry, or None where that's the VOD
+/// itself"; `entry_of`: "a clip on a clip bar is part of the entry whose
+/// bar it's on".
+#[test]
+fn a_clip_on_a_vods_clip_bar_asks_for_that_vod() {
+    let (db, vod, edit) = an_edit_of(&[(0.0, 60.0)]);
+    let other = db.add_vod(&info("b", Some(60.0))).unwrap().0.id;
+    let snippet = db.add_clip(vod, 1.0, 2.0, "snippet", true).unwrap().id;
+    assert_eq!(db.asker(snippet, vod).unwrap(), None);
+    assert_eq!(db.asker(snippet, other).unwrap(), db.vod_clip(vod).unwrap(), "another VOD's stretch in it");
+    assert_eq!(db.asker(edit, vod).unwrap(), Some(edit));
+    db.delete_edit(edit).unwrap();
+    assert!(db.asker(edit, vod).is_err(), "an edit gone asks");
+}
+
+/// stretches.rs `Db::is_met`: "what it hasn't transcribed itself has been
+/// since it was asked ... One asked from its VOD never is: that may be to
+/// transcribe it again."
+#[test]
+fn an_edits_request_is_met_once_its_stretch_is_transcribed_and_a_vods_never() {
+    let (db, vod, edit) = an_edit_of(&[(300.0, 360.0)]);
+    let edits = db.request_from(vod, 300.0, Some(360.0), Some(edit)).unwrap();
+    assert!(!db.is_met(&edits).unwrap());
+    transcribe_now(&db, vod, 0.0, 330.0);
+    assert!(!db.is_met(&edits).unwrap(), "half of it transcribed");
+    transcribe_now(&db, vod, 330.0, 600.0);
+    assert!(db.is_met(&edits).unwrap());
+    let again = db.request(vod, 300.0, Some(360.0)).unwrap();
+    assert!(!db.is_met(&again).unwrap());
+}
+
+/// stretches.rs `Db::end_met`: "done as far as it reached (`end_request`),
+/// or simply gone if others' did all of it".
+#[test]
+fn an_edits_request_whose_rest_another_transcribed_ends_with_its_own_part_done() {
+    let (db, vod, edit) = an_edit_of(&[(300.0, 420.0)]);
+    let edits = db.request_from(vod, 300.0, Some(420.0), Some(edit)).unwrap().id;
+    db.set_reached(edits, Some(360.0)).unwrap();
+    db.set_stretch_status(edits, Status::Paused, 0.5, None).unwrap();
+    let paused = || db.stretch(edits).unwrap().unwrap();
+    assert!(!db.is_met(&paused()).unwrap());
+    transcribe_now(&db, vod, 360.0, 600.0);
+    assert!(db.is_met(&paused()).unwrap());
+    db.end_met(&paused()).unwrap();
+    assert_eq!(db.requests(vod).unwrap(), []);
+    let covers = covered(&db.stretches(vod).unwrap());
+    assert_eq!(covers, [(300.0, 600.0)]);
+}
+
+/// stretches.rs `Db::plays_any`: "Whether listed clip `entry` (an edit), or
+/// a clip on its clip bar, plays any of `request`."
+#[test]
+fn an_edit_plays_a_request_while_a_piece_of_it_reaches_into_it() {
+    let (db, vod, edit) = an_edit_of(&[(300.0, 360.0)]);
+    let plays = |start, end| {
+        let request = db.request_from(vod, start, Some(end), Some(edit)).unwrap();
+        db.plays_any(edit, &request).unwrap()
+    };
+    assert!(plays(350.0, 400.0));
+    assert!(!plays(360.0, 400.0), "only meets it");
+    assert!(!plays(0.0, 300.0), "only meets it");
+}
+
+/// stretches.rs `Db::clips_transcribing`: "The listed clips (edits) with
+/// requests of theirs waiting or running ... those first, then in the order
+/// asked."
+#[test]
+fn the_edits_transcribing_are_those_with_requests_waiting_or_running_the_running_one_first() {
+    let (db, vod, first) = an_edit_of(&[(0.0, 60.0)]);
+    let second = db.add_edit("Second").unwrap().id;
+    let stopped = db.add_edit("Stopped").unwrap().id;
+    db.request(vod, 500.0, None).unwrap();
+    let ask = |edit, at: f64| db.request_from(vod, at, Some(at + 10.0), Some(edit)).unwrap().id;
+    ask(first, 0.0);
+    ask(first, 20.0);
+    let running = ask(second, 100.0);
+    let paused = ask(stopped, 200.0);
+    db.set_stretch_status(paused, Status::Paused, 0.0, None).unwrap();
+    let listed = || db.clips_transcribing().unwrap();
+    assert_eq!(listed(), [(first, "Best of".into(), false), (second, "Second".into(), false)]);
+    db.set_stretch_status(running, Status::Transcribing, 0.0, None).unwrap();
+    assert_eq!(listed(), [(second, "Second".into(), true), (first, "Best of".into(), false)]);
 }

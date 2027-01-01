@@ -501,7 +501,8 @@ fn a_canceled_file_being_received_leaves_the_list_at_once_and_what_came_of_it_go
 /// unless it did.
 #[test]
 fn every_kind_of_job_is_answered_as_the_page_declares_it() {
-    let kinds = [Kind::Clip, Kind::Edit, Kind::Erase, Kind::Receive, Kind::Model, Kind::Deno, Kind::Addon];
+    let kinds =
+        [Kind::Clip, Kind::Edit, Kind::Erase, Kind::Transcribe, Kind::Receive, Kind::Model, Kind::Deno, Kind::Addon];
     let jobs = kinds.map(|kind| Job {
         kind,
         id: 1,
@@ -514,4 +515,72 @@ fn every_kind_of_job_is_answered_as_the_page_declares_it() {
     let failed = Job { error: Some("http status: 503".into()), ..waiting.clone() };
     answers("list_jobs", &jobs);
     answers("list_jobs", &[waiting, failed]);
+}
+
+/// What an edit asked to be transcribed is one job by the edit's name,
+/// however many stretches, and what a VOD's row shows isn't listed (app
+/// `job_list.rs` `Kind::Transcribe`: "one job for all it asked for ... A
+/// VOD's own shows in its row"); Cancel ends it (`cancel_job`). The speech
+/// model is here, and nothing is let begin: they wait.
+#[test]
+fn an_edit_being_transcribed_is_one_job_and_cancel_ends_it() {
+    let app = TestApp::new();
+    app.worker();
+    let state = app.state();
+    let (_held, _) = state.worker.hold_starts();
+    let vod = app.add_video_file("Day 3.mp4", 600.0);
+    app.invoke("transcribe_stretch", json!({ "vodId": vod.id, "start": 500.0, "end": 560.0 })).unwrap();
+    assert_eq!(order(&app), [], "the VOD's own");
+    let edit = app.edit_of(&[(vod.id, 0.0, 60.0), (vod.id, 100.0, 160.0)]);
+    app.invoke("transcribe_edit", json!({ "id": edit })).unwrap();
+    let listed = listed(&app);
+    let [(kind, id, label, _)] = seen(&listed).try_into().unwrap();
+    assert_eq!((kind.as_str(), id, label.as_str()), ("transcribe", edit, "Best of"));
+    assert_eq!(listed[0]["progress"], Value::Null);
+    eventually("the page told", || told(&app).is_some_and(|jobs| jobs[0]["kind"] == "transcribe"));
+    cancel(&app, "transcribe", edit);
+    eventually("the edit's requests ended", || order(&app).is_empty());
+    assert_eq!(app.db().requests(vod.id).unwrap().len(), 1, "the VOD's own ended too");
+    eventually("the page told it's over", || told(&app) == Some(json!([])));
+}
+
+/// Cancel on an edit's transcription ends what the job counts, the parts
+/// waiting and running; a paused part stays in the edit's transcript (app
+/// `job_list.rs` `cancel_job`: "but for its parts paused or failed, which
+/// aren't in the job").
+#[test]
+fn canceling_an_edits_transcription_leaves_its_paused_part() {
+    let app = TestApp::new();
+    let vod = app.add_video_file("Day 3.mp4", 600.0);
+    let edit = app.edit_of(&[(vod.id, 0.0, 60.0), (vod.id, 100.0, 160.0)]);
+    let state = app.state();
+    let (_held, _) = state.worker.hold_starts();
+    app.invoke("transcribe_edit", json!({ "id": edit })).unwrap();
+    let requests = app.db().requests(vod.id).unwrap();
+    app.db().set_stretch_status(requests[0].id, vodscribe_core::db::Status::Paused, 0.0, None).unwrap();
+    cancel(&app, "transcribe", edit);
+    let left: Vec<i64> = app.db().requests(vod.id).unwrap().iter().map(|s| s.id).collect();
+    assert_eq!(left, [requests[0].id]);
+}
+
+/// The last piece of a removed VOD taken out of an edit takes its
+/// transcription off the list, and an undo puts it back (history.rs
+/// `changed`: "what edits asked to be transcribed is looked at again").
+#[test]
+fn an_edits_transcription_leaves_the_list_with_its_last_piece_and_is_back_on_undo() {
+    let app = TestApp::new();
+    app.worker();
+    let state = app.state();
+    let (_held, _) = state.worker.hold_starts();
+    let vod = app.add_video_file("Day 3.mp4", 600.0);
+    let edit = app.edit_of(&[(vod.id, 0.0, 60.0)]);
+    app.invoke("transcribe_edit", json!({ "id": edit })).unwrap();
+    remove(&app, vod.id);
+    let shows = |app: &TestApp| told(app).is_some_and(|jobs| jobs[0]["kind"] == "transcribe");
+    eventually("the page told", || shows(&app));
+    let shown = app.invoke("get_edit", json!({ "id": edit })).unwrap();
+    app.invoke("remove_piece", json!({ "id": shown["pieces"][0]["id"] })).unwrap();
+    eventually("the page told it's gone", || told(&app) == Some(json!([])));
+    app.invoke("undo", json!({ "view": { "kind": "edit", "id": edit } })).unwrap();
+    eventually("the page told it's back", || shows(&app));
 }

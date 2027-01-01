@@ -3,6 +3,11 @@
 //! request (waiting, running, paused or failed), with `reached` how far it
 //! has written lines. The lines themselves stay in `segments`, by time, so
 //! search, captions and clips read them as before.
+//!
+//! A request belongs to the entry of the library's list it was asked from
+//! (`asked_by`): its VOD, or an edit that uses the VOD. It ends when that
+//! entry goes, whatever else uses the VOD. What it transcribed is the VOD's,
+//! whoever asked: done stretches belong to no entry.
 
 use anyhow::{Context, Result};
 use rusqlite::{OptionalExtension, Row, params};
@@ -10,12 +15,13 @@ use serde::Serialize;
 
 use crate::asked::Queue;
 use crate::db::{Db, Status, VOD_COLUMNS, Vod, vod_from_row};
+use crate::time::Flicks;
 use crate::transcript::Segment;
 
 /// Ranges this close count as touching, and a VOD transcribed this close to
 /// each end as transcribed to it: a VOD's length from its site and the end
 /// of its audio differ by a little.
-const EDGE: f64 = 0.5;
+pub(crate) const EDGE: f64 = 0.5;
 
 #[derive(Serialize, Clone, Debug, PartialEq)]
 pub struct Stretch {
@@ -34,6 +40,9 @@ pub struct Stretch {
     pub error: Option<String>,
     /// The model that made its lines (`model::is_current`).
     pub model: Option<String>,
+    /// A request's: the listed clip it was asked from (an edit), or None
+    /// for its VOD.
+    pub asked_by: Option<i64>,
     /// A section of audio downloaded for it alone, whose 0 is at `start`.
     #[serde(skip)]
     pub audio: Option<String>,
@@ -57,6 +66,11 @@ impl Stretch {
     fn is_request(&self) -> bool {
         self.status != Status::Done
     }
+
+    /// A request paused or failed: nothing takes it up till it's asked again.
+    pub fn is_stopped(&self) -> bool {
+        matches!(self.status, Status::Paused | Status::Error)
+    }
 }
 
 /// How much of a VOD is transcribed.
@@ -68,8 +82,16 @@ pub enum Transcribed {
     All,
 }
 
-const STRETCH_COLUMNS: &str = "id, vod_id, start, end, status, progress, reached, error, model, audio_ext,
+const STRETCH_COLUMNS: &str = "id, vod_id, start, end, status, progress, reached, error, model, audio_ext, asked_by,
     (SELECT audio_ext FROM vods WHERE vods.id = stretches.vod_id) AS vod_audio_ext";
+
+/// Whether the entry a row of `stretches` was asked from is there: its VOD
+/// in the library's list, or the edit, with the VOD still used by something
+/// and not gone.
+const ENTRY_THERE: &str = "CASE WHEN stretches.asked_by IS NULL
+    THEN EXISTS (SELECT 1 FROM vod_order o WHERE o.vod_id = stretches.vod_id)
+    ELSE EXISTS (SELECT 1 FROM clips c WHERE c.id = stretches.asked_by AND c.position IS NOT NULL)
+     AND EXISTS (SELECT 1 FROM vods u WHERE u.id = stretches.vod_id AND u.gone = 0 AND u.pieces > 0) END";
 
 fn stretch_from_row(r: &Row, files: &crate::Paths) -> rusqlite::Result<Stretch> {
     let (id, vod_id) = (r.get("id")?, r.get("vod_id")?);
@@ -85,6 +107,7 @@ fn stretch_from_row(r: &Row, files: &crate::Paths) -> rusqlite::Result<Stretch> 
         reached: r.get("reached")?,
         error: r.get("error")?,
         model: r.get("model")?,
+        asked_by: r.get("asked_by")?,
         audio: audio.map(|ext| crate::db::shown(&files.source_section(vod_id, id, &ext))),
         audio_here,
     })
@@ -107,6 +130,7 @@ pub(crate) fn from_json(json: &str) -> serde_json::Result<Vec<Stretch>> {
             reached,
             error,
             model,
+            asked_by: None,
             audio: None,
             audio_here: false,
         })
@@ -233,6 +257,16 @@ fn without(ranges: Vec<(f64, f64, Option<String>)>, cut: (f64, f64)) -> Vec<(f64
     out
 }
 
+/// What asking for a clip's stretches found to do (`Db::request_for_clip`).
+#[derive(Debug, Default, PartialEq)]
+pub struct AskedForClip {
+    /// The requests made, waiting.
+    pub made: Vec<Stretch>,
+    /// Its own requests there that were paused or had failed: for the
+    /// caller to put back in the queue.
+    pub stopped: Vec<Stretch>,
+}
+
 impl Db {
     /// Asks for `start`..`end` of VOD `vod_id` (None: to its end) to be
     /// transcribed: a request at the back of the queue. The same stretch
@@ -241,13 +275,27 @@ impl Db {
     /// one widened to whole lines since (`snap_stretch`) is the request still:
     /// what's asked starts within its first line (written anew once it's
     /// begun, so maybe not quite where it starts) and ends within its last.
-    /// One paused or failed is asked for anew. Its id is no earlier request's
-    /// (`new_id`).
+    /// One paused or failed is asked for anew. Asked from the VOD itself.
+    /// Its id is no earlier request's (`new_id`).
     pub fn request(&self, vod_id: i64, start: f64, end: Option<f64>) -> Result<Stretch> {
+        self.request_from(vod_id, start, end, None)
+    }
+
+    /// `request`, asked from listed clip `asked_by` (an edit; None: the VOD).
+    /// The same stretch asked from two entries is two requests, so that
+    /// either entry can go without the other's; an edit's whose stretch is
+    /// transcribed by its turn has nothing left to do (`is_met`).
+    pub(crate) fn request_from(
+        &self,
+        vod_id: i64,
+        start: f64,
+        end: Option<f64>,
+        asked_by: Option<i64>,
+    ) -> Result<Stretch> {
         let waiting: Option<i64> = self
             .conn
             .query_row(
-                "SELECT id FROM stretches s WHERE vod_id = ?1
+                "SELECT id FROM stretches s WHERE vod_id = ?1 AND asked_by IS ?4
                  AND status IN ('queued', 'downloading', 'ready', 'transcribing')
                  AND (start = ?2 OR
                      (SELECT l.start < ?2 AND l.end > ?2 AND (l.start = s.start OR reached IS NOT NULL) FROM segments l
@@ -255,7 +303,7 @@ impl Db {
                  AND (end IS ?3 OR
                      EXISTS (SELECT 1 FROM segments l WHERE l.vod_id = ?1 AND l.start < ?3 AND l.end > ?3 AND l.end = s.end))
                  ORDER BY id LIMIT 1",
-                params![vod_id, start, end],
+                params![vod_id, start, end, asked_by],
                 |r| r.get(0),
             )
             .optional()?;
@@ -265,8 +313,8 @@ impl Db {
         self.atomically(|db| {
             let id = db.new_id()?;
             db.conn.execute(
-                "INSERT INTO stretches (id, vod_id, start, end, status) VALUES (?1, ?2, ?3, ?4, 'queued')",
-                params![id, vod_id, start, end],
+                "INSERT INTO stretches (id, vod_id, start, end, status, asked_by) VALUES (?1, ?2, ?3, ?4, 'queued', ?5)",
+                params![id, vod_id, start, end, asked_by],
             )?;
             db.keep_place(Queue::Transcribe, id);
             Ok(db.stretch(id)?.expect("just inserted"))
@@ -285,6 +333,161 @@ impl Db {
             [Queue::Transcribe.as_str()],
             |r| r.get(0),
         )?)
+    }
+
+    /// The listed clip a request for clip `clip` belongs to, and the VOD
+    /// that one is the own clip of, if it is: an edit is its own entry, and
+    /// a clip on a clip bar is part of the entry whose bar it's on.
+    pub(crate) fn entry_of(&self, clip: i64) -> Result<Option<(i64, Option<i64>)>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT e.id, e.whole_of FROM clips c JOIN clips e ON e.id = coalesce(c.bar_of, c.id)
+                 WHERE c.id = ?1 AND e.position IS NOT NULL",
+                [clip],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?)
+    }
+
+    /// Whom requests of VOD `vod_id` made for clip `clip` are asked by
+    /// (`Stretch::asked_by`): its entry, or None where that's the VOD itself.
+    /// An error if the clip is gone.
+    pub fn asker(&self, clip: i64, vod_id: i64) -> Result<Option<i64>> {
+        let (entry, whole_of) = self.entry_of(clip)?.context("That edit is gone.")?;
+        Ok((whole_of != Some(vod_id)).then_some(entry))
+    }
+
+    /// Asks, from clip `clip` (an edit), for `ranges` (VOD, start, end: what
+    /// it plays, or some of it) to be transcribed: a request for each part
+    /// not transcribed yet nor on its way to be, whoever asked for that.
+    /// Parts of pieces that meet in their VOD are one. Another entry's
+    /// paused or failed request isn't on its way; the clip's own is given
+    /// back (`AskedForClip::stopped`) rather than asked again beside it. A
+    /// VOD that's gone has nothing to transcribe.
+    pub fn request_for_clip(&self, clip: i64, ranges: &[(i64, f64, f64)]) -> Result<AskedForClip> {
+        self.atomically(|db| {
+            let mut wanted: Vec<(i64, f64, f64)> = Vec::new();
+            let mut sorted: Vec<_> = ranges.iter().copied().filter(|&(_, a, b)| b > a).collect();
+            sorted.sort_by(|x, y| x.0.cmp(&y.0).then(x.1.total_cmp(&y.1)));
+            for (vod, a, b) in sorted {
+                match wanted.last_mut() {
+                    Some(last) if last.0 == vod && a <= last.2 + EDGE => last.2 = last.2.max(b),
+                    _ => wanted.push((vod, a, b)),
+                }
+            }
+            let mut asked = AskedForClip::default();
+            for (vod, a, b) in wanted {
+                let asked_by = db.asker(clip, vod)?;
+                if db.is_gone(vod)? {
+                    continue;
+                }
+                let stretches = db.stretches(vod)?;
+                let mut open = vec![(a, b, None)];
+                for range in covered(&stretches) {
+                    open = without(open, range);
+                }
+                for request in stretches.into_iter().filter(Stretch::is_request) {
+                    let left = (request.from(), request.end.unwrap_or(f64::INFINITY));
+                    if !request.is_stopped() {
+                        open = without(open, left);
+                    } else if request.asked_by == asked_by
+                        && open.iter().any(|(a, b, _)| b.min(left.1) - a.max(left.0) > EDGE)
+                    {
+                        open = without(open, left);
+                        if asked.stopped.iter().all(|s| s.id != request.id) {
+                            asked.stopped.push(request);
+                        }
+                    }
+                }
+                for (a, b, _) in open.into_iter().filter(|(a, b, _)| b - a > EDGE) {
+                    asked.made.push(db.request_from(vod, a, Some(b), asked_by)?);
+                }
+            }
+            Ok(asked)
+        })
+    }
+
+    /// Whether `request`, an edit's, has nothing left to do: what it hasn't
+    /// transcribed itself has been since it was asked, for a request of
+    /// another entry. One asked from its VOD never is: that may be to
+    /// transcribe it again.
+    pub fn is_met(&self, request: &Stretch) -> Result<bool> {
+        self.is_covered(request, |s| s.status == Status::Done || s.id == request.id)
+    }
+
+    /// Whether what `by` picks of its VOD's stretches has all of `request`,
+    /// an edit's, transcribed.
+    fn is_covered(&self, request: &Stretch, by: impl Fn(&Stretch) -> bool) -> Result<bool> {
+        let (Some(_), Some(end)) = (request.asked_by, request.end) else { return Ok(false) };
+        let by: Vec<Stretch> = self.stretches(request.vod_id)?.into_iter().filter(by).collect();
+        Ok(covered(&by).iter().any(|&(a, b)| a <= request.start + EDGE && b >= end - EDGE))
+    }
+
+    /// Ends `request`, which is met (`is_met`): done as far as it reached
+    /// (`end_request`), or simply gone if others' did all of it, over
+    /// whatever it had written.
+    pub fn end_met(&self, request: &Stretch) -> Result<()> {
+        if self.is_covered(request, |s| s.status == Status::Done)? {
+            self.delete_stretch(request.id)
+        } else {
+            self.end_request(request.id)
+        }
+    }
+
+    /// The requests asked from listed clip `entry` (an edit), of whichever
+    /// VODs, in the order they were made.
+    pub fn requests_asked_by(&self, entry: i64) -> Result<Vec<Stretch>> {
+        self.requests_where("asked_by = ?1", [entry])
+    }
+
+    /// The requests whose entry is gone (`Stretch::asked_by`): left by an
+    /// older version, or by a stop that failed. No stage takes them up
+    /// (`next_stretch`).
+    pub fn orphaned_requests(&self) -> Result<Vec<Stretch>> {
+        self.requests_where(&format!("NOT ({ENTRY_THERE})"), [])
+    }
+
+    /// The requests asked from edits, whichever, in the order made.
+    pub fn edits_requests(&self) -> Result<Vec<Stretch>> {
+        self.requests_where("asked_by IS NOT NULL", [])
+    }
+
+    /// Whether listed clip `entry` (an edit), or a clip on its clip bar,
+    /// plays any of `request`.
+    pub fn plays_any(&self, entry: i64, request: &Stretch) -> Result<bool> {
+        let (start, end) = (Flicks::from_seconds(request.start), request.end.map(Flicks::from_seconds));
+        Ok(self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM items i JOIN clips c ON c.id = i.clip_id
+             WHERE i.kind = 'piece' AND i.vod_id = ?2 AND (c.id = ?1 OR c.bar_of = ?1)
+               AND (i.end IS NULL OR i.end > ?3) AND (?4 IS NULL OR i.start < ?4))",
+            params![entry, request.vod_id, start.0, end.map(|e| e.0)],
+            |r| r.get(0),
+        )?)
+    }
+
+    /// The requests that `which` (SQL on `stretches`) picks, in the order made.
+    fn requests_where(&self, which: &str, params: impl rusqlite::Params) -> Result<Vec<Stretch>> {
+        let sql = format!("SELECT {STRETCH_COLUMNS} FROM stretches WHERE status != 'done' AND {which} ORDER BY id");
+        let mut stmt = self.conn.prepare(&sql)?;
+        Ok(stmt.query_map(params, |r| stretch_from_row(r, &self.files))?.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The listed clips (edits) with requests of theirs waiting or running:
+    /// each one's id and title (its VOD's, if it's a VOD's own clip), and
+    /// whether a stage is at one of them; those first, then in the order
+    /// asked.
+    pub fn clips_transcribing(&self) -> Result<Vec<(i64, String, bool)>> {
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT stretches.asked_by, coalesce(v.title, c.title),
+                    max(stretches.status IN ('downloading', 'transcribing')) AS running
+             FROM stretches JOIN clips c ON c.id = stretches.asked_by LEFT JOIN vods v ON v.id = c.whole_of
+             LEFT JOIN asked a ON a.queue = ?1 AND a.job = stretches.id
+             WHERE stretches.status IN ('queued', 'downloading', 'ready', 'transcribing') AND {ENTRY_THERE}
+             GROUP BY stretches.asked_by ORDER BY running DESC, min(a.at) IS NULL, min(a.at), min(stretches.id)"
+        ))?;
+        let rows = stmt.query_map([Queue::Transcribe.as_str()], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     pub fn stretch(&self, id: i64) -> Result<Option<Stretch>> {
@@ -314,17 +517,16 @@ impl Db {
 
     /// VOD `vod_id`'s requests, in the order they were made.
     pub fn requests(&self, vod_id: i64) -> Result<Vec<Stretch>> {
-        let sql = format!("SELECT {STRETCH_COLUMNS} FROM stretches WHERE vod_id = ?1 AND status != 'done' ORDER BY id");
-        let mut stmt = self.conn.prepare(&sql)?;
-        Ok(stmt.query_map([vod_id], |r| stretch_from_row(r, &self.files))?.collect::<rusqlite::Result<_>>()?)
+        self.requests_where("vod_id = ?1", [vod_id])
     }
 
-    /// The first request asked for with `status`, of a VOD in the library's
-    /// list, with its VOD: the next one for that stage. First asked is when
+    /// The first request asked for with `status` whose entry is there (its
+    /// VOD in the library's list, or the edit it was asked from), with its
+    /// VOD: the next one for that stage. First asked is when
     /// it was last asked for (`asked`: Resume and Retry ask again); one with
     /// no place there (an older version's) after, by id. Of files on this
     /// computer only, if `local_only`. Taking a VOD out of the list ends its
-    /// requests; one left on it anyway isn't taken up.
+    /// requests, as deleting an edit does; one left anyway isn't taken up.
     pub fn next_stretch(&self, status: Status, local_only: bool) -> Result<Option<(Vod, Stretch)>> {
         self.next_stretch_where(status, local_only, |_, _| true)
     }
@@ -337,12 +539,13 @@ impl Db {
         local_only: bool,
         mut take: impl FnMut(&Vod, &Stretch) -> bool,
     ) -> Result<Option<(Vod, Stretch)>> {
-        let mut ids = self.conn.prepare(
-            "SELECT s.id FROM stretches s JOIN vod_order o ON o.vod_id = s.vod_id JOIN vods v ON v.id = s.vod_id
-             LEFT JOIN asked a ON a.queue = ?3 AND a.job = s.id
-             WHERE s.status = ?1 AND (?2 = 0 OR v.source_path IS NOT NULL OR v.received_ext IS NOT NULL)
-             ORDER BY a.at IS NULL, a.at, s.id",
-        )?;
+        let mut ids = self.conn.prepare(&format!(
+            "SELECT stretches.id FROM stretches JOIN vods v ON v.id = stretches.vod_id
+             LEFT JOIN asked a ON a.queue = ?3 AND a.job = stretches.id
+             WHERE stretches.status = ?1 AND {ENTRY_THERE}
+               AND (?2 = 0 OR v.source_path IS NOT NULL OR v.received_ext IS NOT NULL)
+             ORDER BY a.at IS NULL, a.at, stretches.id"
+        ))?;
         let ids =
             ids.query_map(params![status.as_str(), local_only, Queue::Transcribe.as_str()], |r| r.get::<_, i64>(0))?;
         let sql = format!("SELECT {VOD_COLUMNS} FROM vods WHERE id = ?1");
@@ -356,9 +559,10 @@ impl Db {
         Ok(None)
     }
 
+    /// How many requests with `status` a stage may take up (`next_stretch`).
     pub fn count_stretches(&self, status: Status) -> Result<usize> {
-        let n: i64 =
-            self.conn.query_row("SELECT count(*) FROM stretches WHERE status = ?1", [status.as_str()], |r| r.get(0))?;
+        let sql = format!("SELECT count(*) FROM stretches WHERE status = ?1 AND {ENTRY_THERE}");
+        let n: i64 = self.conn.query_row(&sql, [status.as_str()], |r| r.get(0))?;
         Ok(n as usize)
     }
 

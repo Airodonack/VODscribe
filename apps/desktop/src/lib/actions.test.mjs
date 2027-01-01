@@ -533,6 +533,18 @@ test("Cancel asks a paused transcription whether it stays paused, one that's goi
   assert.equal(onDisk, "Stop transcribing “VOD 1”? What's transcribed so far is kept.", "its video is on the disk");
 });
 
+/** actions.ts `cancelAsks`: "It ends all that's asked of the VOD (`stretches`), an edit's too". */
+test("Cancel on a VOD's row says so when an edit's transcription stops with it", () => {
+  const asks = (/** @type {(number | null)[]} */ of) =>
+    cancelAsks(
+      vod(1, { status: "transcribing" }),
+      of.map((asked_by) => ({ status: "queued", asked_by })),
+    )[0];
+  const says = / Your edits' transcription of it stops too\.$/;
+  assert.match(asks([null, 7]), says);
+  assert.doesNotMatch(asks([null]), says);
+});
+
 test("Delete video speaks of a transcript only if there is one", () => {
   const asks = (/** @type {object} */ of) => deleteVideoAsks(vod(1, of), "").split("? ")[1];
   const here = "plays here again once it's downloaded again (rumble.com has no player VODscribe can show).";

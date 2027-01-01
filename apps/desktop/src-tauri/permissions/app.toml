@@ -157,6 +157,8 @@ permissions = [
   "allow-transcript",
   "allow-transcript-stretches",
   "allow-transcribe-stretch",
+  "allow-transcribe-edit",
+  "allow-edit-stretches",
   "allow-chat-overview",
   "allow-chat-windows",
   "allow-chat-emotes",

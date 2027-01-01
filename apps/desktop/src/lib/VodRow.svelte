@@ -195,7 +195,8 @@
   }
 
   async function cancel() {
-    if (await ask(...cancelAsks(vod))) act(api.cancelVod(vod.id));
+    const stretches = await api.transcriptStretches(vod.id).catch(() => []);
+    if (await ask(...cancelAsks(vod, stretches))) act(api.cancelVod(vod.id));
   }
 
   // Removing a VOD with a long transcript and busy chat takes a few seconds

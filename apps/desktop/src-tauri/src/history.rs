@@ -341,12 +341,16 @@ pub(crate) fn record(app: &AppHandle, db: &Db, doc: Doc, label: &'static str, be
 
 /// `doc` changed (a change, or its undo or redo): an edit's snippet is made
 /// again (`edits::remake_snippet`, which leaves it if its file is as it was),
-/// and the clips held for steps now gone go (`let_go`).
+/// the clips held for steps now gone go (`let_go`), and what edits asked to be
+/// transcribed is looked at again: the last piece of a removed VOD taken out
+/// leaves nothing to transcribe of it, put back it does.
 pub(crate) fn changed(app: &AppHandle, db: &Db, doc: Doc) {
     if let Doc::Edit(id) = doc {
         crate::edits::remake_snippet(app, db, id);
     }
     let_go(app, db);
+    crate::job_list::transcriptions_changed(app, db);
+    app.state::<AppState>().worker.wake();
 }
 
 /// Lets go of the clips held (`Db::hold_clip`) that no undo or redo can ask for
@@ -915,10 +919,12 @@ fn restore(queue: &impl BarQueue, db: &Db, now: ClipEncoding, doc: Doc, from: &S
 /// the view open, nor with later changes to it undone before: its history is
 /// reached from it alone, so the way back to them would go with it. Not with
 /// anything in it still, nor with a video, made or being made (a render isn't
-/// undone). Nor while a clip off its bar is still being made for the app it
-/// was dragged to, or is held by the clipboard, for a paste of its file. One
-/// held for the redo, which perhaps couldn't make it again (`Db::hold_clip`),
-/// goes with it, made or not: its file stays (`edits::remove`).
+/// undone), nor while what it asked to be transcribed waits or runs
+/// (`Db::clips_transcribing`). Nor while a clip off its bar is still being
+/// made for the app it was dragged to, or is held by the clipboard, for a
+/// paste of its file. One held for the redo, which perhaps couldn't make it
+/// again (`Db::hold_clip`), goes with it, made or not: its file stays
+/// (`edits::remove`).
 fn goes(app: &AppHandle, db: &Db, s: &Stacks, id: i64, entry: &Entry) -> Result<bool> {
     let made_for = matches!(entry.before, Snapshot::Edit { just_made: true, .. });
     let later = s.redo.get(&entry.doc).is_some_and(|later| !later.is_empty());
@@ -932,6 +938,7 @@ fn goes(app: &AppHandle, db: &Db, s: &Stacks, id: i64, entry: &Entry) -> Result<
     Ok(edit.pieces == 0
         && edit.file_path.is_none()
         && edit.status != ClipStatus::Cutting
+        && !db.clips_transcribing()?.iter().any(|&(clip, ..)| clip == id)
         && !db.bar_clips(id)?.iter().any(|c| c.shown || unmade(c) || crate::clipboard::held_by_cut(app, c.id)))
 }
 

@@ -2033,3 +2033,124 @@ fn a_vod_added_back_while_remove_waits_for_its_work_stays_in_the_pages_list() {
         assert_eq!(shown.map(|v| &v["listed"]), Some(&json!(true)), "{case}: the page isn't shown it again");
     }
 }
+
+/// Removing a VOD ends the transcription started from it and not one started
+/// from an edit that uses it, running as it's removed or waiting (decided
+/// for 0.8: a transcription belongs to the entry it was started from; vods.rs
+/// `delete_vod`: "One started from an edit that uses it goes on").
+#[test]
+fn removing_a_vod_leaves_the_transcription_started_from_an_edit() {
+    let app = transcribing();
+    app.hears(&[(10.0, "The Eagle has landed."), (330.0, "Said in the edit.")]);
+    let vod = app.file("Ten minutes.mp4", 10.0);
+    let edit = app.edit_of(&[(vod, 0.0, 180.0), (vod, 300.0, 360.0)]);
+    let gate = Gate::new();
+    app.worker().holds(&gate);
+    app.invoke("transcribe_edit", json!({ "id": edit })).unwrap();
+    app.held(vod, &gate);
+    let vods = app.asked(vod, 400.0, Some(460.0));
+    remove(&app, vod);
+    eventually(ENDS, || app.requests(vod).iter().all(|s| s.id != vods));
+    gate.open();
+    app.settled(vod);
+    assert_eq!(app.lines(vod), lines(&[(10.0, "The Eagle has landed."), (330.0, "Said in the edit.")]));
+    let done = [(0.0, Some(180.0), Status::Done), (300.0, Some(360.0), Status::Done)];
+    assert_eq!(app.stretches(vod), done);
+}
+
+/// Removed with its video, a VOD's stretch an edit uses is kept with the
+/// transcription the edit asked for of it, which goes on (vods.rs
+/// `delete_vod`: "what an edit asked of a stretch realized, it has asked of
+/// that").
+#[test]
+fn removing_a_vod_with_its_video_carries_the_edits_transcription_to_the_stretch_kept() {
+    let app = TestApp::new();
+    let vod = a_site_vod(&app);
+    let (edit, _) = an_edit(&app, vod.id, 20.0, 30.0);
+    // No test installs the transcriber: the request waits.
+    app.invoke("transcribe_edit", json!({ "id": edit })).unwrap();
+    assert_eq!(remove_with_video(&app, vod.id), Value::Null);
+    let kept = pieces(&app, edit)[0]["vod_id"].as_i64().unwrap();
+    assert_ne!(kept, vod.id);
+    let asked: Vec<_> = app.requests(kept).iter().map(|s| (s.start, s.end, s.asked_by)).collect();
+    assert_eq!(asked, [(0.0, Some(10.0), Some(edit))]);
+    app.erasures_done();
+    assert_eq!(app.requests(vod.id), []);
+}
+
+/// When only some of the stretches edits use can be kept, the VOD stays, and
+/// what an edit asked of one that was is transcribed there without waiting
+/// for other work (vods.rs `delete_vod`: "For what edits asked of the
+/// stretches realized, though one failed").
+#[test]
+fn a_kept_stretchs_transcription_starts_though_another_couldnt_be_kept() {
+    let app = TestApp::new();
+    let vod = a_site_vod(&app);
+    let edit = app.edit_of(&[(vod.id, 5.0, 10.0), (vod.id, 45.0, 55.0)]);
+    // The first piece's, waiting for the transcriber, which no test installs.
+    app.invoke("transcribe_edit", json!({ "id": edit, "vodId": vod.id, "start": 5.0, "end": 10.0 })).unwrap();
+    let [asked] = app.requests(vod.id).try_into().unwrap();
+    app.ready(asked.id);
+    let first = Gate::new();
+    app.yt_dlp.holds(&first);
+    let removing = removing_with_video(&app, vod.id);
+    first.reached();
+    // The first piece's footage comes, the second's doesn't.
+    app.yt_dlp.refuses(&vod.info.url);
+    first.open();
+    assert!(removing.join().unwrap().unwrap().is_some(), "no reason given");
+    let kept = pieces(&app, edit)[0]["vod_id"].as_i64().unwrap();
+    assert_ne!(kept, vod.id, "the first wasn't kept");
+    assert_eq!(pieces(&app, edit)[1]["vod_id"], json!(vod.id));
+    let [carried] = app.requests(kept).try_into().unwrap();
+    app.ready(carried.id);
+}
+
+/// A removed VOD's video, downloaded partway to transcribe all of it, goes
+/// though a transcription started from an edit still waits (worker.rs
+/// `cancel`: "The partly downloaded video goes with the last request for all
+/// of the VOD, though one for a stretch (an edit's) is left").
+#[test]
+fn a_removed_vods_partial_video_goes_though_an_edits_transcription_waits() {
+    let app = TestApp::new();
+    let vod = app.add_site_vod("rumble", "r", "Day 3", 60.0);
+    let edit = app.edit_of(&[(vod.id, 10.0, 20.0)]);
+    let halfway = Gate::new();
+    app.yt_dlp.holds_at(0.5, &halfway);
+    {
+        // The edit's asked first, then the VOD's, ahead of it.
+        let state = app.state();
+        let (_held, _) = state.worker.hold_starts();
+        app.invoke("transcribe_edit", json!({ "id": edit })).unwrap();
+        let whole = app.asked(vod.id, 0.0, None);
+        app.db().keep_place_first(Queue::Transcribe, whole);
+    }
+    halfway.reached();
+    let part = pipeline::partial_download(&app.paths(), &app.vod(vod.id)).expect("half of it written");
+    assert!(part.starts_with(app.paths().media()), "not its video: {}", part.display());
+    remove(&app, vod.id);
+    eventually("its part file gone", || !part.exists());
+    let left: Vec<_> = app.requests(vod.id).iter().map(|s| s.asked_by).collect();
+    assert_eq!(left, [Some(edit)]);
+}
+
+/// A transcription started from an edit of a removed VOD waits again after a
+/// quit, the edit's still; one whose edit is gone is ended (vods.rs
+/// `end_unlisted_requests`: "the requests left whose entry is gone ... are
+/// ended").
+#[test]
+fn an_edits_transcription_of_a_removed_vod_carries_on_after_a_quit() {
+    let app = TestApp::new();
+    let vod = app.file("Ten minutes.mp4", 10.0);
+    let edit = app.edit_of(&[(vod, 300.0, 360.0)]);
+    let deleted = app.edit_of(&[(vod, 100.0, 160.0)]);
+    for id in [edit, deleted] {
+        app.invoke("transcribe_edit", json!({ "id": id })).unwrap();
+    }
+    remove(&app, vod);
+    // As a quit between the edit's deletion and its requests' leaves it.
+    app.db().delete_edit(deleted).unwrap();
+    let app = TestApp::on(app.quit());
+    let left: Vec<_> = app.requests(vod).iter().map(|s| (s.start, s.end, s.asked_by)).collect();
+    assert_eq!(left, [(300.0, Some(360.0), Some(edit))]);
+}

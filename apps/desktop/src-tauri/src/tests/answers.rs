@@ -289,10 +289,12 @@ fn a_stretch_is_answered_as_the_page_declares_it() {
         reached: Some(20.0),
         error: Some("It broke.".into()),
         model: Some("parakeet".into()),
+        asked_by: Some(2),
         audio: Some("/audio/1.opus".into()),
         audio_here: true,
     };
-    let bare = Stretch { end: None, reached: None, error: None, model: None, audio: None, ..full.clone() };
+    let bare =
+        Stretch { end: None, reached: None, error: None, model: None, asked_by: None, audio: None, ..full.clone() };
     let mut stretches = vec![full];
     stretches.extend(EVERY_STATUS.map(|status| Stretch { status, ..bare.clone() }));
     answers("transcript_stretches", &stretches);
