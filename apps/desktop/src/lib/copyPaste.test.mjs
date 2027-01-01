@@ -891,6 +891,15 @@ test("a stretch pasted on a bar where it's a clip already is that clip, picked, 
     fake.toasts.map((t) => t.message),
     ["Already on the clip bar."],
   );
+  assert.equal(fake.toasts[0].action, undefined, "nothing was changed");
+  // With another copied that can't go there: that's said too.
+  fake.pasted = { clips: [], found: [{ id: 2 }], view: null, span: null, dropped: 0, refused: 1 };
+  pasteOf(fake.clipboard);
+  await pasted();
+  assert.equal(
+    fake.toasts.at(-1)?.message,
+    "Already on the clip bar; 1 of another VOD left out (those go in an edit).",
+  );
 });
 
 // Source: copyPaste.ts `pasteHere`: "A clip open in the editor has no bar of its own: its timeline."

@@ -388,7 +388,7 @@ fn said(db: &Db, copied: &Copied) -> Result<CopiedSaid> {
 /// What a paste made, for the page to show it.
 #[derive(Serialize)]
 pub(crate) struct Pasted {
-    /// The clips made on the bar, in order.
+    /// The clips made on the bar, in order, and then those there were but not on it.
     clips: Vec<Clip>,
     /// The clips already on the bar that stretches pasted are: none made of those.
     found: Vec<Clip>,
@@ -445,6 +445,9 @@ pub(crate) async fn paste_items(
             state.clips.copy_file(id, file.clone());
         }
         state.clips.queue(&db, id);
+        clips.extend(db.clip(id).map_err(err)?);
+    }
+    for &(id, _) in &pasted.shown {
         clips.extend(db.clip(id).map_err(err)?);
     }
     let view = match onto {

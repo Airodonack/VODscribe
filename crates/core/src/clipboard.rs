@@ -52,6 +52,9 @@ pub struct Pasted {
     /// The clips already on the bar that stretches pasted there are (the
     /// same footage), each with its copy's index: none made of those.
     pub found: Vec<(i64, usize)>,
+    /// The clips of those stretches that weren't on the bar, only dragged
+    /// out of the window before, and now are; as `found`.
+    pub shown: Vec<(i64, usize)>,
     /// On a timeline: the stretch of it the copies now play.
     pub span: Option<(f64, f64)>,
     /// How many pieces were left out, their VOD gone since the copy.
@@ -221,18 +224,16 @@ impl Db {
                         CopiedKind::Clip => fresh.push((of, c)),
                     }
                 }
-                let mut hidden = Vec::new();
-                for &(id, _) in &out.found {
-                    if self.clip(id)?.is_some_and(|c| !c.shown) {
-                        hidden.push(id);
-                    }
+                for of in std::mem::take(&mut out.found) {
+                    let hidden = self.clip(of.0)?.is_some_and(|c| !c.shown);
+                    if hidden { &mut out.shown } else { &mut out.found }.push(of);
                 }
-                if fresh.is_empty() && hidden.is_empty() {
+                if fresh.is_empty() && out.shown.is_empty() {
                     return Ok(out);
                 }
                 out.clips = self.change(bar, None, |db| {
                     // One only dragged out (not shown) is shown, as making it again would.
-                    for id in &hidden {
+                    for (id, _) in &out.shown {
                         db.conn.execute("UPDATE clips SET shown = 1 WHERE id = ?1", [id])?;
                     }
                     let mut made = Vec::with_capacity(fresh.len());

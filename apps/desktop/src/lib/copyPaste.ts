@@ -331,14 +331,16 @@ async function pasteHere(text: string, into: Where | null) {
           .querySelector(`.clip-bar .chip[data-clip="${all[0]?.id}"]`)
           ?.scrollIntoView({ block: "nearest", inline: "nearest" });
       }
-      if (!pasted.clips.length) return void toast.show("Already on the clip bar.");
     } else if (pasted.span && cuts.isOf(target)) {
       // Selected, the playhead at its start: the next paste goes after it.
       const [start, end] = pasted.span;
       cuts.selection = { start, end };
       edits.wanted = { time: start, play: false };
     }
-    toast.show(pastedSaid({ ...pasted, clips: pasted.clips.length }), undoOf(target));
+    const said = pastedSaid({ ...pasted, clips: pasted.clips.length });
+    // Nothing put there: nothing to undo.
+    if (onBar && !pasted.clips.length) toast.show(said);
+    else toast.show(said, undoOf(target));
   } catch (e) {
     toast.error(String(e));
   }

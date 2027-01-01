@@ -174,6 +174,25 @@ fn a_stretch_pasted_where_it_is_already_a_clip_answers_that_clip() {
     assert_eq!(pills(&app, vod), [(10.0, 20.0)]);
 }
 
+/// A stretch only dragged out of the window before is a clip the bar doesn't
+/// show: pasted there, it's answered as one the paste put there, and undo
+/// takes it off (clipboard.rs `Pasted`: "then those there were but not on it").
+#[test]
+fn a_stretch_dragged_out_before_is_pasted_as_a_clip_and_undone() {
+    let app = TestApp::new();
+    let vod = app.add_video_file("Day 3.mp4", 60.0).id;
+    let dragged =
+        app.invoke("add_piece_clip", json!({ "vodId": vod, "start": 10.0, "end": 20.0, "shown": false })).unwrap();
+    assert_eq!(pills(&app, vod), []);
+    ctrl_c(&app, &[range(vod, 10.0, 20.0)]);
+    let pasted = on_bar(&app, vod);
+    assert_eq!(made(&app, &pasted, "clips"), [dragged["id"].as_i64().unwrap()]);
+    assert_eq!(made(&app, &pasted, "found"), Vec::<i64>::new());
+    assert_eq!(pills(&app, vod), [(10.0, 20.0)]);
+    undo(&app, json!({ "kind": "vod", "id": vod }));
+    assert_eq!(pills(&app, vod), []);
+}
+
 /// A paste in a timeline answers the edit as it is now and the stretch the
 /// copies play there (clipboard.rs `Pasted`: "On a timeline, the edit as it
 /// is now, and the stretch the paste plays").

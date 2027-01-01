@@ -285,7 +285,7 @@ fn a_stretch_pasted_on_a_bar_twice_is_one_clip() {
     db.delete_clip(pill).unwrap();
     let dragged = db.add_clip(vod, 1.0, 2.0, "", false).unwrap().id;
     let shown = db.paste(onto, std::slice::from_ref(&copy)).unwrap();
-    assert_eq!(shown.found, [(dragged, 0)]);
+    assert_eq!((shown.shown, shown.found), (vec![(dragged, 0)], vec![]));
     assert!(db.clip(dragged).unwrap().unwrap().shown);
     // A clip copied is still pasted beside itself.
     let pill = db.copy_of(&Put::Clip { id: dragged }).unwrap();

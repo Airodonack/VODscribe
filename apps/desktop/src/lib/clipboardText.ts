@@ -53,8 +53,9 @@ export function copiedSaid(copied: CopiedSaid[]): string {
   return `Copied ${formatTime(one.length)}${one.first ? ` of “${one.first.vodTitle}”` : ""}`;
 }
 
-/** What the toast says of a paste: on a bar, of the clips made; in a
- *  timeline, how long what went in plays; and what was left out. */
+/** What the toast says of a paste: on a bar, of the clips put there, or that
+ *  they were there already; in a timeline, how long what went in plays; and
+ *  what was left out. */
 export function pastedSaid(p: {
   clips: number;
   span: [number, number] | null;
@@ -66,5 +67,6 @@ export function pastedSaid(p: {
     : `Pasted ${p.clips} ${p.clips === 1 ? "clip" : "clips"}`;
   const less = p.dropped ? `, less ${p.dropped} ${p.dropped === 1 ? "piece" : "pieces"} whose VOD is gone` : "";
   const refused = p.refused ? `; ${p.refused} of another VOD left out (those go in an edit)` : "";
+  if (!p.span && !p.clips) return `Already on the clip bar${less}${refused}.`;
   return what + less + refused;
 }

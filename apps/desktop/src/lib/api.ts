@@ -514,6 +514,7 @@ export type LibraryItem = { kind: "vod" | "edit"; id: number };
 
 /** What a paste made (`api.pasteItems`): the clips on the bar, or the edit as it is now and the stretch pasted. */
 export interface Pasted {
+  /** Those made, and those dragged out before that weren't on the bar. */
   clips: Clip[];
   /** The clips already on the bar that stretches pasted are: none made of those. */
   found: Clip[];
