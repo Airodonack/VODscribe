@@ -16,8 +16,24 @@
 //! A document is a clip (an edit, or a VOD's own clip with its marks and
 //! clip bar), and every change to one is a revision of it (`Db::change`):
 //! each change here records the revision it left, and undo and redo say
-//! which they leave. A snapshot is the whole document, so putting one back
-//! is right whatever revision the clip is at.
+//! which they leave.
+//!
+//! A clip on a clip bar is in two histories: its own (the editor), and that
+//! of the VOD or edit whose bar it's on, whose snapshots hold it too. So a
+//! step puts back only the parts of a clip its change touched (`meet`: its
+//! title, its items, its marks), the rest left as it is now. Where one of
+//! those has changed since in the other history, the step is refused, saying
+//! where: the later change is undone there first (`Stacks::put_back`). One
+//! that no step elsewhere leads back from (its history was forgotten, or it
+//! was never a step) doesn't hold the step up for good: it goes through, and
+//! the step back the other way brings back what was there. But a redo whose
+//! clip has had something new done to it in the other history is over
+//! (`Over`): it's dropped, saying why, and the redo after it is next.
+//!
+//! A snapshot names a VOD removed with its video, not the stretches kept of
+//! it the clip is on since (`state_of`): so steps from before the removal and
+//! after it are told apart by what was changed, not by the removal. One
+//! added back since is told from the stretches: its footage went.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
@@ -89,6 +105,45 @@ pub(crate) enum Snapshot {
     Vod { marks: Vec<MarkState>, clips: Vec<BarClip<EditState>> },
 }
 
+impl Snapshot {
+    /// The clips on its clip bar.
+    fn bar(&self) -> &[BarClip<EditState>] {
+        match self {
+            Snapshot::Edit { bar, .. } => bar,
+            Snapshot::Vod { clips, .. } => clips,
+        }
+    }
+
+    fn bar_mut(&mut self) -> &mut Vec<BarClip<EditState>> {
+        match self {
+            Snapshot::Edit { bar, .. } => bar,
+            Snapshot::Vod { clips, .. } => clips,
+        }
+    }
+
+    /// Clip `id` as it holds it, a snapshot of `doc`: the clip whose
+    /// document it is, or one on its clip bar.
+    fn clip(&self, doc: Doc, id: i64) -> Option<&EditState> {
+        match self {
+            Snapshot::Edit { state, .. } if doc == Doc::Edit(id) => Some(state),
+            _ => self.bar().iter().find(|c| c.id == id).map(|c| &c.made),
+        }
+    }
+
+    /// Clip `id`, if it holds it, made `state`.
+    fn set_clip(&mut self, doc: Doc, id: i64, made: EditState) {
+        match self {
+            Snapshot::Edit { state, .. } if doc == Doc::Edit(id) => *state = made,
+            _ => {
+                if let Some(clip) = self.bar_mut().iter_mut().find(|c| c.id == id) {
+                    clip.title = made.title.clone();
+                    clip.made = made;
+                }
+            }
+        }
+    }
+}
+
 struct Entry {
     doc: Doc,
     /// The view it was made from, if another document's (`Doc`) was open.
@@ -106,6 +161,54 @@ struct Entry {
     /// What could be redone when it was made, which it took away: given back
     /// if it's taken back unmade (`unrecord`).
     cleared: Vec<Entry>,
+}
+
+impl Entry {
+    /// What stepping back over it (`undo`) or forward goes from, and to.
+    fn ways(&self, undo: bool) -> (&Snapshot, &Snapshot) {
+        if undo { (&self.after, &self.before) } else { (&self.before, &self.after) }
+    }
+
+    /// Whether it changed clip `id`, or added it or took it away.
+    fn changes(&self, id: i64) -> bool {
+        self.before.clip(self.doc, id) != self.after.clip(self.doc, id)
+    }
+}
+
+/// A step's change to one clip, met with the clip as it is now (`meet`).
+struct Met {
+    /// The clip as it is, for the step back the other way to put back.
+    from: EditState,
+    /// The clip with what the change touched put back, the rest as it is.
+    to: EditState,
+    /// Whether something the change touched is no longer as it left it.
+    clash: bool,
+}
+
+/// What putting a clip back from `from` to `to` comes to where it's `now`,
+/// part by part.
+fn meet(from: &EditState, to: &EditState, now: &EditState) -> Met {
+    let mut clash = false;
+    let (title_from, title) = meet_part(&from.title, &to.title, &now.title, &mut clash);
+    let (items_from, items) = meet_part(&from.items, &to.items, &now.items, &mut clash);
+    let (marks_from, marks) = meet_part(&from.marks, &to.marks, &now.marks, &mut clash);
+    Met {
+        from: EditState { title: title_from, items: items_from, marks: marks_from },
+        to: EditState { title, items, marks },
+        clash,
+    }
+}
+
+/// `meet` for one part: what it goes from, and to.
+fn meet_part<T: PartialEq + Clone>(from: &T, to: &T, now: &T, clash: &mut bool) -> (T, T) {
+    if from == to {
+        return (now.clone(), now.clone());
+    }
+    if now == to {
+        return (from.clone(), to.clone());
+    }
+    *clash |= now != from;
+    (now.clone(), to.clone())
 }
 
 #[derive(Default)]
@@ -155,12 +258,19 @@ pub(crate) fn revision(db: &Db, doc: Doc) -> i64 {
 /// What `doc` holds now; None if it's gone.
 pub(crate) fn snapshot(db: &Db, doc: Doc) -> Result<Option<Snapshot>> {
     Ok(match doc {
-        Doc::Edit(id) => match db.edit_state(id)? {
+        Doc::Edit(id) => match state_of(db, id)? {
             Some(state) => Some(Snapshot::Edit { state, bar: edit_bar(db, id)?, just_made: false }),
             None => None,
         },
         Doc::Vod(id) => Some(Snapshot::Vod { marks: db.mark_states(id)?, clips: vod_bar(db, id)? }),
     })
+}
+
+/// Clip `id` as snapshots hold it: its pieces and marks on kept stretches as
+/// of the VODs they were of (`Db::before_kept`), which `Db::restore_edit`
+/// moves to the stretches again; None if it's gone.
+fn state_of(db: &Db, id: i64) -> Result<Option<EditState>> {
+    db.edit_state(id)?.map(|state| db.before_kept(&state)).transpose()
 }
 
 /// Makes a change to `doc` (`History::change`: `work`'s writes, all or
@@ -393,6 +503,94 @@ impl Stacks {
         Some(step)
     }
 
+    /// Puts back in the library what `entry` (taken from its stack) did, or
+    /// does it again, and has it hold what was there, for the way back.
+    /// Refused, with nothing changed, if that would take away a later change
+    /// made in another history that can be undone there, or for a redo that's
+    /// over (`may_go`).
+    fn put_back(&self, queue: &impl BarQueue, db: &Db, now: ClipEncoding, entry: &mut Entry, undo: bool) -> Result<()> {
+        let (from, to) = self.met(db, entry, undo)?;
+        restore(queue, db, now, entry.doc, &from, &to)?;
+        (entry.before, entry.after) = if undo { (to, from) } else { (from, to) };
+        Ok(())
+    }
+
+    /// What `entry`'s step goes from, and to, with its document as it is now:
+    /// each clip it changed as `meet` has it. An error if it can't go for one
+    /// of them (`may_go`): that it's over, if it is for any.
+    fn met(&self, db: &Db, entry: &Entry, undo: bool) -> Result<(Snapshot, Snapshot)> {
+        let doc = entry.doc;
+        let (was, want) = entry.ways(undo);
+        let (mut from, mut to) = (was.clone(), want.clone());
+        // Gone: `restore` says so.
+        let Some(now) = snapshot(db, doc)? else { return Ok((from, to)) };
+        let own = match doc {
+            Doc::Edit(id) => Some(id),
+            Doc::Vod(_) => None,
+        };
+        let mut refused = None;
+        for id in own.into_iter().chain(was.bar().iter().map(|c| c.id)) {
+            let (Some(had), Some(is)) = (was.clip(doc, id), now.clip(doc, id)) else { continue };
+            let may = if let Some(wanted) = want.clip(doc, id) {
+                let met = meet(had, wanted, is);
+                from.set_clip(doc, id, met.from);
+                to.set_clip(doc, id, met.to);
+                if met.clash {
+                    self.may_go(db, entry, undo, id, is, |clip| !meet(had, wanted, clip).clash)
+                } else {
+                    Ok(())
+                }
+            } else if is != had && takes_off(was.bar(), want.bar(), id) {
+                from.set_clip(doc, id, is.clone());
+                self.may_go(db, entry, undo, id, is, |clip| clip == had)
+            } else {
+                Ok(())
+            };
+            match may {
+                Err(e) if e.is::<Over>() => return Err(e),
+                Err(e) => refused = refused.or(Some(e)),
+                Ok(()) => {}
+            }
+        }
+        match refused {
+            Some(e) => Err(e),
+            None => Ok((from, to)),
+        }
+    }
+
+    /// Whether `entry`'s step may go though clip `id`, `now` as it is, isn't
+    /// as the step left it. An error saying where it was changed, if undoing
+    /// (or redoing) in another history brings it to where `free` says the
+    /// step can go; `Over` for a redo if something new was done to the clip
+    /// in another history since the undo.
+    fn may_go(
+        &self,
+        db: &Db,
+        entry: &Entry,
+        undo: bool,
+        id: i64,
+        now: &EditState,
+        free: impl Fn(&EditState) -> bool,
+    ) -> Result<()> {
+        let title = &now.title;
+        for (stacks, back) in [(&self.undo, true), (&self.redo, false)] {
+            for (other, steps) in stacks.iter().filter(|(other, _)| **other != entry.doc) {
+                if let Some(count) = steps_to(steps, back, id, now, &free) {
+                    let there = place(db, id, *other, entry.doc)?;
+                    anyhow::bail!("“{title}” {}", first_there(&there, back, count));
+                }
+            }
+        }
+        let newer = |steps: &[Entry]| steps.iter().any(|e| e.at > entry.at && e.changes(id));
+        match self.undo.iter().find(|(other, steps)| **other != entry.doc && newer(steps)) {
+            Some((other, _)) if !undo => {
+                let there = place(db, id, *other, entry.doc)?;
+                Err(Over(format!("“{title}” was changed since {there}, so that can't be redone.")).into())
+            }
+            _ => Ok(()),
+        }
+    }
+
     /// `History::unrecord`, given what `doc` holds now.
     fn take_back(&mut self, doc: Doc, now: &Snapshot) -> bool {
         let Some(stack) = self.undo.get_mut(&doc) else { return false };
@@ -405,6 +603,73 @@ impl Stacks {
         }
         true
     }
+}
+
+/// How many of `steps` (one history's, the newest last), taken one after
+/// another, bring clip `id` from `now` to where `free` says; None if they
+/// don't. Not past a step that can't go itself, or that adds the clip or
+/// takes it away.
+fn steps_to(steps: &[Entry], undo: bool, id: i64, now: &EditState, free: impl Fn(&EditState) -> bool) -> Option<usize> {
+    let mut at = now.clone();
+    for (i, entry) in steps.iter().rev().enumerate() {
+        let (from, to) = entry.ways(undo);
+        let met = match (from.clip(entry.doc, id), to.clip(entry.doc, id)) {
+            (Some(from), Some(to)) => meet(from, to, &at),
+            (None, None) => continue,
+            _ => return None,
+        };
+        if met.clash {
+            return None;
+        }
+        at = met.to;
+        if free(&at) {
+            return Some(i + 1);
+        }
+    }
+    None
+}
+
+/// A redo that can't go any more, and why: something new was done to its clip
+/// in another history (`Stacks::may_go`).
+#[derive(Debug)]
+struct Over(String);
+
+impl std::fmt::Display for Over {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Over {}
+
+/// Where clip `id` was changed, in `other`'s history, as said to whoever
+/// steps `doc`'s: an edit is in the editor itself, so there a clip of its bar
+/// was changed with the clip open.
+fn place(db: &Db, id: i64, other: Doc, doc: Doc) -> Result<String> {
+    let whose = match (other, doc) {
+        (Doc::Edit(edit), Doc::Vod(_)) if edit == id => return Ok("in the editor".into()),
+        (Doc::Edit(edit), Doc::Edit(_)) if edit == id => return Ok("with the clip open".into()),
+        (Doc::Edit(edit), _) => db.clip_title(edit)?.context("That edit is gone.")?,
+        (Doc::Vod(vod), _) => db.vod(vod)?.context("That VOD is gone.")?.info.title,
+    };
+    Ok(format!("on the clip bar of “{whose}”"))
+}
+
+/// Why a step is refused, after its clip's title: the clip was changed
+/// `there` (`place`), where `count` steps back (`undo`) or forward come first.
+fn first_there(there: &str, undo: bool, count: usize) -> String {
+    match (undo, count) {
+        (true, 1) => format!("was changed since {there}. Undo that there first."),
+        (true, _) => format!("was changed since {there}. Undo the last {count} changes there first."),
+        (false, 1) => format!("was first changed {there}. Redo that there first."),
+        (false, _) => format!("was first changed {there}. Redo {count} changes there first."),
+    }
+}
+
+/// Whether a step from clip bar `from` to `to` takes clip `id` off it, with
+/// all it holds (as `bar_steps` tells it).
+fn takes_off(from: &[BarClip<EditState>], to: &[BarClip<EditState>], id: i64) -> bool {
+    from.iter().find(|c| c.id == id).is_some_and(|clip| find(to, clip, from).is_none())
 }
 
 /// What putting a clip bar back asks of the clip queue (the app's, through
@@ -579,7 +844,7 @@ fn vod_bar(db: &Db, id: i64) -> Result<Vec<BarClip<EditState>>> {
 fn bar_states(db: &Db, clips: Vec<vodscribe_core::db::Clip>) -> Result<Vec<BarClip<EditState>>> {
     let mut out = Vec::new();
     for clip in clips.into_iter().filter(|c| c.shown) {
-        if let Some(state) = db.edit_state(clip.id)? {
+        if let Some(state) = state_of(db, clip.id)? {
             out.push(BarClip { id: clip.id, title: state.title.clone(), made: state });
         }
     }
@@ -706,13 +971,15 @@ fn step(app: &AppHandle, view: Doc, undo: bool) -> CmdResult<Option<Done>> {
     let db = state.db.lock().unwrap();
     let mut s = state.history.stacks.lock().unwrap();
     let Some(mut entry) = History::take(&mut s, view, undo) else { return Ok(None) };
-    let (from, to) = if undo { (&entry.after, &entry.before) } else { (&entry.before, &entry.after) };
     let was = revision(&db, entry.doc);
-    if let Err(e) = restore(app, &db, crate::edits::made_now(app), entry.doc, from, to) {
-        // Kept, to try again: it's the newest of its stack still.
+    if let Err(e) = s.put_back(app, &db, crate::edits::made_now(app), &mut entry, undo) {
         let doc = entry.doc;
-        let stacks = if undo { &mut s.undo } else { &mut s.redo };
-        stacks.entry(doc).or_default().push(entry);
+        // Kept, to try again: it's the newest of its stack still. But for a
+        // redo that's over: the document's others stay, to be redone.
+        if !e.is::<Over>() {
+            let stacks = if undo { &mut s.undo } else { &mut s.redo };
+            stacks.entry(doc).or_default().push(entry);
+        }
         let revision = revision(&db, doc);
         if revision != was {
             changed(app, &db, doc);
@@ -775,13 +1042,15 @@ pub(crate) fn open_vods(app: &AppHandle) -> Vec<i64> {
     }
 }
 
-/// Undoes the newest change in `view`'s history; what it was, if there was one.
+/// Undoes the newest change in `view`'s history; what it was, if there was
+/// one. Refused if it would take a later change made elsewhere with it.
 #[tauri::command]
 pub(crate) async fn undo(app: AppHandle, view: Doc) -> CmdResult<Option<Done>> {
     step(&app, view, true)
 }
 
-/// Redoes what was undone last in `view`'s history.
+/// Redoes what was undone last in `view`'s history; what it was, if there was
+/// one. Refused as undo is, or if something new done elsewhere has ended it.
 #[tauri::command]
 pub(crate) async fn redo(app: AppHandle, view: Doc) -> CmdResult<Option<Done>> {
     step(&app, view, false)

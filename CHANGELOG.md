@@ -45,6 +45,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Copies cut short don't pile up. After a crash, one being made for Show in folder stayed on an exFAT drive for good.
   - Marking a clip doesn't restart it. A highlight or a cut added while it was being made began it again.
   - Cancel stops a paste being copied. It did nothing until the clip's whole file was there, a while on a slow drive.
+  - Undo keeps later changes made elsewhere. Undoing a clip's rename on the clip bar could also take back what was changed in the editor since, and Redo didn't return it.
   - Lines cut in edits read right. In a language without spaces they gained some, and a line you had corrected went back to the old words.
   - Long silences no longer shift the sound. In a .ts file whose sound stops for over ten seconds, playback, clips and transcripts were off after it. Transcribe again puts old lines right.
   - Subs in edits keep their colour. On the minimap they and gifts were gray, even with all of an edit's VODs from one site.

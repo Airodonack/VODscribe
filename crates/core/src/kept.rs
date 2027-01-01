@@ -156,24 +156,49 @@ impl Db {
     /// `state` with its pieces and marks on kept stretches of the VODs they
     /// were of instead, as before those were removed: the same for a clip
     /// whichever stretch each piece was moved to, so what it was can be told
-    /// from what it is.
+    /// from what it is. What's on a stretch of a VOD added back since stays
+    /// on it (`added_back`).
     pub fn before_kept(&self, state: &EditState) -> Result<EditState> {
         let mut state = state.clone();
         for item in &mut state.items {
-            let Some((vod, from)) = item.vod_id.map(|id| self.kept_from(id)).transpose()?.flatten() else { continue };
+            let Some((vod, from)) = item.vod_id.map(|id| self.gone_from(id)).transpose()?.flatten() else { continue };
             item.vod_id = Some(vod);
             item.start = item.start.map(|t| t + from);
             item.end = item.end.map(|t| t + from);
             item.origin = item.origin.map(|t| t - from).filter(|&t| t != Flicks::ZERO);
         }
         for mark in &mut state.marks {
-            if let Some((vod, from)) = self.kept_from(mark.vod_id)? {
+            if let Some((vod, from)) = self.gone_from(mark.vod_id)? {
                 *mark = moved_mark(mark, vod, from);
             }
         }
         // In one order whichever source each is on, as a clip's marks are by time.
         state.marks.sort_by(|a, b| (a.vod_id, a.at, &a.kind, &a.text).cmp(&(b.vod_id, b.at, &b.kind, &b.text)));
         Ok(state)
+    }
+
+    /// `kept_from`, for `before_kept`: None too for a stretch of a VOD added
+    /// back since.
+    fn gone_from(&self, id: i64) -> Result<Option<(i64, Flicks)>> {
+        match self.kept_from(id)? {
+            Some((vod, _)) if self.added_back(vod, id)? => Ok(None),
+            from => Ok(from),
+        }
+    }
+
+    /// Whether VOD `vod_id` was added back since stretch `kept` of it was
+    /// kept, as one a piece still used is under its old id (`Db::add_vod`):
+    /// it's in the list, by a clip of its own no older than the stretch. Its
+    /// footage went as it was removed, and the stretch is all there is of it
+    /// here. One still in the list as it's being removed, or because a
+    /// stretch couldn't be kept, has its footage.
+    fn added_back(&self, vod_id: i64, kept: i64) -> Result<bool> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM clips c, vods k
+                            WHERE c.whole_of = ?1 AND k.id = ?2 AND c.created_at >= k.added_at)",
+            [vod_id, kept],
+            |r| r.get(0),
+        )?)
     }
 
     /// `pieces`, those of kept stretches as of the VODs they were of

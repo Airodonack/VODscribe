@@ -300,6 +300,42 @@ fn a_clip_is_told_for_what_it_was_before_the_removal() {
     assert_eq!(db.before_kept(&now).unwrap().items, before.items);
 }
 
+/// A VOD deleted anyway with one of its two pieces kept, then added back: its
+/// footage went, so the piece kept stays on its stretch, with its chapter,
+/// through an undo of something else (`added_back`: "the stretch is all there
+/// is of it here").
+#[test]
+fn a_stretch_kept_of_a_vod_added_back_since_stays_in_use() {
+    let (db, vod, edit) = an_edit(&[(10.0, 20.0), (30.0, 35.0)]);
+    db.add_clip_mark(edit, vod, "chapter", 14.0, None).unwrap();
+    let before = db.edit_state(edit).unwrap().unwrap();
+    let kept = keep_piece(&db, &db.pieces_using(vod).unwrap()[0]);
+    assert!(!db.remove_entry(vod).unwrap(), "nothing uses it");
+    db.set_gone(vod).unwrap();
+    let now = db.edit_state(edit).unwrap().unwrap();
+    assert_eq!(db.before_kept(&now).unwrap(), before, "removed, all of the VOD");
+    assert_eq!(db.add_vod(&info("x")).unwrap().0.id, vod, "added back under another id");
+    let held = db.before_kept(&now).unwrap();
+    db.restore_edit(edit, &EditState { title: "f".into(), ..held }).unwrap();
+    assert_eq!(pieces(&db, edit), [(kept, 0.0, 10.0), (vod, 30.0, 35.0)]);
+    assert_eq!(shown(&db, edit), [("chapter".to_string(), 4.0, None)]);
+}
+
+/// A VOD still in the list because a stretch of it couldn't be kept has its
+/// footage: what was kept already is told for the VOD's (`added_back`: "One
+/// still in the list as it's being removed ... has its footage").
+#[test]
+fn a_stretch_kept_of_a_vod_still_listed_is_told_for_the_vods() {
+    let (db, vod, edit) = an_edit(&[(10.0, 20.0), (30.0, 35.0)]);
+    // Added a while before the stretch was kept.
+    db.conn.execute("UPDATE clips SET created_at = created_at - 60 WHERE whole_of = ?1", [vod]).unwrap();
+    let before = db.edit_state(edit).unwrap().unwrap();
+    keep_piece(&db, &db.pieces_using(vod).unwrap()[0]);
+    let now = db.edit_state(edit).unwrap().unwrap();
+    assert_ne!(now.items, before.items);
+    assert_eq!(db.before_kept(&now).unwrap(), before);
+}
+
 /// A piece in a group stays in it (edits.rs `EditState::items`: "Its items in
 /// the clip's order, each group before what's in it").
 #[test]

@@ -28,6 +28,12 @@ export async function resolve(specifier, context, next) {
 }`;
 register("data:text/javascript," + encodeURIComponent(hooks), import.meta.url);
 
+/** An undo or redo the app refuses, with its reason (a string, as a command's error comes). */
+class Refused {
+  constructor(/** @type {string} */ why) {
+    this.why = why;
+  }
+}
 /** What the app was asked, in order: "undo vod 1". @type {string[]} */
 const asked = [];
 /** What the app answers an undo or redo: a `Done`, or null. @type {{ undo: unknown, redo: unknown }} */
@@ -39,6 +45,7 @@ const { inOrder } = await import("./writes.ts");
 const answer = (what) => (/** @type {{ kind: string, id: number }} */ doc) =>
   inOrder(async () => {
     asked.push(`${what} ${doc.kind} ${doc.id}`);
+    if (answers[what] instanceof Refused) throw answers[what].why;
     return answers[what];
   });
 globalThis.fake = {
@@ -151,4 +158,21 @@ test("on the website's demo, undo and redo do nothing", async () => {
   await settle();
   assert.deepEqual(asked, []);
   assert.deepEqual(shown, []);
+});
+
+// history.rs, its module doc: a step that would take a later change made in
+// another history "is refused, saying where: the later change is undone there
+// first".
+test("a refused undo or redo says why, and offers nothing", async () => {
+  fresh();
+  const why = "“The landing” was changed since in the editor. Undo that there first.";
+  answers.undo = answers.redo = new Refused(why);
+  undoRedo(false, { kind: "vod", id: 1 });
+  undoRedo(true, { kind: "vod", id: 1 });
+  await settle();
+  await settle();
+  assert.deepEqual(said(), [
+    [`Couldn't undo: ${why}`, undefined],
+    [`Couldn't redo: ${why}`, undefined],
+  ]);
 });

@@ -1,7 +1,8 @@
 // Undo and redo, from the keys (App.svelte) and from a toast's Undo after a
 // removal (bulk.ts, EditView.svelte): one way, so each says what it did,
 // offers the way back (Redo after an undo, Undo after a redo), says when
-// there's nothing to undo, and does nothing on the website's demo.
+// there's nothing to undo or why it's refused (a later change made elsewhere
+// would go with it), and does nothing on the website's demo.
 
 import { api, docKey, type Doc } from "./api";
 import { clips } from "./clips.svelte";

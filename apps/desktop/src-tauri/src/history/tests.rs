@@ -839,6 +839,435 @@ fn undo_past_the_delete_of_an_older_clip_changes_the_clip_it_brought_back() {
     }
 }
 
+/// Clip `clip`'s revision, which every change to it moves on.
+fn revision_of(app: &TestApp, clip: i64) -> i64 {
+    app.clip(clip).unwrap().revision
+}
+
+/// Clip `clip`'s name on its pill.
+fn pill(app: &TestApp, clip: i64) -> String {
+    app.clip(clip).unwrap().title
+}
+
+/// VOD `vod`'s title, as its page has it.
+fn vod_title(app: &TestApp, vod: i64) -> String {
+    app.db().vod(vod).unwrap().unwrap().info.title
+}
+
+fn rename_pill(app: &TestApp, clip: i64, title: &str) {
+    app.invoke("rename_clip", json!({ "id": clip, "title": title })).unwrap();
+}
+
+/// Clip `clip` resized from its clip bar.
+fn resize(app: &TestApp, clip: i64, start: f64, end: f64) {
+    app.invoke("set_clip_range", json!({ "id": clip, "start": start, "end": end })).unwrap();
+}
+
+/// `from`..`to` seconds of clip `clip` taken out in the editor.
+fn take_out(app: &TestApp, clip: i64, from: f64, to: f64) {
+    app.invoke("remove_stretch", json!({ "id": clip, "from": from, "to": to })).unwrap();
+}
+
+/// A pill renamed, then a stretch of the clip taken out in the editor: undo
+/// in the VOD's view gives back the name alone, and redo the new one, what
+/// the editor did kept both times (history.rs, its module doc: "a step puts
+/// back only the parts of a clip its change touched").
+#[test]
+fn undo_of_a_pills_rename_keeps_what_the_editor_changed_since() {
+    let app = TestApp::new();
+    let vod = app.add_video_file("Day 3.mp4", 60.0).id;
+    let clip = app.make_clip(vod, "0:10", "0:20");
+    rename_pill(&app, clip.id, "The landing");
+    take_out(&app, clip.id, 2.0, 3.0);
+    let cut = [(10.0, 12.0), (13.0, 20.0)];
+    let changed = revision_of(&app, clip.id);
+    assert_eq!(undo(&app, vod_view(vod)).as_deref(), Some("Clip renamed"));
+    assert_eq!((pill(&app, clip.id), pieces(&app, clip.id)), (clip.title.clone(), cut.to_vec()));
+    assert!(revision_of(&app, clip.id) > changed, "an undo is a change of its own");
+    assert_eq!(redo(&app, vod_view(vod)).as_deref(), Some("Clip renamed"));
+    assert_eq!((pill(&app, clip.id), pieces(&app, clip.id)), ("The landing".into(), cut.to_vec()));
+    // The editor's own step is still there to undo, and keeps the name.
+    assert_eq!(undo(&app, edit_view(clip.id)).as_deref(), Some("Stretch removed"));
+    assert_eq!((pill(&app, clip.id), pieces(&app, clip.id)), ("The landing".into(), vec![(10.0, 20.0)]));
+    app.made(clip.id);
+}
+
+/// The other order: a stretch taken out in the editor, then the pill
+/// renamed: undo in the editor brings the stretch back and keeps the name
+/// (history.rs, its module doc: "the rest left as it is now").
+#[test]
+fn undo_in_the_editor_keeps_a_rename_made_on_the_clip_bar_since() {
+    let app = TestApp::new();
+    let vod = app.add_video_file("Day 3.mp4", 60.0).id;
+    let clip = app.make_clip(vod, "0:10", "0:20");
+    take_out(&app, clip.id, 2.0, 3.0);
+    rename_pill(&app, clip.id, "The landing");
+    assert_eq!(undo(&app, edit_view(clip.id)).as_deref(), Some("Stretch removed"));
+    assert_eq!((pill(&app, clip.id), pieces(&app, clip.id)), ("The landing".into(), vec![(10.0, 20.0)]));
+    assert_eq!(redo(&app, edit_view(clip.id)).as_deref(), Some("Stretch removed"));
+    assert_eq!(pill(&app, clip.id), "The landing");
+    assert_eq!(pieces(&app, clip.id), [(10.0, 12.0), (13.0, 20.0)]);
+    app.made(clip.id);
+}
+
+/// A clip resized on its bar, then a stretch of it taken out in the editor:
+/// undo of the resize would take the later change with it, so it's refused,
+/// saying where that was made, and nothing changes. Once it's undone there
+/// the resize is undone too, and redo goes the same way forward, each in its
+/// turn (history.rs, its module doc: "the step is refused, saying where: the
+/// later change is undone there first").
+#[test]
+fn an_undo_that_would_take_a_later_change_in_the_editor_is_refused_till_thats_undone() {
+    let app = TestApp::new();
+    let vod = app.add_video_file("Day 3.mp4", 60.0).id;
+    let clip = app.make_clip(vod, "0:10", "0:20");
+    resize(&app, clip.id, 10.0, 25.0);
+    take_out(&app, clip.id, 2.0, 3.0);
+    let cut = [(10.0, 12.0), (13.0, 25.0)];
+    let changed = revision_of(&app, clip.id);
+    for _ in 0..2 {
+        let refused = undo_in(&app, vod_view(vod)).unwrap_err();
+        assert_eq!(refused, format!("“{}” was changed since in the editor. Undo that there first.", clip.title));
+    }
+    assert_eq!(pieces(&app, clip.id), cut, "nothing taken back");
+    assert_eq!(revision_of(&app, clip.id), changed, "no change made");
+    assert!(app.heard("restored").is_empty(), "nothing said to be put back");
+
+    assert_eq!(undo(&app, edit_view(clip.id)).as_deref(), Some("Stretch removed"));
+    assert_eq!(undo(&app, vod_view(vod)).as_deref(), Some("Clip resized"), "kept, and free to go");
+    assert_eq!(pieces(&app, clip.id), [(10.0, 20.0)]);
+
+    // Forward, the editor's change was made to the resized clip.
+    let refused = redo_in(&app, edit_view(clip.id)).unwrap_err();
+    assert_eq!(
+        refused,
+        format!(
+            "“{}” was first changed on the clip bar of “{}”. Redo that there first.",
+            clip.title,
+            vod_title(&app, vod)
+        )
+    );
+    assert_eq!(redo(&app, vod_view(vod)).as_deref(), Some("Clip resized"));
+    assert_eq!(redo(&app, edit_view(clip.id)).as_deref(), Some("Stretch removed"));
+    assert_eq!(pieces(&app, clip.id), cut, "all of it back");
+    app.made(clip.id);
+}
+
+/// The other order: a stretch taken out in the editor, then the clip resized
+/// on its bar. Undo in the editor is refused till the resize is undone there
+/// (history.rs, its module doc: "the step is refused, saying where").
+#[test]
+fn an_undo_in_the_editor_that_would_take_a_later_resize_is_refused_till_thats_undone() {
+    let app = TestApp::new();
+    let vod = app.add_video_file("Day 3.mp4", 60.0).id;
+    let clip = app.make_clip(vod, "0:10", "0:20");
+    take_out(&app, clip.id, 2.0, 3.0);
+    resize(&app, clip.id, 10.0, 11.0);
+    let changed = revision_of(&app, clip.id);
+    let refused = undo_in(&app, edit_view(clip.id)).unwrap_err();
+    assert_eq!(
+        refused,
+        format!(
+            "“{}” was changed since on the clip bar of “{}”. Undo that there first.",
+            clip.title,
+            vod_title(&app, vod)
+        )
+    );
+    assert_eq!(pieces(&app, clip.id), [(10.0, 11.0), (13.0, 20.0)], "nothing taken back");
+    assert_eq!(revision_of(&app, clip.id), changed, "no change made");
+    assert_eq!(undo(&app, vod_view(vod)).as_deref(), Some("Clip resized"));
+    assert_eq!(undo(&app, edit_view(clip.id)).as_deref(), Some("Stretch removed"));
+    assert_eq!(pieces(&app, clip.id), [(10.0, 20.0)]);
+    app.made(clip.id);
+}
+
+/// A clip changed in the editor since it was made isn't taken off its bar by
+/// undoing its making, nor by redoing a delete undone before that change:
+/// either would take the change with it, and bring the clip back without it
+/// (history.rs, its module doc: "the step is refused, saying where").
+#[test]
+fn a_clip_changed_in_the_editor_isnt_taken_away_by_an_undo_or_a_redo() {
+    let app = TestApp::new();
+    let vod = app.add_video_file("Day 3.mp4", 60.0).id;
+    let clip = app.make_clip(vod, "0:10", "0:20");
+    let refusal = |first: &str| format!("“{}” was changed since in the editor. {first} that there first.", clip.title);
+    let cut = [(10.0, 12.0), (13.0, 20.0)];
+    take_out(&app, clip.id, 2.0, 3.0);
+    assert_eq!(undo_in(&app, vod_view(vod)).unwrap_err(), refusal("Undo"));
+    assert_eq!(pieces(&app, clip.id), cut);
+    assert_eq!(undo(&app, edit_view(clip.id)).as_deref(), Some("Stretch removed"));
+
+    // Deleted and brought back, then changed: the delete isn't redone over that.
+    app.invoke("delete_clip", json!({ "id": clip.id })).unwrap();
+    assert_eq!(undo(&app, vod_view(vod)).as_deref(), Some("Clip deleted"));
+    take_out(&app, clip.id, 2.0, 3.0);
+    assert_eq!(redo_in(&app, vod_view(vod)).unwrap_err(), refusal("Undo"));
+    assert_eq!(pieces(&app, clip.id), cut);
+    assert_eq!(undo(&app, edit_view(clip.id)).as_deref(), Some("Stretch removed"));
+    assert_eq!(redo(&app, vod_view(vod)).as_deref(), Some("Clip deleted"));
+    assert!(app.clip(clip.id).is_none(), "gone, as it was when it was deleted");
+}
+
+/// A copy pasted beside its original, then changed twice in the editor: undo
+/// of the paste would take the copy off with both changes, so it's refused,
+/// saying how many come first, and goes once they're undone (history.rs, its
+/// module doc: "the step is refused, saying where"; `find`: "two clips of one
+/// stretch, a pill pasted beside itself, are two").
+#[test]
+fn undo_of_a_paste_is_refused_till_the_copys_changes_are_undone() {
+    let app = TestApp::new();
+    let vod = app.add_video_file("Day 3.mp4", 60.0).id;
+    let clip = app.make_clip(vod, "0:10", "0:20");
+    app.invoke("copy_items", json!({ "items": [{ "kind": "clip", "id": clip.id }] })).unwrap();
+    app.invoke("copied_text", json!({ "text": "copied" })).unwrap();
+    let paste = json!({ "target": vod_view(vod), "bar": true, "text": "copied" });
+    let copy = app.invoke("paste_items", paste).unwrap()["clips"][0]["id"].as_i64().unwrap();
+    app.made(copy);
+    take_out(&app, copy, 2.0, 3.0);
+    take_out(&app, copy, 5.0, 6.0);
+    let refused = undo_in(&app, vod_view(vod)).unwrap_err();
+    let why = format!("“{}” was changed since in the editor. Undo the last 2 changes there first.", pill(&app, copy));
+    assert_eq!(refused, why);
+    assert_eq!(pieces(&app, copy), [(10.0, 12.0), (13.0, 16.0), (17.0, 20.0)], "nothing taken back");
+    assert_eq!(undo(&app, edit_view(copy)).as_deref(), Some("Stretch removed"));
+    assert_eq!(undo(&app, edit_view(copy)).as_deref(), Some("Stretch removed"));
+    assert_eq!(undo(&app, vod_view(vod)).as_deref(), Some("Clip pasted"));
+    assert!(app.clip(copy).is_none(), "the copy off its bar");
+    assert_eq!(pieces(&app, clip.id), [(10.0, 20.0)], "its original there still");
+}
+
+/// A resize and a stretch taken out after it, both undone, then the clip
+/// resized anew: the stretch's redo would put back the old size over the new
+/// one, so it's over: that's said once, and there's nothing more to redo
+/// (history.rs, its module doc: "a redo whose clip has had something new done
+/// to it in the other history is over").
+#[test]
+fn a_redo_in_the_editor_is_over_once_the_clip_is_resized_anew() {
+    let app = TestApp::new();
+    let vod = app.add_video_file("Day 3.mp4", 60.0).id;
+    let clip = app.make_clip(vod, "0:10", "0:20");
+    resize(&app, clip.id, 10.0, 25.0);
+    take_out(&app, clip.id, 2.0, 3.0);
+    assert_eq!(undo(&app, edit_view(clip.id)).as_deref(), Some("Stretch removed"));
+    assert_eq!(undo(&app, vod_view(vod)).as_deref(), Some("Clip resized"));
+    resize(&app, clip.id, 10.0, 15.0);
+    let place = format!("on the clip bar of “{}”", vod_title(&app, vod));
+    let over = format!("“{}” was changed since {place}, so that can't be redone.", clip.title);
+    assert_eq!(redo_in(&app, edit_view(clip.id)).unwrap_err(), over);
+    assert_eq!(redo_in(&app, edit_view(clip.id)), Ok(Value::Null), "nothing to redo");
+    assert_eq!(pieces(&app, clip.id), [(10.0, 15.0)], "as it was resized last");
+    assert_eq!(undo(&app, vod_view(vod)).as_deref(), Some("Clip resized"));
+    assert_eq!(pieces(&app, clip.id), [(10.0, 20.0)]);
+    app.made(clip.id);
+}
+
+/// A clip renamed in the editor and deleted from its bar, both undone, then
+/// a stretch of it taken out: the delete's redo would take that with it, so
+/// it's over (history.rs, its module doc, as above).
+#[test]
+fn a_redo_of_a_delete_is_over_once_the_clip_is_changed_anew_in_the_editor() {
+    let app = TestApp::new();
+    let vod = app.add_video_file("Day 3.mp4", 60.0).id;
+    let clip = app.make_clip(vod, "0:10", "0:20");
+    rename_edit(&app, clip.id, "The landing");
+    app.invoke("delete_clip", json!({ "id": clip.id })).unwrap();
+    assert_eq!(undo(&app, vod_view(vod)).as_deref(), Some("Clip deleted"));
+    assert_eq!(undo(&app, edit_view(clip.id)).as_deref(), Some("Clip renamed"));
+    take_out(&app, clip.id, 2.0, 3.0);
+    let over = format!("“{}” was changed since in the editor, so that can't be redone.", clip.title);
+    assert_eq!(redo_in(&app, vod_view(vod)).unwrap_err(), over);
+    assert_eq!(redo_in(&app, vod_view(vod)), Ok(Value::Null), "nothing to redo");
+    assert_eq!(pieces(&app, clip.id), [(10.0, 12.0), (13.0, 20.0)], "still on its bar, as it was changed");
+    app.made(clip.id);
+}
+
+/// A redo that's over leaves its document's others: a pill renamed over the
+/// editor's name for it, a chapter, another pill renamed, all undone and the
+/// editor's name too; then the clip named anew in the editor. The pill's name
+/// can't be redone, but the chapter and the other's name can (history.rs, its
+/// module doc: "it's dropped, saying why, and the redo after it is next").
+#[test]
+fn a_redo_thats_over_leaves_the_others_of_its_document() {
+    let app = TestApp::new();
+    let vod = app.add_video_file("Day 3.mp4", 60.0).id;
+    let (one, two) = (app.make_clip(vod, "0:10", "0:20").id, app.make_clip(vod, "0:30", "0:40").id);
+    rename_edit(&app, one, "The landing");
+    rename_pill(&app, one, "Touchdown");
+    let chapter = json!({ "vodId": vod, "time": 5.0, "kind": "chapter", "text": "Descent" });
+    app.invoke("add_mark", chapter).unwrap();
+    rename_pill(&app, two, "First steps");
+    for label in ["Clip renamed", "Chapter added", "Clip renamed"] {
+        assert_eq!(undo(&app, vod_view(vod)).as_deref(), Some(label));
+    }
+    assert_eq!(undo(&app, edit_view(one)).as_deref(), Some("Clip renamed"));
+    rename_edit(&app, one, "The Eagle");
+    let over = "“The Eagle” was changed since in the editor, so that can't be redone.";
+    assert_eq!(redo_in(&app, vod_view(vod)).unwrap_err(), over);
+    assert_eq!(redo(&app, vod_view(vod)).as_deref(), Some("Chapter added"));
+    assert_eq!(redo(&app, vod_view(vod)).as_deref(), Some("Clip renamed"));
+    assert_eq!(redo_in(&app, vod_view(vod)), Ok(Value::Null), "nothing more to redo");
+    assert_eq!((pill(&app, one), pill(&app, two)), ("The Eagle".into(), "First steps".into()));
+    assert_eq!(marks(&app, vod), [5.0]);
+    app.made(one);
+    app.made(two);
+}
+
+/// A redo of several clips' delete that's over for one of them says so, not
+/// what could be undone for another first: that would lead nowhere
+/// (history.rs `Stacks::met`: "that it's over, if it is for any").
+#[test]
+fn a_redo_over_for_one_of_its_clips_isnt_refused_for_another() {
+    let app = TestApp::new();
+    let vod = app.add_video_file("Day 3.mp4", 60.0).id;
+    let (one, two) = (app.make_clip(vod, "0:10", "0:20").id, app.make_clip(vod, "0:30", "0:40").id);
+    rename_edit(&app, two, "First steps");
+    app.invoke("delete_clips", json!({ "ids": [one, two] })).unwrap();
+    assert_eq!(undo(&app, vod_view(vod)).as_deref(), Some("Clips deleted"));
+    assert_eq!(undo(&app, edit_view(two)).as_deref(), Some("Clip renamed"));
+    rename_edit(&app, one, "The landing");
+    rename_edit(&app, two, "The flag");
+    let over = "“The flag” was changed since in the editor, so that can't be redone.";
+    assert_eq!(redo_in(&app, vod_view(vod)).unwrap_err(), over);
+    assert_eq!(redo_in(&app, vod_view(vod)), Ok(Value::Null), "nothing to redo");
+    assert_eq!((pill(&app, one), pill(&app, two)), ("The landing".into(), "The flag".into()));
+    app.made(one);
+    app.made(two);
+}
+
+/// A step that changed two parts of a clip puts both back, and keeps a third
+/// changed on its bar since: a stretch taken out in the editor with the cut
+/// in it, then the pill renamed (history.rs, its module doc: "a step puts
+/// back only the parts of a clip its change touched").
+#[test]
+fn an_undo_of_a_stretch_and_the_cut_in_it_brings_both_back_and_keeps_the_name() {
+    let app = TestApp::new();
+    let vod = app.add_video_file("Day 3.mp4", 60.0).id;
+    let clip = app.make_clip(vod, "0:10", "0:20");
+    let cut = json!({ "editId": clip.id, "time": 2.5, "kind": "cut", "text": null });
+    app.invoke("add_edit_mark", cut).unwrap();
+    let cuts = || app.invoke("edit_marks", json!({ "id": clip.id })).unwrap().as_array().unwrap().len();
+    take_out(&app, clip.id, 2.0, 3.0);
+    rename_pill(&app, clip.id, "The landing");
+    assert_eq!(cuts(), 0, "the cut went with its stretch");
+    assert_eq!(undo(&app, edit_view(clip.id)).as_deref(), Some("Stretch removed"));
+    assert_eq!((pieces(&app, clip.id), cuts()), (vec![(10.0, 20.0)], 1));
+    assert_eq!(pill(&app, clip.id), "The landing");
+    app.made(clip.id);
+}
+
+/// An edit of a minute of a VOD with a clip of 10-20 s on its bar, a chapter
+/// put in the clip at 12 s in the editor, then the clip resized on the bar to
+/// 10-15 s: the VOD, the edit and the clip.
+fn resized_with_a_chapter(app: &TestApp) -> (i64, i64, i64) {
+    let vod = app.add_site_vod("youtube", "noa29qsTc4g", "A talk", 60.0).id;
+    let edit = app.edit_of(&[(vod, 0.0, 60.0)]);
+    let made = app.invoke("add_edit_clip", json!({ "editId": edit, "from": 10.0, "to": 20.0 })).unwrap();
+    let clip = made["id"].as_i64().unwrap();
+    let chapter = json!({ "editId": clip, "time": 2.0, "kind": "chapter", "text": "Landing" });
+    app.invoke("add_edit_mark", chapter).unwrap();
+    resize(app, clip, 10.0, 15.0);
+    app.made(clip);
+    (vod, edit, clip)
+}
+
+/// Remove on VOD `vod`'s row, its video deleted too: what clips use is kept.
+fn remove_with_video(app: &TestApp, vod: i64) {
+    app.invoke("delete_vod", json!({ "id": vod, "deleteVideo": true })).unwrap();
+    app.erasures_done();
+}
+
+/// Where clip `clip`'s chapters and highlights show on its timeline.
+fn marks_in(app: &TestApp, clip: i64) -> Vec<f64> {
+    let marks = app.invoke("edit_marks", json!({ "id": clip })).unwrap();
+    marks.as_array().unwrap().iter().map(|m| m["start"].as_f64().unwrap()).collect()
+}
+
+/// How long clip `clip` plays, in whole seconds.
+fn plays(app: &TestApp, clip: i64) -> f64 {
+    pieces(app, clip).iter().map(|(start, end)| end - start).sum::<f64>().round()
+}
+
+/// A clip on an edit's bar resized, its VOD removed with its video, then the
+/// resize undone and redone: the clip keeps its chapter where it was, on the
+/// stretch it then plays (history.rs, its module doc: "steps from before the
+/// removal and after it are told apart by what was changed").
+#[test]
+fn undo_of_a_resize_after_its_vod_was_removed_with_its_video_keeps_the_chapter() {
+    let app = TestApp::new();
+    let (vod, edit, clip) = resized_with_a_chapter(&app);
+    remove_with_video(&app, vod);
+    assert_eq!((plays(&app, clip), marks_in(&app, clip)), (5.0, vec![2.0]), "as it was, on what was kept");
+    assert_eq!(undo(&app, edit_view(edit)).as_deref(), Some("Clip resized"));
+    assert_eq!((plays(&app, clip), marks_in(&app, clip)), (10.0, vec![2.0]));
+    assert_eq!(redo(&app, edit_view(edit)).as_deref(), Some("Clip resized"));
+    assert_eq!((plays(&app, clip), marks_in(&app, clip)), (5.0, vec![2.0]));
+    app.made(clip);
+}
+
+/// The removal doesn't take the refusal away: a stretch taken out in the
+/// editor after the resize still has to be undone there first (history.rs,
+/// its module doc: "the step is refused, saying where").
+#[test]
+fn an_undo_is_still_refused_after_the_vod_was_removed_with_its_video() {
+    let app = TestApp::new();
+    let (vod, edit, clip) = resized_with_a_chapter(&app);
+    take_out(&app, clip, 3.0, 4.0);
+    app.made(clip);
+    remove_with_video(&app, vod);
+    let refused = undo_in(&app, edit_view(edit)).unwrap_err();
+    let why = format!("“{}” was changed since with the clip open. Undo that there first.", pill(&app, clip));
+    assert_eq!(refused, why);
+    assert_eq!(plays(&app, clip), 4.0, "nothing taken back");
+    assert_eq!(undo(&app, edit_view(clip)).as_deref(), Some("Stretch removed"));
+    assert_eq!(undo(&app, edit_view(edit)).as_deref(), Some("Clip resized"));
+    assert_eq!((plays(&app, clip), marks_in(&app, clip)), (10.0, vec![2.0]));
+    app.made(clip);
+}
+
+/// An edit's clip bar goes by the same rule as a VOD's (history.rs, its
+/// module doc: "that of the VOD or edit whose bar it's on"), and says where
+/// as an edit's view needs it (`place`: "an edit is in the editor itself").
+#[test]
+fn undo_in_an_edit_keeps_what_the_editor_did_to_a_clip_on_its_bar() {
+    let app = TestApp::new();
+    let (_, edit) = vod_and_edit(&app);
+    let made = app.invoke("add_edit_clip", json!({ "editId": edit, "from": 1.0, "to": 9.0 })).unwrap();
+    let clip = made["id"].as_i64().unwrap();
+    let title = pill(&app, clip);
+    resize(&app, clip, 1.0, 8.0);
+    rename_pill(&app, clip, "The landing");
+    take_out(&app, clip, 2.0, 3.0);
+    let cut = [(1.0, 3.0), (4.0, 8.0)];
+    assert_eq!(undo(&app, edit_view(edit)).as_deref(), Some("Clip renamed"));
+    assert_eq!((pill(&app, clip), pieces(&app, clip)), (title.clone(), cut.to_vec()));
+    let refused = undo_in(&app, edit_view(edit)).unwrap_err();
+    assert_eq!(refused, format!("“{title}” was changed since with the clip open. Undo that there first."));
+    assert_eq!(undo(&app, edit_view(clip)).as_deref(), Some("Stretch removed"));
+    assert_eq!(undo(&app, edit_view(edit)).as_deref(), Some("Clip resized"));
+    assert_eq!(pieces(&app, clip), [(1.0, 9.0)]);
+    app.made(clip);
+}
+
+/// A later change no undo can take back any more (an import forgets the
+/// VOD's history) doesn't hold up the steps before it for good: the undo
+/// goes through, and its redo brings that change back too (history.rs, its
+/// module doc: "it goes through, and the step back the other way brings back
+/// what was there").
+#[test]
+fn a_later_change_whose_history_is_gone_holds_nothing_up_and_comes_back_with_redo() {
+    let app = TestApp::new();
+    let vod = app.add_video_file("Day 3.mp4", 60.0).id;
+    let clip = app.make_clip(vod, "0:10", "0:20");
+    take_out(&app, clip.id, 2.0, 3.0);
+    resize(&app, clip.id, 10.0, 11.0);
+    app.state().history.forget(Doc::Vod(vod));
+    assert_eq!(undo(&app, edit_view(clip.id)).as_deref(), Some("Stretch removed"));
+    assert_eq!(pieces(&app, clip.id), [(10.0, 20.0)]);
+    assert_eq!(redo(&app, edit_view(clip.id)).as_deref(), Some("Stretch removed"));
+    assert_eq!(pieces(&app, clip.id), [(10.0, 11.0), (13.0, 20.0)], "the resize too");
+    app.made(clip.id);
+}
+
 fn library() -> (Db, i64) {
     let db = Db::open(std::path::Path::new(":memory:")).unwrap();
     let info = vodscribe_core::fetch::VodInfo {
@@ -1019,9 +1448,8 @@ impl BarQueue for NoQueue {
 /// `step` does.
 fn step_library(history: &History, db: &Db, doc: Doc, undo: bool) {
     let mut s = history.stacks.lock().unwrap();
-    let entry = History::take(&mut s, doc, undo).expect("a step to take");
-    let (from, to) = if undo { (&entry.after, &entry.before) } else { (&entry.before, &entry.after) };
-    restore(&NoQueue, db, ClipEncoding::default(), doc, from, to).unwrap();
+    let mut entry = History::take(&mut s, doc, undo).expect("a step to take");
+    s.put_back(&NoQueue, db, ClipEncoding::default(), &mut entry, undo).unwrap();
     let other = if undo { &mut s.redo } else { &mut s.undo };
     other.entry(doc).or_default().push(entry);
 }
