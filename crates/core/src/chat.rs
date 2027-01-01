@@ -1106,7 +1106,10 @@ impl GiftBombs {
         }
         let who = msg.author.to_lowercase();
         if msg.text().contains(" is gifting ") {
-            self.left.insert(who, (msg.amount.unwrap_or(1.0), msg.time));
+            // The last one's lines may still be to come, among this one's.
+            let owed =
+                self.left.get(&who).filter(|(_, at)| msg.time - at <= Self::WITHIN).map_or(0.0, |(left, _)| *left);
+            self.left.insert(who, (owed + msg.amount.unwrap_or(1.0), msg.time));
         } else if let Some((left, at)) = self.left.get_mut(&who)
             && *left >= 1.0
             && msg.time - *at <= Self::WITHIN

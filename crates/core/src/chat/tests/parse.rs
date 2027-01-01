@@ -228,6 +228,21 @@ fn a_gift_bombs_line_for_each_sub_stays_in_chat_as_a_message() {
     assert_eq!(gifts, [Some(2.0), Some(1.0), Some(1.0)], "the bomb's count, and one each");
 }
 
+/// Two gift bombs by one person, the second before the first one's lines are all in, count as the subs they gave, each
+/// of their lines a message; a bomb whose lines never came leaves none owed five minutes later (chat.rs `GiftBombs`).
+#[test]
+fn two_gift_bombs_close_together_count_their_subs_once() {
+    let bomb = |at: f64, n: usize| said(at, "big", &format!("big is gifting {n} Tier 1 Subs to Kai's community!"));
+    let lines = |at: f64, n: usize| (0..n).map(move |_| said(at, "big", "big gifted a Tier 1 sub to someone!"));
+    let gifts = |chat: Vec<Value>| -> Vec<Option<f64>> {
+        twitch_chat(chat).into_iter().filter(|m| m.kind == Kind::Gift).map(|m| m.amount).collect()
+    };
+    let close = [vec![bomb(10.0, 50)], lines(11.0, 10).collect(), vec![bomb(12.0, 50)], lines(13.0, 90).collect()];
+    assert_eq!(gifts(close.concat()), [Some(50.0), Some(50.0)]);
+    let apart = [vec![bomb(10.0, 5), bomb(311.0, 2)], lines(312.0, 3).collect()];
+    assert_eq!(gifts(apart.concat()), [Some(5.0), Some(2.0), Some(1.0)]);
+}
+
 /// chat.rs `count_gift_bombs_once` ("After the fetch, as a bomb's lines can fall in the slice after its own") with
 /// `GiftBombs`: a 40-minute VOD's chat is fetched in four slices, and a bomb's lines just after a slice's end still
 /// count as the bomb.
