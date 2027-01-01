@@ -223,7 +223,7 @@ fn the_queue_runs_in_the_order_asked_and_waits_for_listing() {
     assert_eq!(next(&db), None, "out of the list, its work isn't taken up");
 }
 
-/// What the waveform asks of a request paused or failed (media.ts
+/// What the waveform asks of a request paused or failed (stretches.ts
 /// `waveformGaps`: levels for "all of a request whose audio is here"):
 /// whether its audio came, its own section or the VOD's whole audio.
 #[test]

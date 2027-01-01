@@ -23,7 +23,6 @@ import {
   stretchIn,
   stretches,
   tickStep,
-  waveformGaps,
 } from "./media.ts";
 
 test("the caption up is the last one started, until it ends", () => {
@@ -138,57 +137,6 @@ test("a frame's start counts as that frame; an edge is the nearest", () => {
     assert.equal(edgeIndex((k + 0.4) / fps, fps), k);
     assert.equal(edgeIndex((k + 0.6) / fps, fps), k + 1);
   }
-});
-
-test("a site VOD's waveform has gaps where nothing is transcribed or fetched", () => {
-  /**
-   * @param {number} start @param {number | null} end
-   * @param {import("./api").Stretch["status"]} status @param {number | null} reached
-   * @returns {import("./api").Stretch}
-   */
-  const stretch = (start, end, status, reached = null, audio = false) => ({
-    id: 0,
-    vod_id: 1,
-    start,
-    end,
-    status,
-    progress: 0,
-    reached,
-    error: null,
-    model: null,
-    audio,
-  });
-  // Nothing asked for: all of it.
-  assert.deepEqual(waveformGaps([], 600), [{ start: 0, end: 600 }]);
-  // All of it transcribed (a VOD from before stretches): none.
-  assert.deepEqual(waveformGaps([stretch(0, null, "done")], 600), []);
-  // Transcribed 2:00–3:00 and 2:30–4:00 (overlapping), and a request whose
-  // audio is here: levels there.
-  assert.deepEqual(
-    waveformGaps([stretch(150, 240, "done"), stretch(120, 180, "done"), stretch(500, null, "transcribing")], 600),
-    [
-      { start: 0, end: 120 },
-      { start: 240, end: 500 },
-    ],
-  );
-  // A request paused or failed after its audio came: levels to its end, as
-  // media.ts `waveformGaps` says ("all of a request whose audio is here");
-  // one still waiting: none.
-  assert.deepEqual(
-    waveformGaps(
-      [stretch(0, 300, "paused", 100, true), stretch(300, 400, "queued"), stretch(400, null, "error", 400, true)],
-      600,
-    ),
-    [{ start: 300, end: 400 }],
-  );
-  // A request paused or failed before its audio came: levels only as far as
-  // it has written lines.
-  assert.deepEqual(
-    waveformGaps([stretch(0, 300, "paused", 100), stretch(300, 400, "queued"), stretch(400, null, "error", 400)], 600),
-    [{ start: 100, end: 600 }],
-  );
-  // Ends meeting within a level: no gap between them.
-  assert.deepEqual(waveformGaps([stretch(0, 100, "done"), stretch(100.05, null, "done")], 600), []);
 });
 
 test("a stretch of an edit's timeline starts in the VOD of the piece it starts in", () => {
@@ -440,31 +388,6 @@ test("with more columns than levels, each column reads the level it falls on", (
   assert.equal(out[2], Math.fround(1 / 255));
   assert.equal(out[3], Math.fround(1 / 255));
   assert.equal(out[4], Math.fround(2 / 255));
-});
-
-/** media.ts `waveformGaps`: a request that's ready, or whose audio is here, is heard in all of it; "less than a level apart: no gap". */
-test("a ready stretch is heard in full, and a gap of a level is a gap", () => {
-  /** @param {number} start @param {number} end @param {import("./api").Stretch["status"]} status @returns {import("./api").Stretch} */
-  const stretch = (start, end, status) => ({
-    id: 0,
-    vod_id: 1,
-    start,
-    end,
-    status,
-    progress: 0,
-    reached: null,
-    error: null,
-    model: null,
-    audio: false,
-  });
-  assert.deepEqual(waveformGaps([stretch(2, 3, "ready")], 4), [
-    { start: 0, end: 2 },
-    { start: 3, end: 4 },
-  ]);
-  assert.deepEqual(waveformGaps([stretch(0.1, 1, "done")], 1), [{ start: 0, end: 0.1 }]);
-  assert.deepEqual(waveformGaps([], 0.1), [{ start: 0, end: 0.1 }]);
-  assert.deepEqual(waveformGaps([stretch(0.09, 1, "done")], 1), []);
-  assert.deepEqual(waveformGaps([stretch(0, 1, "done")], 1.09), []);
 });
 
 /** media.ts `stretchIn`: a time before the start is in none. */

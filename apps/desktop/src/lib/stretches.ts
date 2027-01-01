@@ -1,7 +1,8 @@
 // What of a VOD is transcribed, and what is asked to be (crates/core
 // stretches.rs, read with `transcript_stretches`): for the transcript's rows
-// where there are no lines yet (Transcript.svelte), Transcribe the rest, and
-// how much a row says is transcribed (VodRow.svelte).
+// where there are no lines yet (Transcript.svelte), Transcribe the rest, how
+// much a row says is transcribed (VodRow.svelte), and where a site VOD's
+// waveform has no levels yet (Scrubber.svelte).
 
 import type { Status, Stretch, Vod, api } from "./api";
 
@@ -64,35 +65,65 @@ export interface Gap {
   request: Stretch | null;
 }
 
-/** The ranges `stretches` transcribed, in order and apart: the done ones, and
- *  what requests have reached (crates/core `covered`). An end of Infinity is the VOD's. */
-export function covered(stretches: Stretch[]): [number, number][] {
-  const ranges = stretches
-    .map((s): [number, number] | null =>
-      s.status === "done" ? [s.start, s.end ?? Infinity] : s.reached !== null ? [s.start, s.reached] : null,
-    )
-    .filter((r): r is [number, number] => r !== null && r[1] > r[0])
-    .sort((a, b) => a[0] - b[0]);
+/** `ranges` in order and apart, the empty ones left out, those `edge` or less apart as one. */
+function joined(ranges: [number, number][], edge: number): [number, number][] {
   const out: [number, number][] = [];
-  for (const [a, b] of ranges) {
+  for (const [a, b] of ranges.filter(([a, b]) => b > a).sort((x, y) => x[0] - y[0])) {
     const last = out.at(-1);
-    if (last && a <= last[1] + EDGE) last[1] = Math.max(last[1], b);
+    if (last && a <= last[1] + edge) last[1] = Math.max(last[1], b);
     else out.push([a, b]);
   }
   return out;
+}
+
+/** What `ranges` leave of 0..`end`, in order: the parts longer than `edge`. */
+function between(ranges: [number, number][], end: number, edge: number): [number, number][] {
+  const out: [number, number][] = [];
+  let at = 0;
+  for (const [a, b] of joined(ranges, edge)) {
+    if (Math.min(a, end) > at + edge) out.push([at, Math.min(a, end)]);
+    at = Math.max(at, b);
+  }
+  if (at + edge < end) out.push([at, end]);
+  return out;
+}
+
+/** What request `s` transcribed: all of a done one, else as far as it
+ *  reached. An end of Infinity is the VOD's. */
+const transcribed = (s: Stretch): [number, number] => [
+  s.start,
+  s.status === "done" ? (s.end ?? Infinity) : (s.reached ?? s.start),
+];
+
+/** The ranges `stretches` transcribed, in order and apart: the done ones, and
+ *  what requests have reached (crates/core `covered`). An end of Infinity is the VOD's. */
+export function covered(stretches: Stretch[]): [number, number][] {
+  return joined(stretches.map(transcribed), EDGE);
+}
+
+/**
+ * Where a VOD from a site, `duration` long, has no waveform yet, in order:
+ * its levels are read from the audio fetched to transcribe each stretch
+ * (crates/core peaks.rs `merge`), so they're there for what's transcribed,
+ * and all of a request whose audio is here (ready or transcribing, or paused
+ * or failed after it came): more than `gaps` counts, which goes by lines.
+ * Elsewhere they're 0, as silence is, hence asked of its stretches rather
+ * than read from its levels. `level` is how long one lasts (media.ts
+ * `PEAKS_RATE`): less than that apart is no gap.
+ */
+export function waveformGaps(stretches: Stretch[], duration: number, level: number): { start: number; end: number }[] {
+  const heard = stretches.map((s): [number, number] =>
+    s.status === "ready" || s.status === "transcribing" || s.audio ? [s.start, s.end ?? Infinity] : transcribed(s),
+  );
+  // Just under a level: a gap of exactly one is a gap.
+  return between(heard, duration, level - 1e-6).map(([start, end]) => ({ start, end }));
 }
 
 /** The parts of a VOD `duration` long (null: unknown) that `stretches` don't
  *  cover, split where requests will transcribe them, in time order. */
 export function gaps(stretches: Stretch[], duration: number | null): Gap[] {
   const end = duration !== null && duration > 0 ? duration : Infinity;
-  const open: [number, number][] = [];
-  let at = 0;
-  for (const [a, b] of covered(stretches)) {
-    if (a > at + EDGE) open.push([at, Math.min(a, end)]);
-    at = Math.max(at, b);
-  }
-  if (at + EDGE < end) open.push([at, end]);
+  const open = between(stretches.map(transcribed), end, EDGE);
   // What each request has still to do: from where it reached to its end.
   const asked = stretches
     .filter((s) => s.status !== "done")

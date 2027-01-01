@@ -53,6 +53,7 @@
   import { clips } from "./clips.svelte";
   import { cuts, trimmed } from "./cuts.svelte";
   import {
+    PEAKS_RATE,
     columns,
     edgeIndex,
     edgeShows,
@@ -60,7 +61,6 @@
     inFrame as frameAfter,
     stretches as between,
     tickStep,
-    waveformGaps,
   } from "./media";
   import { background, howOf, picks, snippets, type Snippet } from "./selection.svelte";
   import type { How } from "./pick";
@@ -68,6 +68,7 @@
   import { carry, stretchAt, type CarryHome } from "./dragout";
   import { DRAG_SLOP, holds } from "./pressToDrag";
   import { formatFraction, formatTime, os, playsFromFile } from "./platform";
+  import { waveformGaps } from "./stretches";
   import MarkEditor from "./MarkEditor.svelte";
   import Spinner from "./Spinner.svelte";
   import ScrubFrame from "./ScrubFrame.svelte";
@@ -197,11 +198,13 @@
   // Chapters and highlights: a VOD's, or an edit's.
   const named = $derived(marking || marks);
 
-  // Where a VOD from a site has no levels yet (media.ts `waveformGaps`), once
+  // Where a VOD from a site has no levels yet (stretches.ts `waveformGaps`), once
   // its stretches are known. A file, or a video kept here, has all of its
   // waveform read from that.
   let stretches = $state.raw<Stretch[] | null>(null);
-  const gaps = $derived(vod && stretches && !playsFromFile(vod) ? waveformGaps(stretches, duration) : []);
+  const gaps = $derived(
+    vod && stretches && !playsFromFile(vod) ? waveformGaps(stretches, duration, 1 / PEAKS_RATE) : [],
+  );
 
   // Asked again as the VOD changes: a stretch's levels arrive once its audio is fetched.
   onMount(() => {

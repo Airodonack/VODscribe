@@ -1,6 +1,7 @@
 // What of a VOD is transcribed (stretches.ts): node --test apps/desktop/src/lib/stretches.test.mjs
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { PEAKS_RATE } from "./media.ts";
 import { formatTime } from "./platform.ts";
 import {
   covered,
@@ -18,6 +19,7 @@ import {
   transcribeChoices,
   transcribeRest,
   transcribeStretchOf,
+  waveformGaps,
 } from "./stretches.ts";
 
 let ids = 0;
@@ -522,4 +524,56 @@ test("a row says what a VOD was transcribed with once it has been, and is while 
   assert.equal(said(card, "none", "none"), null, "canceled before its first line");
   assert.equal(said("Its disk is away.", "queued", "none"), "Its disk is away.", "a note of something else");
   assert.equal(said(null, "none", "none"), null);
+});
+
+/** Where a VOD `duration` long has no levels yet, at the waveform's own rate. */
+const silent = (/** @type {import("./api").Stretch[]} */ stretches, /** @type {number} */ duration) =>
+  waveformGaps(stretches, duration, 1 / PEAKS_RATE).map((g) => [g.start, g.end]);
+/** `s` with its audio here. */
+const heard = (/** @type {import("./api").Stretch} */ s) => ({ ...s, audio: true });
+
+test("a site VOD's waveform has gaps where nothing is transcribed or fetched", () => {
+  // Nothing asked for: all of it.
+  assert.deepEqual(silent([], 600), [[0, 600]]);
+  // All of it transcribed (a VOD from before stretches): none.
+  assert.deepEqual(silent([stretch(0, null)], 600), []);
+  // Transcribed 2:00–3:00 and 2:30–4:00 (overlapping), and a request whose
+  // audio is here: levels there.
+  assert.deepEqual(silent([stretch(150, 240), stretch(120, 180), stretch(500, null, "transcribing")], 600), [
+    [0, 120],
+    [240, 500],
+  ]);
+  // A request paused or failed after its audio came: levels to its end, as
+  // stretches.ts `waveformGaps` says ("all of a request whose audio is
+  // here"); one still waiting: none.
+  const waiting = stretch(300, 400, "queued");
+  assert.deepEqual(
+    silent([heard(stretch(0, 300, "paused", 100)), waiting, heard(stretch(400, null, "error", 400))], 600),
+    [[300, 400]],
+  );
+  // A request paused or failed before its audio came: levels only as far as
+  // it has written lines.
+  assert.deepEqual(silent([stretch(0, 300, "paused", 100), waiting, stretch(400, null, "error", 400)], 600), [
+    [100, 600],
+  ]);
+  // Ends meeting within a level: no gap between them.
+  assert.deepEqual(silent([stretch(0, 100), stretch(100.05, null)], 600), []);
+});
+
+/** stretches.ts `waveformGaps`: a request that's ready, or whose audio is here, is heard in all of it; "less than that apart is no gap". */
+test("a ready stretch is heard in full, and a gap of a level is a gap", () => {
+  assert.deepEqual(silent([stretch(2, 3, "ready")], 4), [
+    [0, 2],
+    [3, 4],
+  ]);
+  assert.deepEqual(silent([stretch(0.1, 1)], 1), [[0, 0.1]]);
+  assert.deepEqual(silent([], 0.1), [[0, 0.1]]);
+  assert.deepEqual(silent([stretch(0.09, 1)], 1), []);
+  assert.deepEqual(silent([stretch(0, 1)], 1.09), []);
+});
+
+/** stretches.ts `waveformGaps`: "Where a VOD …, `duration` long, has no waveform yet": nothing past its end. */
+test("a stretch listed past a VOD's end leaves no gap there", () => {
+  assert.deepEqual(silent([stretch(0, 100), stretch(700, null)], 600), [[100, 600]]);
+  assert.deepEqual(silent([stretch(0, 650), stretch(700, null)], 600), []);
 });
