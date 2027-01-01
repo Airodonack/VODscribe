@@ -212,7 +212,7 @@ app.net.replies("https://gql.twitch.tv/gql", |asked| {
 });
 ```
 
-Core tests use the same fakes without the app: `Library::new()` for the library (`said(10.0, text)` its words half a second each, `spoken(start, text, every, long)` at other times, `library::line(words)` them as one line), `Ffmpeg::at(dir.join("bin/ffmpeg"))` and the like for a program, `TempDir::new(name)` for files, `tools::hold_at(At::SettingsSave, &path, &gate)` to hold the library's own code at a point for a file (a settings file's read or save, or a check for VODscriptions waiting its turn, `CheckTurn`, or at the end of its pause, `CheckPause`), and `tools::path_for(&bin, &[dir])` for the PATH the system's programs are found on (`NvidiaSmi::in_dir(&dir)` there).
+Core tests use the same fakes without the app: `Library::new()` for the library (`said(10.0, text)` its words half a second each, `spoken(start, text, every, long)` at other times, `library::line(words)` them as one line), `Ffmpeg::at(dir.join("bin/ffmpeg"))` and the like for a program, `TempDir::new(name)` for files, `tools::hold_at(At::SettingsSave, &path, &gate)` to hold the library's own code at a point for a file (a settings file's read or save, a pasted clip's file as it's copied, `Copying`, or a check for VODscriptions waiting its turn, `CheckTurn`, or at the end of its pause, `CheckPause`), and `tools::path_for(&bin, &[dir])` for the PATH the system's programs are found on (`NvidiaSmi::in_dir(&dir)` there).
 
 ## Older libraries
 

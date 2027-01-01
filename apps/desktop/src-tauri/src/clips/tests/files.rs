@@ -1277,6 +1277,78 @@ fn a_paste_canceled_and_clipped_again_has_the_cut_clip_s_frames() {
     has_the_cut_clips_frames(&app, &busy, id, &clip, &media, other.id);
 }
 
+/// A paste canceled while it's given a copy of its clip's file, which on a
+/// slow disk takes a while, stops there (core fresh.rs `copy_unless`): it says
+/// it was canceled, as one being made does, with nothing of the copy left,
+/// and the next has its turn. Clipped again, it has the frames it was to have.
+#[test]
+fn a_paste_canceled_as_its_file_is_copied_stops() {
+    use vodscribe_core::testkit::tools::{At, hold_at};
+    let app = TestApp::new();
+    let vod = app.add_video_file("Day 3.mp4", 60.0);
+    let clip = app.make_clip(vod.id, "0:10", "0:20");
+    let media = app.clip_media(&clip);
+    let of = next_id(&app);
+    let out = app.paths().clip_make(of, 1, "mp4");
+    let copying = Gate::new();
+    hold_at(At::Copying, &out, &copying);
+    ctrl_c(&app, &[clip.id]);
+    let [id] = ctrl_v(&app, json!({ "kind": "vod", "id": vod.id }))[..] else { panic!("pasted not one") };
+    assert_eq!(id, of);
+    copying.reached();
+    app.invoke("cancel_job", json!({ "kind": "clip", "id": id })).unwrap();
+    copying.open();
+    idle(&app);
+    let canceled = app.clip(id).unwrap();
+    assert_eq!((canceled.status, canceled.error.as_deref()), (ClipStatus::Error, Some(CANCELED)));
+    assert!(!out.exists(), "what was copied is still there");
+    assert!(has_file(&app.clip(clip.id).unwrap()), "the clip copied lost its file");
+    let again = app.add_clip(vod.id, "0:10", "0:20").unwrap().id;
+    assert_eq!(app.clip_media(&app.made(again)), media);
+}
+
+/// A paste changed in the editor while it's given a copy of its clip's file,
+/// one of several pieces, keeps the copy, to have till it's made again
+/// (`clipboard::copy_file`): only a cancel or a delete ends that. Deleted, it
+/// leaves nothing.
+#[test]
+fn a_paste_changed_as_its_file_is_copied_keeps_the_copy_and_one_deleted_leaves_none() {
+    use vodscribe_core::testkit::tools::{At, hold_at};
+    let app = TestApp::new();
+    let vod = app.add_video_file("Day 3.mp4", 60.0);
+    let clip = app.make_clip(vod.id, "0:10", "0:20");
+    app.invoke("remove_stretch", json!({ "id": clip.id, "from": 4.0, "to": 6.0 })).unwrap();
+    app.made(clip.id);
+    ctrl_c(&app, &[clip.id]);
+    let paste_held = || {
+        let out = app.paths().clip_make(next_id(&app), 1, "mp4");
+        let copying = Gate::new();
+        hold_at(At::Copying, &out, &copying);
+        let [id] = ctrl_v(&app, json!({ "kind": "vod", "id": vod.id }))[..] else { panic!("pasted not one") };
+        copying.reached();
+        (id, out, copying)
+    };
+    let (id, out, copying) = paste_held();
+    app.ffmpeg.fails_at(0.5, "the source broke off");
+    app.invoke("remove_stretch", json!({ "id": id, "from": 1.0, "to": 2.0 })).unwrap();
+    copying.open();
+    idle(&app);
+    assert_eq!(app.clip(id).unwrap().status, ClipStatus::Error, "not made again after the change");
+    assert!(out.is_file(), "the copy it could have kept went");
+    app.ffmpeg.works();
+
+    let (id, out, copying) = paste_held();
+    delete(&app, id);
+    copying.open();
+    idle(&app);
+    assert!(!out.exists(), "what was copied is still there");
+}
+
+/// The id the next clip gets.
+fn next_id(app: &TestApp) -> i64 {
+    app.db().next_clip_id().unwrap()
+}
+
 /// The same for a paste that had its file, undone and redone: back with none
 /// (clips.rs `Cutter::copies`: "a paste undone and redone has no file again").
 #[test]

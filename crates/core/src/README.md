@@ -66,7 +66,8 @@ One module per subject.
 - `render.rs`: renders an edit as one file, encoded as clips are.
 - `footage.rs`: where a stretch's picture and sound come from.
 - [`footage`](footage): its tests.
-- `fresh.rs`: writes a file where a link may be, never through it.
+- `fresh.rs`: writes or copies a file where a link may be, never through it.
+- [`fresh`](fresh): its tests.
 - `gone.rs`: whether a file that isn't where it was is surely gone, not on a disk that's away.
 - [`gone`](gone): its tests.
 - `sources.rs`: the VODs clips are made of, kept while any clip uses them.

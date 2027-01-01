@@ -12,7 +12,7 @@
 //! that came with a link in it.
 
 use std::fs::{self, File};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::Path;
 
 /// Takes away what's at `path`: a link itself, never what it leads to.
@@ -73,6 +73,48 @@ pub fn copy(from: &Path, to: &Path) -> io::Result<u64> {
     fs::copy(from, to)
 }
 
+/// How much is copied before `copy_unless` looks again: a second's worth on a
+/// slow disk.
+const BLOCK: u64 = 4 << 20;
+
+/// Copies file `from` to a new file at `to`, in place of what's there
+/// (`create_fresh`), unless `stop` says so meanwhile: false then. What's
+/// written by then, or as it fails, is the caller's to delete.
+pub fn copy_unless(from: &Path, to: &Path, stop: impl Fn() -> bool) -> io::Result<bool> {
+    let stopped = || {
+        #[cfg(any(test, feature = "testkit"))]
+        crate::testkit::tools::held_at(crate::testkit::tools::At::Copying, to);
+        stop()
+    };
+    remove(to)?;
+    // All of it at once, taking no space, where the disk can.
+    #[cfg(target_os = "macos")]
+    if stopped() {
+        return Ok(false);
+    } else if cloned(from, to) {
+        return Ok(true);
+    }
+    let (mut source, mut copy) = (File::open(from)?, create_fresh(to)?);
+    loop {
+        if stopped() {
+            return Ok(false);
+        }
+        if io::copy(&mut Read::by_ref(&mut source).take(BLOCK), &mut copy)? == 0 {
+            return Ok(true);
+        }
+    }
+}
+
+/// Whether `to`, where nothing is, is now APFS's clone of file `from`.
+#[cfg(target_os = "macos")]
+fn cloned(from: &Path, to: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let path = |path: &Path| std::ffi::CString::new(path.as_os_str().as_bytes());
+    let (Ok(from), Ok(to)) = (path(from), path(to)) else { return false };
+    // SAFETY: two NUL-terminated paths that outlive the call.
+    unsafe { libc::clonefile(from.as_ptr(), to.as_ptr(), 0) == 0 }
+}
+
 /// Whether what's at `path` is another account's of this computer: a link is
 /// whose made it, wherever it leads. Nothing there is nobody's.
 #[cfg(unix)]
@@ -82,3 +124,6 @@ pub fn another_accounts(path: &Path) -> bool {
     let own = unsafe { libc::geteuid() };
     fs::symlink_metadata(path).is_ok_and(|there| there.uid() != own)
 }
+
+#[cfg(test)]
+mod tests;

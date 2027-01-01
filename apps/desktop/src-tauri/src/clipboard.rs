@@ -25,6 +25,7 @@
 //! the one before it is still the last (`Clipboard::next`).
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::SystemTime;
 
 use anyhow::{Context, Result};
@@ -464,8 +465,9 @@ pub(crate) async fn paste_items(
 /// Gives clip `id` (just pasted, waiting) a copy of `file` as its own,
 /// rather than making it, if it holds what the file was made of and the
 /// file is as it was. True if it did, or there's nothing left to do (the
-/// clip gone, or made meanwhile); false to make it the usual way.
-pub(crate) fn copy_file(app: &AppHandle, id: i64, file: &CopiedFile) -> Result<bool> {
+/// clip gone, or made meanwhile, or canceled: its job's `stop`); false to make
+/// it the usual way.
+pub(crate) fn copy_file(app: &AppHandle, id: i64, file: &CopiedFile, stop: &AtomicBool) -> Result<bool> {
     if !file.unchanged() {
         return Ok(false);
     }
@@ -497,7 +499,20 @@ pub(crate) fn copy_file(app: &AppHandle, id: i64, file: &CopiedFile) -> Result<b
     crate::files::writing(&out);
     // The file of a clip the cut holds goes with it, which leaves this copy
     // alone: on the disk before it's recorded.
-    let copied = vodscribe_core::fresh::copy(&file.path, &out).map_err(anyhow::Error::from);
+    // Canceled or deleted meanwhile, it isn't copied to its end: a large one
+    // on a slow disk takes a while, and the next waits. Changed meanwhile, it
+    // is: the copy is what it has till it's made again.
+    let unasked = || {
+        stop.load(Ordering::Relaxed)
+            && (state.clips.is_canceled(id) || matches!(state.db.lock().unwrap().clip(id), Ok(None)))
+    };
+    let copied = match vodscribe_core::fresh::copy_unless(&file.path, &out, unasked) {
+        Ok(false) => {
+            crate::files::delete_file(&out);
+            return Ok(true);
+        }
+        copied => copied.map_err(anyhow::Error::from),
+    };
     if let Err(e) = copied.and_then(|_| if cut { vodscribe_core::db::flush_file(&out) } else { Ok(()) }) {
         eprintln!("clip {id}: copying {}: {e:#}", file.path.display());
         crate::files::delete_file(&out);

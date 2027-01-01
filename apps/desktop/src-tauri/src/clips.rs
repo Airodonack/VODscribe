@@ -234,7 +234,7 @@ impl Cutter {
                     copy
                 };
                 let copied = copy.is_some_and(|file| {
-                    crate::clipboard::copy_file(&app, id, &file).unwrap_or_else(|e| {
+                    crate::clipboard::copy_file(&app, id, &file, stop).unwrap_or_else(|e| {
                         eprintln!("clip {id}: copying its file: {e:#}");
                         false
                     })
@@ -431,7 +431,7 @@ impl Cutter {
 
     /// Whether clip or edit `id`, being made, was canceled from the list of
     /// jobs (`cancel_job`), its job not ended yet.
-    fn is_canceled(&self, id: i64) -> bool {
+    pub(crate) fn is_canceled(&self, id: i64) -> bool {
         self.canceled.lock().unwrap().contains(&id)
     }
 

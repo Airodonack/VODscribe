@@ -291,6 +291,8 @@ pub enum At {
     /// A check for VODscriptions, for a settings file: the pause between
     /// two VODs' requests over, before it reads whether asking is on.
     CheckPause,
+    /// `fresh::copy_unless`, for the file it writes: before each block.
+    Copying,
     /// A look at a file of the user's (`looks::at`, `looks::answers`), as at
     /// one on a drive that doesn't answer; it's given up on `HURRY` times as soon.
     Look,
