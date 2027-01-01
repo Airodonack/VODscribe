@@ -66,6 +66,10 @@ pub(crate) fn remake_snippet(app: &AppHandle, db: &Db, id: i64) {
         return;
     }
     let state = app.state::<AppState>();
+    // Nor is one being made of what it's of now begun again.
+    if state.clips.makes_it_as_it_is(db, id, made_now(app)) {
+        return;
+    }
     state.clips.stop(id);
     if db.set_edit_render(id, ClipStatus::Waiting, None, None, None).is_ok() {
         emit(app, db, id);
@@ -230,16 +234,17 @@ pub(crate) fn render_edit(app: &AppHandle, id: i64, stop: &AtomicBool) -> Result
         let audio_only = |db: &Db, pieces: &[EditPiece]| {
             pieces.iter().all(|p| p.hole || db.vod(p.vod_id).ok().flatten().is_some_and(|v| v.audio_only))
         };
-        let sound_alone = {
+        let (sound_alone, made_of) = {
             let db = state.db.lock().unwrap();
             db.set_edit_render(id, ClipStatus::Cutting, None, None, None)?;
             emit(app, &db, id);
-            audio_only(&db, &pieces(app, &db, id)?)
+            let pieces = pieces(app, &db, id)?;
+            (audio_only(&db, &pieces), db.made_of(id, &db.clip_title(id)?.unwrap_or_default(), &pieces)?)
         };
         // Before its footage is fetched, and with the library let go: the
         // first ask of an ffmpeg runs it.
         let ffmpeg = ffmpeg?;
-        let encoding = crate::clips::encoding_to_make(app, id, &ffmpeg, !sound_alone)?;
+        let encoding = crate::clips::encoding_to_make(app, id, &made_of, &ffmpeg, !sound_alone)?;
         // What it lacks is asked again after each download, which can take
         // minutes: an edit changed meanwhile is rendered as it is by then. A
         // stretch is fetched once: one still lacking after that fails the
@@ -271,6 +276,7 @@ pub(crate) fn render_edit(app: &AppHandle, id: i64, stop: &AtomicBool) -> Result
         }
         // What it's made of, to know later whether a change touched it.
         let made_of = db.made_of(id, &edit.title, &edit_pieces)?;
+        state.clips.makes(id, &made_of);
         let chapters = db.file_chapters(id, &edit_pieces)?;
         let pieces = edits::render_pieces(&edit_pieces, crate::footage::covering(app, &db))?;
         let audio_only = audio_only(&db, &edit_pieces);

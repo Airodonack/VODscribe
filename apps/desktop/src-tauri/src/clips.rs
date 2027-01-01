@@ -70,16 +70,24 @@ pub(crate) struct Cutter {
     /// its making begins before that drag is over (`promise`). Taken after
     /// `making`.
     promised: Mutex<HashMap<i64, ClipEncoding>>,
-    /// The clip (or edit) being made and the format it's made in, once that's
-    /// settled (`encoding_to_make`, or the file a pasted one is given a copy
-    /// of), whatever Settings › Encoding says since. Taken before `copies`.
-    making: Arc<Mutex<Option<(i64, ClipFormat)>>>,
+    /// The clip (or edit) being made, once what it's made in is settled
+    /// (`encoding_to_make`, or the file a pasted one is given a copy of),
+    /// whatever Settings › Encoding says since. Taken before `copies`.
+    making: Arc<Mutex<Option<Making>>>,
     /// Pictures of clips to make again (`picture_again`), a listing's at a
     /// time: each clip's id and its file.
     pictures: Jobs<Vec<(i64, String)>>,
     /// The clips' files whose picture has been tried again since the app
     /// started (`picture_again`): one that failed isn't tried at each listing.
     pictured: Mutex<HashSet<String>>,
+}
+
+/// A clip (or edit) being made (`Cutter::making`).
+struct Making {
+    id: i64,
+    format: ClipFormat,
+    /// What it's made of (`Db::made_of`), and with; none for a copy.
+    of: Option<(String, ClipEncoding)>,
 }
 
 impl Cutter {
@@ -167,8 +175,8 @@ impl Cutter {
     /// that read a later choice finds the make's).
     fn format_of(&self, db: &Db, id: i64, now: ClipFormat) -> ClipFormat {
         let making = self.making.lock().unwrap();
-        if let Some((_, format)) = making.filter(|&(making, _)| making == id) {
-            return format;
+        if let Some(making) = making.as_ref().filter(|making| making.id == id) {
+            return making.format;
         }
         let copies = self.copies.lock().unwrap();
         let copied = copies.get(&id).filter(|_| lacks_file(db, id)).and_then(copied_format);
@@ -218,7 +226,7 @@ impl Cutter {
                 let copy = {
                     let mut making = making.lock().unwrap();
                     let copy = copies.lock().unwrap().get(&id).filter(|_| lacks).cloned();
-                    *making = copy.as_ref().and_then(copied_format).map(|format| (id, format));
+                    *making = copy.as_ref().and_then(copied_format).map(|format| Making { id, format, of: None });
                     copy
                 };
                 let copied = copy.is_some_and(|file| {
@@ -337,6 +345,25 @@ impl Cutter {
         if self.jobs.push_once(id, |&j| j == id) {
             db.keep_place(Queue::Render, id);
         }
+    }
+
+    /// Clip (or edit) `id`, being made, is made of `made_of` (`Db::made_of`),
+    /// as it is now its footage is here.
+    pub(crate) fn makes(&self, id: i64, made_of: &str) {
+        if let Some(Making { of: Some((of, _)), .. }) = self.making.lock().unwrap().as_mut().filter(|m| m.id == id) {
+            *of = made_of.into();
+        }
+    }
+
+    /// Whether clip `id` is being made, or is to be, as it is in `db` now: a
+    /// change since its making began is of nothing its file has, and it's made
+    /// as clips are made `now`, or as its drag was promised it (`promise`).
+    pub(crate) fn makes_it_as_it_is(&self, db: &Db, id: i64, now: ClipEncoding) -> bool {
+        let wanted = self.jobs.is_wanted(|&j| j == id);
+        let now = self.promised(id).unwrap_or(now);
+        let making = self.making.lock().unwrap();
+        let of = making.as_ref().filter(|m| wanted && m.id == id).and_then(|m| m.of.as_ref());
+        of.is_some_and(|(made_of, encoding)| *encoding == now && db.is_made_of(id, made_of).unwrap_or(false))
     }
 
     /// Whether clip `id` is waiting its turn.
@@ -949,14 +976,22 @@ fn makeable(app: &AppHandle, ffmpeg: &Path, encoding: ClipEncoding, video: bool)
 /// The encoding clip (or edit) `id`, being made, is made in (Settings ›
 /// Encoding, as it is now, or as it was for a drag handing it out:
 /// `Cutter::promise`), noted for a drag out of it meanwhile
-/// (`Cutter::format_of`); refused when `ffmpeg` can't make it (`makeable`).
-pub(crate) fn encoding_to_make(app: &AppHandle, id: i64, ffmpeg: &Path, video: bool) -> Result<ClipEncoding> {
+/// (`Cutter::format_of`), and for a change to it, with what it's made of,
+/// `made_of` (`Cutter::makes_it_as_it_is`); refused when `ffmpeg` can't make
+/// it (`makeable`).
+pub(crate) fn encoding_to_make(
+    app: &AppHandle,
+    id: i64,
+    made_of: &str,
+    ffmpeg: &Path,
+    video: bool,
+) -> Result<ClipEncoding> {
     let state = app.state::<AppState>();
     let encoding = {
         let mut making = state.clips.making.lock().unwrap();
         let now = || Settings::load(&state.paths.settings()).clip_encoding();
         let encoding = state.clips.promised(id).unwrap_or_else(now);
-        *making = Some((id, encoding.format()));
+        *making = Some(Making { id, format: encoding.format(), of: Some((made_of.into(), encoding)) });
         encoding
     };
     makeable(app, ffmpeg, encoding, video)
@@ -1048,7 +1083,7 @@ fn cut(app: &AppHandle, id: i64, stop: &AtomicBool, removing: &Mutex<HashSet<i64
     let range = (clip.start, clip.end);
     let ffmpeg = tools::find_ffmpeg(&state.paths.bin()).context(crate::worker::NO_FFMPEG)?;
     // Before its footage is fetched; failed here, it's shown by `fail`.
-    let encoding = encoding_to_make(app, id, &ffmpeg, !vod.audio_only)?;
+    let encoding = encoding_to_make(app, id, &made_of, &ffmpeg, !vod.audio_only)?;
     // A file of its own for each make (`Db::next_clip_file`): the one before,
     // which another app may have been given, is never written over.
     let ext = clips::extension(vod.audio_only, encoding.format());

@@ -357,6 +357,52 @@ fn a_piece_added_while_its_clip_is_cut_is_in_its_file() {
     assert!(again, "not made again after the change");
 }
 
+/// A highlight and a cut added to a clip while it's being made, cut straight
+/// from its VOD or rendered of two pieces, leave it being made: neither is in
+/// its file (edits.rs `remake_snippet`: "Nor is one being made of what it's of
+/// now"; core edits.rs `made_of`: "a highlight, a cut, a group opened ...
+/// leaves its file as it is"). A stretch taken out while it's made again
+/// stops it, and it's made once more, as it is by then.
+#[test]
+fn a_highlight_added_while_a_clip_is_made_doesnt_start_it_again() {
+    let app = TestApp::new();
+    let vod = app.add_video_file("Day 3.mp4", 60.0);
+    let encodes = || app.ffmpeg.runs().iter().filter(|run| run.iter().any(|arg| arg == "-progress")).count();
+    let mark = |clip: i64, kind: &str| {
+        app.invoke("add_edit_mark", json!({ "editId": clip, "time": 2.0, "kind": kind })).unwrap();
+    };
+    let halfway = Gate::new();
+    app.ffmpeg.holds_at(0.5, &halfway);
+    let clip = app.add_clip(vod.id, "0:10", "0:20").unwrap().id;
+    halfway.reached();
+    mark(clip, "highlight");
+    mark(clip, "cut");
+    halfway.open();
+    app.made(clip);
+    assert_eq!(encodes(), 1, "cut again");
+
+    let again = Gate::new();
+    app.ffmpeg.holds_at(0.5, &again);
+    app.invoke("remove_stretch", json!({ "id": clip, "from": 4.0, "to": 5.0 })).unwrap();
+    again.reached();
+    mark(clip, "highlight");
+    again.open();
+    app.made(clip);
+    assert_eq!(encodes(), 2, "rendered again");
+
+    let last = Gate::new();
+    app.ffmpeg.holds_at(0.5, &last);
+    app.invoke("remove_stretch", json!({ "id": clip, "from": 4.0, "to": 5.0 })).unwrap();
+    last.reached();
+    app.ffmpeg.works();
+    app.invoke("remove_stretch", json!({ "id": clip, "from": 6.0, "to": 7.0 })).unwrap();
+    last.open();
+    app.made(clip);
+    assert_eq!(encodes(), 4, "a stretch taken out as it was made");
+    let now = crate::edits::made_now(app.handle());
+    assert!(app.db().edit(clip, now).unwrap().unwrap().current, "its file isn't of what it is now");
+}
+
 /// The same as the cut ends, its ffmpeg done and the library not yet taken:
 /// the clip is recorded as made of what was cut, not of what it holds by
 /// then, so the change makes it again (`cut`, as `edits::render_edit` does).
