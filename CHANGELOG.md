@@ -12,6 +12,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - The piece you click is picked. On an edit's timeline, Ctrl+X (⌘X) still asked you to select something, and Delete could take the piece before it.
   - Links to removed VODs turn gray. In an edit, clicking one closed the edit, and one VOD could have several.
   - No wrong picture as VODs open. On a slow computer, the very first frame could flash before the one where you left off.
+  - Transcribe again asks only when possible. With part of a finished VOD being transcribed again, T asked whether to replace it all, then refused.
   - Skipping ahead stops at the end. Near the end of a YouTube or Twitch VOD, L or → put the time past it, where M and N were refused.
   - Pause right after a jump holds. YouTube could lose it and play on.
   - Twitch starts once it fits. On a Mac, its player had to be told again after it had been too small to start.

@@ -13,7 +13,7 @@ const look = `{
     seen: () => ({ open: active, plays: canEmbed(vod) && playing, at: now, error }), getting: () => getting,
     play: () => (canEmbed(vod) ? togglePlay() : playByDownloading()),
     click: seekTo, key: onKey, full: () => fullscreen, captions: () => stripShown,
-    drag: onClipDrag, starts: () => from, muted: () => controls?.volume?.muted() };
+    drag: onClipDrag, lead: () => transcribeLead?.label, refused: () => transcribeError, starts: () => from, muted: () => controls?.volume?.muted() };
   host = globalThis.host();`;
 // What the web view's player has on the page, and its error, for a spec to say when.
 const webVideo = "video = globalThis.webVideo(onError);";
@@ -749,4 +749,27 @@ test("the Clip button dragged takes each stretch picked, as its click does", asy
   assert.deepEqual([clips.carried, clips.carrying], [0, { start: 0, end: 600 }]);
   letGo();
   await settle();
+});
+
+// Source: Player.svelte `again`; app vods.rs `retranscribe_vod`: "Only finished VODs can be transcribed again."
+test("Transcribe again isn't offered, nor asked about, while part of the VOD is being transcribed again", async () => {
+  /** What the app was asked: a question's dialog, or the command. @type {string[]} */
+  const asked = [];
+  const { invoke } = page.shell;
+  page.shell.invoke = async (/** @type {string} */ name, /** @type {unknown} */ args) => {
+    if (/dialog|retranscribe/.test(name)) asked.push(name);
+    return name.includes("dialog") ? "Transcribe again" : invoke(name, args);
+  };
+  try {
+    const player = await open(vod({ ...file, status: "transcribing" }));
+    await player.key("t");
+    assert.deepEqual([player.lead(), asked], [undefined, []]);
+    assert.equal(player.refused(), "Only finished VODs can be transcribed again.");
+    await player.becomes({ status: "done" });
+    await player.key("t");
+    assert.equal(player.lead(), "Transcribe again…");
+    assert.deepEqual([asked.length, asked.at(-1), player.refused()], [2, "retranscribe_vod", null]);
+  } finally {
+    page.shell.invoke = invoke;
+  }
 });

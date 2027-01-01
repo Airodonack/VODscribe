@@ -517,7 +517,8 @@
   // the selection, or the stretches picked between cuts; else the whole VOD,
   // or what of it isn't transcribed yet (stretches.ts `transcribeRest`), or
   // all of it again once all of it is, after asking (as the library row's
-  // Transcribe again: it replaces it all).
+  // Transcribe again: it replaces it all), unless some of it is being
+  // transcribed again already (`again`).
   // The menu's other entries are how much from the playhead
   // (TranscribeFrom.svelte). Hovering an entry lights up on the timeline what
   // it would transcribe, as hovering Clip does. The bar had a Transcribe
@@ -586,6 +587,8 @@
     }
     return transcribeLit;
   });
+  // Whether the app takes all of it again now (vods.rs `retranscribe_vod`): with nothing of it asked for.
+  const again = $derived(["done", "error", "none"].includes(vod.status));
   const transcribeLead = $derived(
     chosenRanges.length
       ? {
@@ -595,7 +598,9 @@
       : vod.transcribed === "some"
         ? { label: "Transcribe the rest", title: "Transcribe what isn't transcribed yet" }
         : vod.transcribed === "all"
-          ? { label: "Transcribe again…", title: "Transcribe the whole VOD again, replacing its transcript" }
+          ? again
+            ? { label: "Transcribe again…", title: "Transcribe the whole VOD again, replacing its transcript" }
+            : undefined
           : { label: "Transcribe VOD", title: "Transcribe the whole VOD" },
   );
   async function transcribe() {
@@ -607,6 +612,7 @@
       // The rest: of a VOD with none transcribed, all of it, unless that's
       // asked for already (pressed again while it waits).
       else if (vod.transcribed !== "all") await transcribeRest(vod, api);
+      else if (!again) transcribeError = "Only finished VODs can be transcribed again.";
       else if (
         await ask(
           `Transcribe “${vod.title}” again? Its current transcript will be replaced, and the audio may need to download again.`,
@@ -902,7 +908,7 @@
     {vod}
     from={transcribeFrom}
     above
-    lead={{ ...transcribeLead, key: labelOf("transcribe.here"), run: transcribe }}
+    lead={transcribeLead && { ...transcribeLead, key: labelOf("transcribe.here"), run: transcribe }}
     pointed={heldOver}
     onhover={(key) => (transcribeHover = key)}
     onerror={(e) => (transcribeError = e)}
