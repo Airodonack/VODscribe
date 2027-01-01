@@ -756,6 +756,23 @@ pub(crate) async fn trim_piece(
     changing_moved(&app, edit, "Piece resized", moved, |db| db.set_piece_range(id, start, end))
 }
 
+/// Resizes group `id` (a clip put in an edit) without opening it: its `side`
+/// moved to `at` seconds of the VOD of `piece`, the piece with that end
+/// (`EditPiece::group`'s `ends`); `held` as `trim_piece`'s.
+#[tauri::command]
+pub(crate) async fn resize_group(
+    app: AppHandle,
+    id: i64,
+    side: edits::Side,
+    piece: i64,
+    at: f64,
+    held: Option<bool>,
+) -> CmdResult<EditView> {
+    let edit = edit_of(&app, id)?;
+    let moved = Some(Moved { id, held: held.unwrap_or(false) });
+    changing_moved(&app, edit, "Piece resized", moved, |db| db.resize_group(id, side, piece, at))
+}
+
 /// Splits piece `id` in two at `at` seconds of its VOD. No control does
 /// this now (a delete between cuts splits pieces); the e2e tests make
 /// pieces with it.

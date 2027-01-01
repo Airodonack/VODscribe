@@ -200,6 +200,44 @@ pub struct ItemRow {
 pub struct GroupOf {
     pub id: i64,
     pub title: String,
+    /// Its ends, as resizing it from outside moves them.
+    pub ends: Ends,
+}
+
+/// A side of a clip or a group: which of its ends a resize moves.
+#[derive(Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Side {
+    Start,
+    End,
+}
+
+/// The ends of a clip or a group as resizing it from outside moves them
+/// (`ends_of`), without opening it. None: that end stays where it is.
+#[derive(Serialize, Clone, Copy, Debug, Default, PartialEq)]
+pub struct Ends {
+    pub start: Option<OuterEnd>,
+    pub end: Option<OuterEnd>,
+}
+
+impl Ends {
+    pub fn at(&self, side: Side) -> Option<OuterEnd> {
+        match side {
+            Side::Start => self.start,
+            Side::End => self.end,
+        }
+    }
+}
+
+/// The piece whose start or end is a clip's (`Ends`): what it is of its VOD,
+/// in seconds, and how long that is, if known.
+#[derive(Serialize, Clone, Copy, Debug, PartialEq)]
+pub struct OuterEnd {
+    pub piece: i64,
+    pub vod_id: i64,
+    pub start: f64,
+    pub end: f64,
+    pub max: Option<f64>,
 }
 
 /// A piece of a clip as the record holds it: `start`..`end` of VOD `vod_id`
@@ -280,6 +318,20 @@ pub fn played(pieces: &[EditPiece]) -> impl Iterator<Item = Played<'_>> {
         *at += to - from;
         Some(span)
     })
+}
+
+/// The pieces of a clip or a group of `pieces` that resizing it from outside
+/// moves: the first that still plays, by its start, and the last, by its
+/// end. A piece `realized` says is one (its file holds just the stretch that
+/// was used) keeps its ends, and the resize doesn't pass to the piece beside
+/// it: that side is None.
+fn ends_of<'a>(
+    pieces: impl DoubleEndedIterator<Item = &'a EditPiece> + Clone,
+    realized: impl Fn(i64) -> bool,
+) -> (Option<&'a EditPiece>, Option<&'a EditPiece>) {
+    let mut playing = pieces.filter(|p| !p.spans().is_empty());
+    let moves = |p: &&EditPiece| !realized(p.id);
+    (playing.clone().next().filter(moves), playing.next_back().filter(moves))
 }
 
 /// What a piece of `start`..`end` plays: all of it, or nothing if it's a sliver.
@@ -1222,7 +1274,9 @@ impl Db {
         let mut top: std::collections::HashMap<i64, GroupOf> = std::collections::HashMap::new();
         for item in &items {
             let group = match item.parent {
-                None if item.vod_id.is_none() => Some(GroupOf { id: item.id, title: item.title.clone() }),
+                None if item.vod_id.is_none() => {
+                    Some(GroupOf { id: item.id, title: item.title.clone(), ends: Ends::default() })
+                }
                 None => None,
                 Some(parent) => top.get(&parent).cloned(),
             };
@@ -1250,7 +1304,34 @@ impl Db {
                 group: top.get(&item.id).cloned(),
             });
         }
+        for group in items.iter().filter(|i| i.parent.is_none() && i.vod_id.is_none()) {
+            let inside = |p: &EditPiece| p.group.as_ref().is_some_and(|g| g.id == group.id);
+            let ends = self.ends(out.iter().filter(|p| inside(p)), &items)?;
+            for of in out.iter_mut().filter_map(|p| p.group.as_mut()).filter(|g| g.id == group.id) {
+                of.ends = ends;
+            }
+        }
         Ok(out)
+    }
+
+    /// The ends of a clip or a group of `pieces` (`ends_of`), `items` its
+    /// clip's: one with an origin is a realized piece.
+    fn ends<'a>(
+        &self,
+        pieces: impl DoubleEndedIterator<Item = &'a EditPiece> + Clone,
+        items: &[ItemRow],
+    ) -> Result<Ends> {
+        let (first, last) = ends_of(pieces, |id| items.iter().any(|i| i.id == id && i.origin.is_some()));
+        let outer = |p: &EditPiece| -> Result<OuterEnd> {
+            let max = self.vod_duration(p.vod_id)?;
+            Ok(OuterEnd { piece: p.id, vod_id: p.vod_id, start: p.start, end: p.end, max })
+        };
+        Ok(Ends { start: first.map(outer).transpose()?, end: last.map(outer).transpose()? })
+    }
+
+    /// Clip `id`'s ends, as resizing its pill on a clip bar moves them.
+    pub fn clip_ends(&self, id: i64) -> Result<Ends> {
+        self.ends(self.edit_pieces(id)?.iter(), &self.item_rows(id)?)
     }
 
     /// Puts a copy of clip `from` (a snippet, or another listed clip) in
@@ -2177,6 +2258,54 @@ impl Db {
         let (start, end) = self.within_vod(piece.vod_id, start, end)?;
         self.change(piece.clip_id, None, |db| {
             db.conn.execute("UPDATE items SET start = ?2, end = ?3 WHERE id = ?1", params![id, start.0, end.0])?;
+            Ok(())
+        })
+    }
+
+    /// Resizes group `group` (at its clip's top level) from outside it: its
+    /// `side` moved to `at` seconds of the VOD of `piece`, the piece that has
+    /// that end (`Ends`). Only that end of that piece moves.
+    pub fn resize_group(&self, group: i64, side: Side, piece: i64, at: f64) -> Result<()> {
+        let clip = self.piece_edit(group)?.context("That piece is gone.")?;
+        let pieces = self.edit_pieces(clip)?;
+        let ends = pieces.iter().filter_map(|p| p.group.as_ref()).find(|g| g.id == group).map(|g| g.ends);
+        self.move_end(clip, ends.context("That piece is gone.")?, side, piece, at)
+    }
+
+    /// Resizes clip `id` (one of a clip bar) from outside it, as
+    /// `resize_group` does a group; its file is to be made again.
+    pub fn resize_clip(&self, id: i64, side: Side, piece: i64, at: f64) -> Result<()> {
+        anyhow::ensure!(self.is_snippet(id)?.context("That clip is gone.")?, "That isn't a clip of a clip bar.");
+        self.move_end(id, self.clip_ends(id)?, side, piece, at)
+    }
+
+    /// Moves the `side` of `ends`, in clip `clip`, to `at` seconds of the VOD
+    /// of the piece that has it. Refused if that isn't `piece` (the clip
+    /// changed since it was picked, and `at` is another VOD's), if the end
+    /// stays where it is, or if nothing of the piece would still play: the
+    /// piece beside it would become the end.
+    fn move_end(&self, clip: i64, ends: Ends, side: Side, piece: i64, at: f64) -> Result<()> {
+        let of = ends.at(side).filter(|e| e.piece == piece).context("That end can't be moved.")?;
+        let (start, end) = match side {
+            Side::Start => (at, of.end),
+            Side::End => (of.start, at),
+        };
+        let (start, end) = self.vod_span(of.vod_id, start, end)?;
+        anyhow::ensure!(!spans(start, end).is_empty(), crate::clips::ENDS_BEFORE_START);
+        // The one end only: the other stays to the flick, or at its VOD's end.
+        let (sql, to) = match side {
+            Side::Start => ("UPDATE items SET start = ?2 WHERE id = ?1", start),
+            Side::End => ("UPDATE items SET end = ?2 WHERE id = ?1", end),
+        };
+        self.change(clip, None, |db| {
+            db.conn.execute(sql, params![piece, Flicks::from_seconds(to).0])?;
+            // A clip of a clip bar is made again: said in the same step, so
+            // nothing finds the file of what it was as the one of what it is.
+            db.conn.execute(
+                "UPDATE renders SET status = 'waiting', error = NULL
+                 WHERE clip_id = (SELECT id FROM clips WHERE id = ?1 AND bar_of IS NOT NULL)",
+                [clip],
+            )?;
             Ok(())
         })
     }

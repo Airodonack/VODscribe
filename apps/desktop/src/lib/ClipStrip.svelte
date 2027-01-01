@@ -14,6 +14,12 @@
   // has its clips of stretches of the edit: dragged, they go as picked ones
   // do (bulk.ts `carrySnippets`), into an edit or out as files.
   //
+  // Dragging a pill's edge makes the clip shorter or longer there, by its
+  // first piece's start or its last one's end, without opening it; the pill
+  // is the clip to scale, so its own width dragged is the clip's own length.
+  // An end that can't move (`Ends`) has no edge to drag; Escape calls the
+  // drag off.
+  //
   // Ctrl-click (⌘ on a Mac) or Shift-click pills to pick several, or drag a
   // box over them from empty space in the bar (selection.svelte.ts). The
   // keys and buttons are the same for several as for one: C or Clip makes a
@@ -22,15 +28,16 @@
   // Without a mouse, A asks which edit what's picked (pills and stretches of
   // the timeline) goes in (AddToEdit.svelte), as on a highlight's row.
 
-  import { tick, untrack } from "svelte";
-  import type { Clip, Vod } from "./api";
+  import { onDestroy, tick, untrack } from "svelte";
+  import { api, type Clip, type Ends, type OuterEnd, type Vod } from "./api";
   import { clips } from "./clips.svelte";
-  import { cuts } from "./cuts.svelte";
+  import { cuts, pillDragged } from "./cuts.svelte";
   import { carry } from "./dragout";
+  import { dragEdge } from "./pillEdge";
   import { holds, pressToDrag, type Pressed } from "./pressToDrag";
   import Icon from "./Icon.svelte";
   import { keyOf } from "./keymap";
-  import { formatSpan, formatTime, os } from "./platform";
+  import { formatFraction, formatSpan, formatTime, os } from "./platform";
   import Spinner from "./Spinner.svelte";
   import { edits } from "./edits.svelte";
   import { ffmpeg } from "./ffmpeg.svelte";
@@ -60,7 +67,7 @@
    *  the run to it (Ctrl+Shift-click adding the run). Its buttons and its
    *  name being edited keep their clicks. */
   function onChipClick(e: MouseEvent, clip: Clip) {
-    if ((e.target as HTMLElement).closest(".act, input")) return;
+    if ((e.target as HTMLElement).closest(".act, .grip, input")) return;
     // A double-click's second click doesn't pick (the double-click opens it).
     // (The click a drag leaves behind never comes here: pressToDrag.)
     if (e.detail > 1) return;
@@ -69,7 +76,7 @@
     else snippets.click(itemOf(clip), how, clips.shown.map(itemOf));
   }
   function onChipDoubleClick(e: MouseEvent, clip: Clip) {
-    if (!(e.target as HTMLElement).closest(".act, input")) edits.openEdit(clip.id);
+    if (!(e.target as HTMLElement).closest(".act, .grip, input")) edits.openEdit(clip.id);
   }
   /** The pills a box drawn over the bar touches, in their order. */
   const boxed = (box: DOMRect) =>
@@ -128,8 +135,70 @@
   // that may follow a drag doesn't pick it (pressToDrag).
   function canDrag(e: PointerEvent, clip: Clip) {
     const goes = clip.status !== "error" || withOthers(clip);
-    return goes && !(e.target as HTMLElement).closest(".act, input");
+    return goes && !(e.target as HTMLElement).closest(".act, .grip, input");
   }
+
+  // The pill hovered, and its clip's ends: asked for as it's hovered, and
+  // again as the clip changes, or a resize of it is refused (`asks`). Its
+  // edges can be dragged once they're known.
+  let over = $state<number | null>(null);
+  let ends = $state.raw<Ends | null>(null);
+  let asks = $state(0);
+  const overRevision = $derived(clips.shown.find((c) => c.id === over)?.revision);
+  $effect(() => {
+    void asks;
+    ends = null;
+    if (over === null || overRevision === undefined) return;
+    let stale = false;
+    api.clipEnds(over).then(
+      (now) => !stale && (ends = now),
+      (e) => console.error("clip ends", e),
+    );
+    return () => (stale = true);
+  });
+
+  /** A pill's edge being dragged: its clip's end as it was pressed, and where it is now. */
+  interface Sizing {
+    clip: Clip;
+    side: "start" | "end";
+    from: OuterEnd;
+    at: number;
+    /** How wide the pill was pressed (it stays so), and how long its clip played. */
+    width: number;
+    length: number;
+  }
+  let sizing = $state.raw<Sizing | null>(null);
+  /** Calls off the drag of an edge, if one is on. */
+  let stopSizing = () => {};
+  onDestroy(() => stopSizing());
+  function onGripDown(e: PointerEvent, clip: Clip, side: "start" | "end") {
+    const from = ends?.[side];
+    const pill = (e.currentTarget as HTMLElement).closest(".chip");
+    const length = clip.length ?? clip.end - clip.start;
+    if (e.button !== 0 || !from || !pill || length <= 0) return;
+    const pressed: Sizing = { clip, side, from, at: from[side], width: pill.getBoundingClientRect().width, length };
+    stopSizing = dragEdge(e, { move: (by) => onSizing(pressed, by), over: sizingOver });
+  }
+  function onSizing(s: Sizing, by: number) {
+    const at = pillDragged(s.from, s.side, by, s, cuts.fps)[s.side];
+    sizing = { ...s, at };
+    // Its stretch as it would be, lit on the VOD's timeline (one changed in the editor has more than one).
+    if (vod && s.clip.plain) clips.hovered = { start: s.clip.start, end: s.clip.end, [s.side]: at };
+  }
+  /** Over: made as long as it was dragged to, or left as it was (`keep` false). */
+  async function sizingOver(keep: boolean) {
+    const s = sizing;
+    if (!s) return;
+    sizing = null;
+    clips.hovered = null;
+    if (!keep || s.at === s.from[s.side]) return;
+    // Known again once the clip has changed: a drag begun before that would go from where it was.
+    ends = null;
+    await clips.resize(s.clip.id, s.side, s.from.piece, s.at);
+    if (!ends) asks++;
+  }
+  /** How long the clip being resized would play. */
+  const sizedLength = (s: Sizing) => s.length + (s.side === "end" ? s.at - s.from.end : s.from.start - s.at);
 
   // The middle button pressed anywhere on the bar (a pill too) and dragged:
   // the bar scrolls with the pointer, as if held. Nothing's picked or carried.
@@ -247,24 +316,44 @@
     {@const progress = clips.progress.get(clip.id)}
     {@const picked = snippets.has(itemOf(clip))}
     {@const n = snippets.number(itemOf(clip))}
+    {@const size = sizing?.clip.id === clip.id ? sizing : null}
     <!-- Its buttons have the focus and the keys. -->
     <!-- svelte-ignore a11y_interactive_supports_focus -->
     <div
       class="chip {clip.status}"
       class:chosen={picked}
+      class:sizing={!!size}
+      style:width={size ? `${size.width}px` : null}
       role="option"
       aria-selected={picked}
       data-clip={clip.id}
       title="{vod ? formatSpan(clip.start, clip.end) : formatTime(clip.length ?? 0)} · {describe(clip)}{clip.status !==
       'error'
         ? ' · drag it into a video editor or a folder'
+        : ''}{over === clip.id && (ends?.start || ends?.end)
+        ? ', drag an edge to resize it'
         : ''} · double-click to open it in the editor"
       use:pressToDrag={{ press: (e) => canDrag(e, clip), start: (e, at) => onChipDrag(e, clip, at) }}
       onclickcapture={(e) => onChipClick(e, clip)}
       ondblclick={(e) => onChipDoubleClick(e, clip)}
-      onmouseenter={() => vod && (clips.hovered = { start: clip.start, end: clip.end })}
-      onmouseleave={() => (clips.hovered = null)}
+      onmouseenter={() => {
+        over = clip.id;
+        if (vod && !sizing) clips.hovered = { start: clip.start, end: clip.end };
+      }}
+      onmouseleave={() => {
+        if (over === clip.id) over = null;
+        if (!sizing) clips.hovered = null;
+      }}
     >
+      {#if over === clip.id && renaming !== clip.id}
+        <!-- The pointer's own way of resizing it; in the editor, a piece's edge takes , and . once pressed. -->
+        {#each ["start", "end"] as const as side (side)}
+          {#if ends?.[side]}
+            <!-- svelte-ignore a11y_no_static_element_interactions -->
+            <span class="grip {side}" data-grip={side} onpointerdown={(e) => onGripDown(e, clip, side)}></span>
+          {/if}
+        {/each}
+      {/if}
       {#if onplay}
         <button
           class="act play"
@@ -277,7 +366,9 @@
       {/if}
       <span class="time" class:after-play={!!onplay}>
         {#if n !== null}<span class="order">{n}</span>{/if}
-        <span class="length">{formatTime(clip.length ?? clip.end - clip.start)}</span>
+        <span class="length"
+          >{size ? formatFraction(sizedLength(size), 1) : formatTime(clip.length ?? clip.end - clip.start)}</span
+        >
       </span>
       {#if renaming === clip.id}
         <input
@@ -298,7 +389,8 @@
         />
       {:else}
         <!-- Clicked, it has the keys: Enter opens the clip in the editor once
-             it's picked (as a click picks it), else renames it, as F2 does. -->
+             it's picked (as a click picks it), else renames it, as F2 does.
+             While an edge is dragged it says where that is, and keeps them. -->
         <span
           class="name"
           role="button"
@@ -313,7 +405,7 @@
             }
             e.preventDefault();
             e.stopPropagation();
-          }}>{clip.title}</span
+          }}>{size ? `${size.side === "start" ? "Starts" : "Ends"} at ${formatFraction(size.at, 1)}` : clip.title}</span
         >
       {/if}
       {#if clip.status === "cutting"}
@@ -421,6 +513,34 @@
 
   .chip.ready {
     cursor: grab;
+  }
+
+  /* Its edges, to resize it by: over its round ends, above its buttons there. */
+  .grip {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    width: 6px;
+    z-index: 1;
+  }
+
+  .grip:hover {
+    background: color-mix(in srgb, var(--accent) 45%, transparent);
+  }
+
+  .grip.start {
+    left: 0;
+    cursor: w-resize;
+  }
+
+  .grip.end {
+    right: 0;
+    cursor: e-resize;
+  }
+
+  .chip.sizing {
+    border-color: var(--accent);
+    cursor: ew-resize;
   }
 
   /* Scrolled by a middle-button drag: held, wherever the pointer is. */

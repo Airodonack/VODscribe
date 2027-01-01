@@ -25,7 +25,7 @@
   import { EditPlayer, type EditPlayback } from "./editPlayer";
   import { clips } from "./clips.svelte";
   import ClipStrip from "./ClipStrip.svelte";
-  import { cuts, edgeNudged, markKey } from "./cuts.svelte";
+  import { cuts, edgeNudged, edgeRange, markKey, type PieceRange } from "./cuts.svelte";
   import { EditCaptions } from "./editCaptions.svelte";
   import { edits, type Taken } from "./edits.svelte";
   import { ffmpeg } from "./ffmpeg.svelte";
@@ -572,7 +572,8 @@
         // A group is one band: its pieces one after another.
         Object.assign(last, { end: at + length, loading, lit: last.lit || lit, hole: last.hole && piece.hole });
       } else {
-        // A group's band isn't resized (open it to change what's in it).
+        // A group's band is resized by the ends of its first and last pieces
+        // (open it to change what's in between).
         const group = !!piece.group && piece.group.id !== openGroup;
         const inGroup = !!piece.group && piece.group.id === openGroup;
         const range = group
@@ -585,6 +586,7 @@
           label: nameOf(piece),
           loading,
           range,
+          ends: group ? piece.group?.ends : undefined,
           lit,
           hole: piece.hole,
           group,
@@ -702,7 +704,9 @@
     failed: (e) => console.error("edge frame", e),
   });
   function showEdge(id: number, side: "start" | "end", at: number | null) {
-    const piece = pieces.find((p) => p.id === id);
+    // A group's edge is its outer piece's.
+    const outer = lane.find((b) => b.id === id)?.ends?.[side]?.piece ?? id;
+    const piece = pieces.find((p) => p.id === outer);
     if (at === null || !piece) {
       edgeAsking.clear();
       edgeFrame = null;
@@ -719,16 +723,20 @@
   /** Piece `id`'s `side` handled: the piece is the selection, that edge selected (cuts.svelte.ts). */
   function edgeHandled(id: number, side: "start" | "end") {
     const band = lane.find((b) => b.id === id);
-    if (band?.range) cuts.edgeHandled(id, band, side);
+    if (band && edgeRange(band, side)) cuts.edgeHandled(id, band, side);
   }
   /** A trim of piece `id`'s edge on its way: , and . wait for it, so each moves a frame from where it got to. */
   let trimming = false;
-  /** Makes piece `id` `range` of its VOD (its `side` dragged, or moved by a
-   *  key, `held` down since the last move), then selects that edge. */
-  async function trimEdge(id: number, range: { start: number; end: number }, side: "start" | "end", held = false) {
+  /** Makes piece `id` (or group `id`'s outer piece, `range.piece`) `range` of its VOD
+   *  (its `side` dragged, or moved by a key, `held` down since the last move), then
+   *  selects that edge. */
+  async function trimEdge(id: number, range: PieceRange, side: "start" | "end", held = false) {
     trimming = true;
     try {
-      if (await edits.trim(id, range.start, range.end, held)) edgeHandled(id, side);
+      const { piece, start, end } = range;
+      const done =
+        piece === undefined ? edits.trim(id, start, end, held) : edits.resizeGroup(id, side, piece, range[side], held);
+      if (await done) edgeHandled(id, side);
     } finally {
       trimming = false;
     }
@@ -741,10 +749,11 @@
     const side = cuts.selectedEdge;
     const frames = id !== null && side ? markFramesOf(e, is, fps) : undefined;
     if (id === null || !side || frames === undefined) return false;
-    const range = lane.find((b) => b.id === id)?.range;
+    const band = lane.find((b) => b.id === id);
+    const range = band && edgeRange(band, side);
     if (!range) return false;
     if (player?.playing()) player.togglePlay();
-    if (!trimming) void trimEdge(id, edgeNudged(range, side, frames, fps), side, e.repeat);
+    if (!trimming) void trimEdge(id, { ...range, ...edgeNudged(range, side, frames, fps) }, side, e.repeat);
     return true;
   }
 
@@ -770,7 +779,7 @@
       if (piece?.group && piece.group.id === openGroup) edits.openGroup = null;
       else if (pieces.some((p) => p.group?.id === id)) edits.openGroup = id;
     },
-    resize: (id: number, start: number, end: number, side: "start" | "end") => trimEdge(id, { start, end }, side),
+    resize: (id: number, range: PieceRange, side: "start" | "end") => trimEdge(id, range, side),
     handled: (id: number, side: "start" | "end") => edgeHandled(id, side),
     resizing: showEdge,
     carry(id: number, x: number, y: number, from: DOMRect, home?: CarryHome) {

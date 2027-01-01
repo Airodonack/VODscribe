@@ -482,7 +482,24 @@ export interface EditPiece {
   /** Its video is gone for good (deleted outside VODscribe): it plays and renders as black and silence. */
   hole: boolean;
   /** The group it's in at the edit's top level (a clip dropped into the edit, shown as one), if any. */
-  group: { id: number; title: string } | null;
+  group: { id: number; title: string; ends: Ends } | null;
+}
+
+/** The ends of a clip or a group as resizing it from outside moves them
+ *  (crates/core `edits::Ends`): of the first and the last of its pieces that
+ *  play. Null: that end stays where it is. */
+export interface Ends {
+  start: OuterEnd | null;
+  end: OuterEnd | null;
+}
+
+/** A piece whose start or end is a clip's: `start`..`end` of its VOD, `max` seconds long (null if that isn't known). */
+export interface OuterEnd {
+  piece: number;
+  vod_id: number;
+  start: number;
+  end: number;
+  max: number | null;
 }
 
 /** A section (`from`..`to` of VOD `vod_id`) downloading for edits: its
@@ -973,6 +990,9 @@ export const api = {
   /** `held`: by a key held down since the trim before, one step of undo with it. */
   trimPiece: (id: number, start: number, end: number, held = false) =>
     inOrder(() => invoke<EditView>("trim_piece", { id, start, end, held })),
+  /** Moves the `side` of group `id`, piece `piece`'s, to `at` seconds of that piece's VOD (`held`: `trimPiece`). */
+  resizeGroup: (id: number, side: "start" | "end", piece: number, at: number, held = false) =>
+    inOrder(() => invoke<EditView>("resize_group", { id, side, piece, at, held })),
   removePiece: (id: number) => inOrder(() => invoke<EditView | null>("remove_piece", { id })),
   /** Takes `pieces`, `stretches` (of its timeline) and clips `clips` of its clip bar out of edit
    *  `id`, as one change; with `cut` (Ctrl+X, copied just before), the clips are held for its pastes. */
@@ -1022,6 +1042,11 @@ export const api = {
   keepClip: (id: number) => inOrder(() => invoke<Clip>("keep_clip", { id })),
   setClipRange: (id: number, start: number, end: number) =>
     inOrder(() => invoke<Clip>("set_clip_range", { id, start, end })),
+  /** Clip `id`'s ends, as its pill's edges move them. */
+  clipEnds: (id: number) => invoke<Ends>("clip_ends", { id }),
+  /** Moves the `side` of clip `id`, piece `piece`'s, to `at` seconds of that piece's VOD. */
+  resizeClip: (id: number, side: "start" | "end", piece: number, at: number) =>
+    inOrder(() => invoke<Clip>("resize_clip", { id, side, piece, at })),
   renameClip: (id: number, title: string) => inOrder(() => invoke<Clip>("rename_clip", { id, title })),
   deleteClip: (id: number) => inOrder(() => invoke<void>("delete_clip", { id })),
   /** Deletes clips `ids`, as one change in each clip bar's history. */

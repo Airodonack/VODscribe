@@ -520,8 +520,22 @@ export const cuts = new Cuts();
 /** The shortest a piece is trimmed to by its edge, in seconds. */
 const SHORTEST_PIECE = 0.5;
 
-/** A piece's stretch of its VOD, and the VOD's length, if known. */
-type PieceRange = { start: number; end: number; max: number | null };
+/** A piece's stretch of its VOD (`max`: the VOD's length, if known); `piece`:
+ *  which one it is, for the end of a group (crates/core `edits::OuterEnd`). */
+export interface PieceRange {
+  start: number;
+  end: number;
+  max: number | null;
+  piece?: number;
+}
+
+/** What moving the `side` of a band of the timeline changes: a piece's
+ *  `range`, or for a group the piece with that end (`ends`). Undefined: that
+ *  edge doesn't move. */
+export const edgeRange = (
+  band: { range?: PieceRange; ends?: { start: PieceRange | null; end: PieceRange | null } },
+  side: "start" | "end",
+): PieceRange | undefined => (band.ends ? band.ends[side] : band.range) ?? undefined;
 
 /** A piece's `range` with its `edge` at `to`, dragged (Scrubber.svelte) or
  *  moved by a key: inside the VOD and half a second long at least, or as long
@@ -534,14 +548,37 @@ export function trimmed(range: PieceRange, edge: "start" | "end", to: number): {
 
 /** A piece's `range` with its `edge` moved `frames` frames at `fps`, on the
  *  frame grid, as far as it goes (`trimmed`): what , and . do to a piece's
- *  edge just handled (`Cuts.edgeHandled`). */
+ *  edge just handled (`Cuts.edgeHandled`). Moved no frames, it's exactly
+ *  where it was, on the grid or not. */
 export function edgeNudged(
   range: PieceRange,
   edge: "start" | "end",
   frames: number,
   fps: number,
 ): { start: number; end: number } {
+  if (!frames) return { start: range.start, end: range.end };
   return trimmed(range, edge, Math.round((range[edge] + frames / fps) * fps) / fps);
+}
+
+/** `range` (as `edgeNudged`'s) with its `edge` dragged `by` seconds, to a frame. */
+export const edgeDragged = (
+  range: { start: number; end: number; max: number | null },
+  edge: "start" | "end",
+  by: number,
+  fps: number,
+) => edgeNudged(range, edge, Math.round(by * fps), fps);
+
+/** `range` (as `edgeNudged`'s) with its `edge` dragged `by` pixels on a pill
+ *  `width` pixels wide of a clip `length` seconds long, to a frame: the
+ *  pill is the clip to scale, so its own width is the clip's own length. */
+export function pillDragged(
+  range: { start: number; end: number; max: number | null },
+  edge: "start" | "end",
+  by: number,
+  pill: { width: number; length: number },
+  fps: number,
+): { start: number; end: number } {
+  return edgeDragged(range, edge, (by / pill.width) * pill.length, fps);
 }
 
 /**

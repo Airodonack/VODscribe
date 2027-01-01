@@ -97,7 +97,7 @@ const release = () => {
 };
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
-const { cuts, edgeNudged } = await import("./cuts.svelte.ts");
+const { cuts, edgeDragged, edgeNudged, edgeRange, pillDragged } = await import("./cuts.svelte.ts");
 let opened = 0;
 /** @param {"vod" | "edit"} kind */
 async function fresh(kind = "edit") {
@@ -498,6 +498,58 @@ test("the edge of a piece shorter than half a second moves by its frames, and on
 /** cuts.svelte.ts `trimmed`: "inside the VOD and half a second long at least". */
 test(", on a piece's end never leaves it shorter than half a second", () => {
   assert.deepEqual(edgeNudged({ start: 10, end: 20, max: 20.5 }, "end", -1000, 25), { start: 10, end: 10.5 });
+});
+
+/** cuts.svelte.ts `edgeRange`: "a piece's `range`, or for a group the piece with that end (`ends`). Undefined: that edge doesn't move." */
+test("a group's edges are its outer pieces', and one that's fixed isn't an edge", () => {
+  const range = { start: 1, end: 2, max: 9 };
+  assert.equal(edgeRange({ range }, "start"), range);
+  const last = { piece: 7, start: 3, end: 4, max: 9 };
+  assert.equal(edgeRange({ ends: { start: null, end: last } }, "end"), last);
+  assert.equal(edgeRange({ ends: { start: null, end: last } }, "start"), undefined);
+});
+
+/** cuts.svelte.ts `pillDragged`: "the pill is the clip to scale, so its own width is the clip's own length", "to the frame". */
+test("a pill's edge dragged moves its clip's end by the pill's own scale", () => {
+  const range = { start: 10, end: 20, max: 60 };
+  // A clip of 30 s (this piece and others) on a pill 150 px wide: 0.2 s a pixel.
+  const pill = { width: 150, length: 30 };
+  assert.deepEqual(pillDragged(range, "end", 25, pill, 25), { start: 10, end: 25 });
+  assert.deepEqual(pillDragged(range, "start", -10, pill, 25), { start: 8, end: 20 });
+  assert.deepEqual(pillDragged(range, "start", 1000, pill, 25), { start: 19.5, end: 20 }, "never past its own piece");
+  assert.deepEqual(pillDragged(range, "end", 1000, pill, 25), { start: 10, end: 60 }, "nor past the VOD's end");
+});
+
+/** cuts.svelte.ts `edgeNudged`: "Moved no frames, it's exactly where it was". */
+test("an edge dragged back to where it began is where it was, on a frame or not", () => {
+  const off = { start: 10.007, end: 20.013, max: 60 };
+  for (const edge of /** @type {const} */ (["start", "end"])) {
+    assert.deepEqual(pillDragged(off, edge, 0, { width: 100, length: 10 }, 30), { start: 10.007, end: 20.013 });
+    assert.deepEqual(edgeDragged(off, edge, 0.01, 30), { start: 10.007, end: 20.013 }, "less than half a frame");
+  }
+  // On the frames of a rate that isn't whole, where a round trip isn't exact.
+  for (const fps of [30000 / 1001, 24000 / 1001])
+    for (let frame = 100; frame < 5000; frame++) {
+      const range = { start: 1, end: frame / fps, max: null };
+      assert.equal(edgeDragged(range, "end", 0, fps).end, range.end, `frame ${frame}`);
+    }
+});
+
+/** cuts.svelte.ts `edgeNudged`: "half a second long at least, or as long as it was if that's shorter". */
+test("a piece shorter than half a second gets longer by its edges, never shorter", () => {
+  const short = { start: 0.1, end: 0.4, max: 60 };
+  assert.deepEqual(edgeNudged(short, "end", -3, 30), { start: 0.1, end: 0.4 });
+  assert.deepEqual(edgeNudged(short, "start", 3, 30), { start: 0.1, end: 0.4 });
+  assert.deepEqual(edgeNudged(short, "end", 3, 30), { start: 0.1, end: 0.5 });
+  assert.deepEqual(edgeNudged(short, "start", -3, 30), { start: 0, end: 0.4 });
+});
+
+/** cuts.svelte.ts `edgeDragged`: "dragged `by` seconds, to a frame". */
+test("an edge dragged on the timeline settles on a frame within its VOD", () => {
+  const range = { start: 10, end: 20, max: 20.5 };
+  assert.deepEqual(edgeDragged(range, "end", -1.01, 25), { start: 10, end: 19 });
+  assert.deepEqual(edgeDragged(range, "start", 0.05, 25), { start: 10.04, end: 20 });
+  assert.deepEqual(edgeDragged(range, "end", 9, 25), { start: 10, end: 20.5 });
 });
 
 /** cuts.svelte.ts `cutSelection`'s answer is the stretch "or null": with nothing selected there is none and no cut is asked for. */

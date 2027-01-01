@@ -2338,3 +2338,154 @@ fn a_caption_is_held_a_moment_but_not_over_the_next() {
         assert!((cues[0].end - (2.0 + crate::transcript::CUE_HOLD)).abs() < 1e-9, "to {to}: {cues:?}");
     }
 }
+
+// Resized from outside: a group on the timeline, a clip's pill.
+
+/// Group "Hello" in an edit, between two pieces of the edit's own, holding
+/// `inside` of the VOD: the library, the edit, the group and its pieces' ids.
+fn with_group(inside: &[(f64, f64)]) -> (Db, i64, i64, Vec<i64>) {
+    let (db, vod, edit) = with_edit();
+    let from = db.add_edit("Hello").unwrap().id;
+    for &(start, end) in inside {
+        db.add_piece(from, vod, (start, end), "p", None).unwrap();
+    }
+    db.add_piece(edit, vod, (0.0, 5.0), "before", None).unwrap();
+    let group = db.add_group(edit, from, None).unwrap();
+    db.add_piece(edit, vod, (500.0, 505.0), "after", None).unwrap();
+    let ids = db.edit_pieces(edit).unwrap().iter().filter(|p| p.group.is_some()).map(|p| p.id).collect();
+    (db, edit, group, ids)
+}
+
+/// The pieces whose start and end are group `group`'s.
+fn group_ends(db: &Db, edit: i64, group: i64) -> (Option<i64>, Option<i64>) {
+    let pieces = db.edit_pieces(edit).unwrap();
+    let ends = pieces.iter().filter_map(|p| p.group.as_ref()).find(|g| g.id == group).unwrap().ends;
+    (ends.start.map(|e| e.piece), ends.end.map(|e| e.piece))
+}
+
+/// Resizing a group moves the start of its first piece and the end of its
+/// last, and nothing else (edits.rs `Db::resize_group`: "Only that end of
+/// that piece moves").
+#[test]
+fn a_group_resized_moves_its_first_start_and_its_last_end_only() {
+    let (db, edit, group, ids) = with_group(&[(10.0, 20.0), (30.0, 40.0), (50.0, 60.0)]);
+    assert_eq!(group_ends(&db, edit, group), (Some(ids[0]), Some(ids[2])));
+    db.resize_group(group, Side::Start, ids[0], 8.0).unwrap();
+    db.resize_group(group, Side::End, ids[2], 55.0).unwrap();
+    assert_eq!(
+        stretches(&db, edit),
+        [(0.0, 5.0), (8.0, 20.0), (30.0, 40.0), (50.0, 55.0), (500.0, 505.0)],
+        "longer at its start, shorter at its end"
+    );
+    assert_eq!(group_ends(&db, edit, group), (Some(ids[0]), Some(ids[2])), "the same group and pieces");
+}
+
+/// A piece at an end that plays nothing is passed over: the first and the
+/// last that still play have the ends (edits.rs `ends_of`: "the first that
+/// still plays, by its start, and the last, by its end").
+#[test]
+fn a_group_is_resized_by_its_first_and_last_pieces_that_still_play() {
+    let (db, edit, group, ids) = with_group(&[(10.0, 10.01), (30.0, 40.0), (50.0, 50.01)]);
+    assert_eq!(group_ends(&db, edit, group), (Some(ids[1]), Some(ids[1])));
+    db.resize_group(group, Side::Start, ids[1], 32.0).unwrap();
+    db.resize_group(group, Side::End, ids[1], 45.0).unwrap();
+    let inside: Vec<_> = stretches(&db, edit)[1..4].to_vec();
+    assert!(same_times(&inside, &[(10.0, 10.01), (32.0, 45.0), (50.0, 50.01)]), "{inside:?}");
+    let (db, edit, group, ids) = with_group(&[(10.0, 10.01)]);
+    assert_eq!(group_ends(&db, edit, group), (None, None), "none of it plays");
+    assert!(db.resize_group(group, Side::End, ids[0], 20.0).is_err());
+}
+
+/// A realized piece's end stays fixed, and the resize doesn't pass to the
+/// piece beside it; the group's other end still moves (edits.rs `ends_of`:
+/// "keeps its ends, and the resize doesn't pass to the piece beside it").
+#[test]
+fn a_realized_end_stays_fixed_and_the_other_end_moves() {
+    let (db, edit, group, ids) = with_group(&[(10.0, 20.0), (30.0, 40.0)]);
+    let vod = db.edit_pieces(edit).unwrap()[0].vod_id;
+    let kept = db.add_realized(vod, 10.0, 20.0).unwrap();
+    assert!(db.realize_piece(ids[0], kept, db.revision(edit).unwrap().unwrap()).unwrap());
+    assert_eq!(group_ends(&db, edit, group), (None, Some(ids[1])));
+    let was = stretches(&db, edit);
+    for piece in [ids[0], ids[1]] {
+        let refused = db.resize_group(group, Side::Start, piece, 5.0).unwrap_err();
+        assert_eq!(refused.to_string(), "That end can't be moved.");
+    }
+    assert_eq!(stretches(&db, edit), was, "left as it was");
+    db.resize_group(group, Side::End, ids[1], 45.0).unwrap();
+    assert_eq!(stretches(&db, edit)[2], (30.0, 45.0));
+}
+
+/// A resize stays in the piece's VOD and leaves some of the piece playing
+/// (edits.rs `Db::move_end`: refused "if nothing of the piece would still
+/// play"; `Db::vod_span`: "its end cut at the VOD's"), and one asked of a
+/// piece that isn't at that end is refused.
+#[test]
+fn a_group_s_end_stays_within_its_vod_and_its_piece() {
+    let (db, edit, group, ids) = with_group(&[(10.0, 20.0), (30.0, 40.0)]);
+    let was = stretches(&db, edit);
+    let refused = |side, piece, at| db.resize_group(group, side, piece, at).unwrap_err().to_string();
+    assert_eq!(refused(Side::Start, ids[0], -1.0), crate::clips::ENDS_BEFORE_START);
+    assert_eq!(refused(Side::Start, ids[0], 19.99), crate::clips::ENDS_BEFORE_START, "a sliver left");
+    assert_eq!(refused(Side::End, ids[1], 25.0), crate::clips::ENDS_BEFORE_START, "not on into the piece before");
+    assert_eq!(refused(Side::End, ids[1], f64::NAN), crate::clips::ENDS_BEFORE_START);
+    assert_eq!(refused(Side::End, ids[0], 25.0), "That end can't be moved.", "the piece at the other end");
+    assert_eq!(stretches(&db, edit), was, "left as it was");
+    db.resize_group(group, Side::End, ids[1], 700.0).unwrap();
+    assert_eq!(stretches(&db, edit)[2], (30.0, 600.0), "cut at the VOD's end");
+}
+
+/// A group within a group has no ends of its own from outside: the outer
+/// one's are those of all it holds (edits.rs `GroupOf`: "The group an
+/// edit's piece is in at the edit's top level").
+#[test]
+fn a_group_holding_a_group_is_resized_by_the_pieces_in_it() {
+    let (db, middle, _, _) = with_group(&[(10.0, 20.0)]);
+    db.remove_piece(db.edit_pieces(middle).unwrap()[0].id).unwrap();
+    let outer = db.add_edit("outer").unwrap().id;
+    let group = db.add_group(outer, middle, None).unwrap();
+    let first = db.edit_pieces(outer).unwrap()[0].id;
+    db.resize_group(group, Side::Start, first, 12.0).unwrap();
+    assert_eq!(stretches(&db, outer), [(12.0, 20.0), (500.0, 505.0)]);
+}
+
+/// A clip of a clip bar is resized as a group is, by its first and last
+/// pieces, one of several too, each resize one change to it; an edit isn't
+/// (edits.rs `Db::resize_clip`: "one of a clip bar").
+#[test]
+fn a_clip_of_a_clip_bar_is_resized_by_its_first_and_last_pieces() {
+    let (db, vod, edit) = with_edit();
+    let clip = db.add_clip(vod, 10.0, 30.0, "c", true).unwrap().id;
+    let piece = db.piece_rows(clip).unwrap()[0].id;
+    db.resize_clip(clip, Side::End, piece, 40.0).unwrap();
+    assert_eq!(stretches(&db, clip), [(10.0, 40.0)]);
+    // Its middle taken out in the editor.
+    db.remove_edit_stretch(clip, 5.0, 10.0).unwrap();
+    let ends = db.clip_ends(clip).unwrap();
+    let (first, last) = (ends.start.unwrap(), ends.end.unwrap());
+    assert_eq!((first.piece, first.max), (piece, Some(600.0)));
+    let was = db.revision(clip).unwrap().unwrap();
+    db.set_edit_render(clip, ClipStatus::Ready, None, None, None).unwrap();
+    db.resize_clip(clip, Side::End, last.piece, 35.0).unwrap();
+    assert_eq!(db.revision(clip).unwrap(), Some(was + 1));
+    let now = db.clip(clip).unwrap().unwrap();
+    assert_eq!((now.status, now.length), (ClipStatus::Waiting, 20.0), "to be made again, 5 s and 15 s of it");
+    assert_eq!(stretches(&db, clip), [(10.0, 15.0), (20.0, 35.0)]);
+
+    db.add_piece(edit, vod, (1.0, 2.0), "a", None).unwrap();
+    let own = db.piece_rows(edit).unwrap()[0].id;
+    assert!(db.resize_clip(edit, Side::End, own, 3.0).is_err(), "an edit has no pill");
+}
+
+/// A group of a whole VOD whose start is moved still ends where the VOD does
+/// (edits.rs `Db::move_end`: "the other stays to the flick, or at its VOD's
+/// end").
+#[test]
+fn a_whole_vod_s_group_resized_at_its_start_still_ends_at_the_vod_s_end() {
+    let (db, vod, edit) = with_edit();
+    let group = db.add_group(edit, db.vod_clip(vod).unwrap().unwrap(), None).unwrap();
+    let piece = db.edit_pieces(edit).unwrap()[0].id;
+    db.resize_group(group, Side::Start, piece, 100.0).unwrap();
+    let row = db.piece_row(piece).unwrap().unwrap();
+    assert_eq!((row.start, row.end), (Flicks::from_seconds(100.0), None));
+}

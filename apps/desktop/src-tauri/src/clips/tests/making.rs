@@ -316,6 +316,44 @@ fn a_resize_undone_or_redone_makes_the_clip_again() {
     }
 }
 
+/// A clip resized by its pill, on a VOD's clip bar and on an edit's, is made
+/// again for what it plays now, one changed in the editor by the end of its
+/// last piece, and one undo takes the resize back (app `clips.rs`
+/// `resize_clip`: "as one change to the clip bar. Its file is made again").
+#[test]
+fn a_clip_resized_by_its_pill_is_made_again_and_undone_in_one_step() {
+    let app = TestApp::new();
+    let vod = app.add_video_file("Day 3.mp4", 60.0);
+    let edit = edit_of(&app, vod.id, &[("0:00", "0:30")]);
+    let of_vod = app.make_clip(vod.id, "0:10", "0:20");
+    let of_edit = add_edit_clip_of(&app, edit, "0:10", "0:20").unwrap();
+    app.made(of_edit.id);
+    for (clip, doc) in [(of_vod, Doc::Vod(vod.id)), (of_edit, Doc::Edit(edit))] {
+        // What it plays, once its file is made of that, and the file.
+        let made = || {
+            let file = app.made(clip.id).file_path.unwrap();
+            assert!(Path::new(&file).is_file(), "{doc:?}: no file at {file}");
+            let now = app.invoke("get_edit", json!({ "id": clip.id })).unwrap();
+            assert_eq!(now["edit"]["current"], json!(true), "{doc:?}: its file is of what it was");
+            let pieces = now["pieces"].as_array().unwrap();
+            let plays: Vec<_> = pieces.iter().map(|p| (p["start"].as_f64(), p["end"].as_f64())).collect();
+            (plays, file)
+        };
+        // Its middle taken out in the editor: 10 to 13 and 15 to 20 s.
+        app.invoke("remove_stretch", json!({ "id": clip.id, "from": 3.0, "to": 5.0 })).unwrap();
+        let (cut, first) = made();
+        assert_eq!(cut, [(Some(10.0), Some(13.0)), (Some(15.0), Some(20.0))], "{doc:?}");
+        let ends = app.invoke("clip_ends", json!({ "id": clip.id })).unwrap();
+        let to = json!({ "id": clip.id, "side": "end", "piece": ends["end"]["piece"], "at": 24.0 });
+        app.invoke("resize_clip", to).unwrap();
+        let (resized, second) = made();
+        assert_eq!(resized, [(Some(10.0), Some(13.0)), (Some(15.0), Some(24.0))], "{doc:?}");
+        assert_ne!(first, second, "{doc:?}: not made again");
+        assert_eq!(undo(&app, doc).as_deref(), Some("Clip resized"));
+        assert_eq!(made().0, cut, "{doc:?}: undone");
+    }
+}
+
 /// A clip resized while its file is being made is made for its new range,
 /// not left as the old one (the comment in app `clips.rs` `cut`: "Stopped:
 /// moved (it's queued again)"; crates/core/src/db.rs `set_clip_file`:

@@ -684,6 +684,33 @@ fn a_piece_trimmed_plays_what_it_was_trimmed_to_and_undo_puts_it_back() {
     assert_eq!(plays_now(&app, edit), [(vod, 12.0, 18.0)]);
 }
 
+/// A clip in an edit is resized as one, not opened: its first piece's start
+/// and its last one's end move, each drag one step undo takes back (edits.rs
+/// `resize_group`: "Resizes group `id` (a clip put in an edit) without
+/// opening it").
+#[test]
+fn a_group_resized_moves_its_outer_ends_and_each_undo_takes_one_back() {
+    let app = TestApp::new();
+    let vod = app.add_video_file("Day 3.mp4", 60.0).id;
+    let clip = clip_in_two(&app, vod, "0:10", "0:30", 20.0);
+    let edit = app.edit_of(&[(vod, 40.0, 50.0)]);
+    let added = app.invoke("add_to_edit", json!({ "editId": edit, "clipId": clip.id })).unwrap();
+    let group = &pieces(&added)[1]["group"];
+    let (id, ends) = (&group["id"], &group["ends"]);
+    assert_eq!((&ends["start"]["start"], &ends["end"]["end"]), (&json!(10.0), &json!(30.0)));
+    let start = json!({ "id": id, "side": "start", "piece": ends["start"]["piece"], "at": 12.0 });
+    app.invoke("resize_group", start).unwrap();
+    let end = json!({ "id": id, "side": "end", "piece": ends["end"]["piece"], "at": 35.0 });
+    let view = app.invoke("resize_group", end).unwrap();
+    assert_eq!(plays(&view), [(vod, 40.0, 50.0), (vod, 12.0, 20.0), (vod, 20.0, 35.0)]);
+    assert_eq!(undo(&app, edit).as_deref(), Some("Piece resized"));
+    assert_eq!(plays_now(&app, edit), [(vod, 40.0, 50.0), (vod, 12.0, 20.0), (vod, 20.0, 30.0)]);
+    assert_eq!(undo(&app, edit).as_deref(), Some("Piece resized"));
+    assert_eq!(plays_now(&app, edit), [(vod, 40.0, 50.0), (vod, 10.0, 20.0), (vod, 20.0, 30.0)]);
+    // The clip it was a copy of is as it was.
+    assert_eq!(plays_now(&app, clip.id), [(vod, 10.0, 20.0), (vod, 20.0, 30.0)]);
+}
+
 /// A trim that ends before it starts is refused saying so, and the piece stays
 /// as it was (core clips.rs `check_span`: "A clip has to end after it
 /// starts."; core edits.rs `Db::set_piece_range`).
@@ -1079,6 +1106,9 @@ fn deleting_an_edit_is_not_undone() {
 /// of a stretch kept and not.
 #[test]
 fn an_edit_and_its_pieces_are_answered_as_the_page_declares_them() {
+    // The group's start on a VOD whose length isn't known, its end one that stays.
+    let start = edits::OuterEnd { piece: 1, vod_id: 1, start: 10.0, end: 20.0, max: None };
+    let ends = edits::Ends { start: Some(start), end: None };
     let grouped = EditPiece {
         id: 1,
         edit_id: 2,
@@ -1089,7 +1119,7 @@ fn an_edit_and_its_pieces_are_answered_as_the_page_declares_them() {
         vod_title: "Stream".into(),
         kept_from: Some(edits::KeptFrom { vod_id: 4, start: 30.0 }),
         hole: true,
-        group: Some(edits::GroupOf { id: 3, title: "Intro".into() }),
+        group: Some(edits::GroupOf { id: 3, title: "Intro".into(), ends }),
     };
     let alone = EditPiece { group: None, kept_from: None, ..grouped.clone() };
     for edit in crate::tests::answers::edits() {

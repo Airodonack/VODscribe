@@ -426,6 +426,9 @@ class Clips {
 
   rename = (id: number, title: string) => this.#run(api.renameClip(id, title));
   move = (id: number, start: number, end: number) => this.#run(api.setClipRange(id, start, end));
+  /** Moves the `side` of clip `id`, piece `pieceId`'s, to `at` seconds of that piece's VOD. */
+  resize = (id: number, side: "start" | "end", pieceId: number, at: number) =>
+    this.#run(api.resizeClip(id, side, pieceId, at));
   remove = (id: number) => {
     // Its pill goes from under the pointer, which may not say it left.
     this.hovered = null;

@@ -621,7 +621,7 @@ test("a piece's edge, or the piece, held as the trim of another is answered stay
     shown.look.onUp();
   }
   assert.deepEqual(said, [
-    ["resize", second, 200, 230, "end"],
+    ["resize", second, { ...range, end: 230 }, "end"],
     ["move", second, 0],
   ]);
 });

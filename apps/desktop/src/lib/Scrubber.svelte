@@ -35,7 +35,8 @@
   // would go; pulled well above or below the timeline, it's carried out
   // instead, as a stretch is carried from a VOD's. Dragging a band's edge
   // moves that end of the piece in its VOD, a frame at a time, to make it
-  // shorter or longer: only that piece, the pieces past that edge moving
+  // shorter or longer (a group's, that end of its first or last piece that
+  // plays): only that piece, the pieces past that edge moving
   // aside as it goes, a dashed guide down the waveform at the edge, and the
   // player shows the frame the edge is on. Footage still downloading
   // (a VOD from a site) is darker until it's in, and its piece's band shows
@@ -51,11 +52,10 @@
   import { onDestroy, onMount, untrack } from "svelte";
   import { api, events, type Stretch, type Vod } from "./api";
   import { clips } from "./clips.svelte";
-  import { cuts, trimmed } from "./cuts.svelte";
+  import { cuts, edgeDragged, edgeRange, type PieceRange } from "./cuts.svelte";
   import {
     PEAKS_RATE,
     columns,
-    edgeIndex,
     edgeShows,
     frameStart,
     inFrame as frameAfter,
@@ -89,7 +89,9 @@
     /** While its footage downloads: how much is in, 0..1. */
     loading?: number;
     /** What it is of its VOD (start, end), and the VOD's length if known: for resizing. */
-    range?: { start: number; end: number; max: number | null };
+    range?: PieceRange;
+    /** A group's ends, each the outer piece's whose it is; null: that end stays where it is. */
+    ends?: { start: PieceRange | null; end: PieceRange | null };
     /** Lit up: its VOD's source link is hovered. */
     lit?: boolean;
     /** Its video is gone for good: it plays as black and silence. */
@@ -145,8 +147,8 @@
     /** What's done with an edit's pieces in the lane. */
     onpiece?: {
       move: (id: number, index: number) => void;
-      /** Makes it `start`..`end` of its VOD (its `side`'s edge was dragged). */
-      resize: (id: number, start: number, end: number, side: "start" | "end") => void;
+      /** Makes it (or a group's outer piece, `range.piece`) `range` of its VOD (its `side`'s edge was dragged). */
+      resize: (id: number, range: PieceRange, side: "start" | "end") => void;
       /** Its `side`'s edge pressed and let go, not dragged. */
       handled?: (id: number, side: "start" | "end") => void;
       /** While an edge is dragged: where it is in its VOD (null once it's let go). */
@@ -357,7 +359,7 @@
         side: "start" | "end";
         x: number;
         /** The piece's range in its VOD when pressed, and as dragged. */
-        from: { start: number; end: number; max: number | null };
+        from: PieceRange;
         start: number;
         end: number;
         moved: boolean;
@@ -460,11 +462,12 @@
       const grip = (e.target as HTMLElement).closest<HTMLElement>("[data-grip]");
       const gripped =
         grip && pieces?.find((p) => p.id === Number(grip.closest<HTMLElement>("[data-piece]")?.dataset.piece));
-      if (grip && gripped?.range) {
+      const side = grip?.dataset.grip as "start" | "end";
+      const from = gripped && edgeRange(gripped, side);
+      if (gripped && from) {
         e.preventDefault();
-        const { start, end } = gripped.range;
-        const side = grip.dataset.grip as "start" | "end";
-        drag = { kind: "resize", id: gripped.id, side, x: e.clientX, from: gripped.range, start, end, moved: false };
+        const { start, end } = from;
+        drag = { kind: "resize", id: gripped.id, side, x: e.clientX, from, start, end, moved: false };
         onpause();
         return;
       }
@@ -629,8 +632,7 @@
       drag.moved = true;
       // As far as the pointer went, in seconds of the view, on a frame.
       const by = ((e.clientX - drag.x) / bar!.getBoundingClientRect().width) * span;
-      const to = edgeIndex(drag.from[drag.side] + by, fps) / fps;
-      Object.assign(drag, trimmed(drag.from, drag.side, to));
+      Object.assign(drag, edgeDragged(drag.from, drag.side, by, fps));
       onpiece?.resizing?.(drag.id, drag.side, drag.side === "start" ? drag.start : drag.end);
       return;
     }
@@ -758,10 +760,11 @@
       onpiece?.resizing?.(done.id, done.side, null);
       if (done.moved && (done.start !== done.from.start || done.end !== done.from.end)) {
         // By as much in its times as they are now: its VOD removed since the
-        // press, it's of the stretch kept of it, which starts at 0.
-        const { start, end } = pieces?.find((p) => p.id === done.id)?.range ?? done.from;
-        const [from, to] = [done.start + (start - done.from.start), done.end + (end - done.from.end)];
-        onpiece?.resize(done.id, Math.max(0, from), to, done.side);
+        // press, it's of the stretch kept of it, which starts at 0. (A group's
+        // end is then one that doesn't move, and the app says so.)
+        const now = pieces?.find((p) => p.id === done.id)?.range ?? done.from;
+        const start = Math.max(0, done.start + (now.start - done.from.start));
+        onpiece?.resize(done.id, { ...done.from, start, end: done.end + (now.end - done.from.end) }, done.side);
       } else onpiece?.handled?.(done.id, done.side);
     }
     if (done?.kind === "piece") {
@@ -999,16 +1002,19 @@
               ? ' · its video was deleted: it plays as black and silence'
               : ''}{piece.group ? ' · double-click to open it' : ''}{piece.inGroup
               ? ' · double-click to close its group'
-              : ''} · drag to move it (pull it off the timeline to carry it out), drag an edge to resize it"
+              : ''} · drag to move it (pull it off the timeline to carry it out){edgeRange(piece, 'start') ||
+            edgeRange(piece, 'end')
+              ? ', drag an edge to resize it'
+              : ''}"
           >
-            {#if piece.range}
-              <!-- An edge out of view has none: the band's end there is only the view's. -->
-              {#if from >= viewStart - 1e-6}<span class="grip start" data-grip="start"></span>{/if}
-              {#if to <= viewStart + span + 1e-6}<span class="grip end" data-grip="end"></span>{/if}
-            {/if}
+            <!-- An edge out of view has none: the band's end there is only the view's. -->
+            {#if edgeRange(piece, "start") && from >= viewStart - 1e-6}<span class="grip start" data-grip="start"
+              ></span>{/if}
+            {#if edgeRange(piece, "end") && to <= viewStart + span + 1e-6}<span class="grip end" data-grip="end"
+              ></span>{/if}
             {#if sizing}
               <span class="sizes" class:at-end={sizing.side === "end"}
-                >{tenths(sizing.start)} – {tenths(sizing.end)} · {(sizing.end - sizing.start).toFixed(1)} s</span
+                >{piece.ends ? "" : `${tenths(sizing.start)} – ${tenths(sizing.end)} · `}{(to - from).toFixed(1)} s</span
               >
             {/if}
             {#if piece.loading !== undefined}
@@ -1497,7 +1503,7 @@
     opacity: 0.35;
   }
 
-  /* While resizing: the piece's new stretch of its VOD, above the band. */
+  /* While resizing: the piece's new stretch of its VOD (a group's new length), above the band. */
   .sizes {
     position: absolute;
     bottom: calc(100% + 4px);

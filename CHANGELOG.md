@@ -5,6 +5,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
 ## 0.7.5 (unreleased)
 
 - The timeline's thumbnail follows slow pointers. Zoomed in, it shows the exact frame under one that moves slowly, not only once it rests.
+- Clips resize by their edges. Drag an edge of a clip's pill, or of a clip in an edit's timeline, without opening it.
 - VODs and edits drag out together. Pick your own files and rendered edits in the library, and drag one out of the window.
 - Edits open under a carried clip. Hold it still over an edit in the library, then drop it on the edit's timeline or clip bar.
 - The library scrolls while you drag. Hold clips, stretches or VODs near its top or bottom to reach another edit.

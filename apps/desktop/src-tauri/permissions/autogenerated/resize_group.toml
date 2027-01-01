@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-resize-group"
+description = "Enables the resize_group command without any pre-configured scope."
+commands.allow = ["resize_group"]
+
+[[permission]]
+identifier = "deny-resize-group"
+description = "Denies the resize_group command without any pre-configured scope."
+commands.deny = ["resize_group"]

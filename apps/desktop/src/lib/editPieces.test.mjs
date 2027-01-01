@@ -245,7 +245,10 @@ test("an edge let go after its piece was kept from a VOD removed moves as far as
   let range = { start: 100, end: 110, max: /** @type {number | null} */ (600) };
   /** @type {unknown[][]} */
   const resized = [];
-  const onpiece = { resize: (/** @type {unknown[]} */ ...to) => void resized.push(to) };
+  const onpiece = {
+    /** @param {number} id @param {{ start: number, end: number }} to @param {string} side */
+    resize: (id, to, side) => void resized.push([id, to.start, to.end, side]),
+  };
   const look = shown(Scrubber, {
     get pieces() {
       return [{ id: 1, start: 0, end: 10, label: "", range }];

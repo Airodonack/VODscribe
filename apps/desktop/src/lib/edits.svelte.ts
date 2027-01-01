@@ -508,6 +508,9 @@ class Edits {
   /** `held`: by a key held down since the trim before, undone as one with it. */
   trim = (pieceId: number, start: number, end: number, held = false) =>
     this.#change(api.trimPiece(pieceId, start, end, held));
+  /** Moves the `side` of group `groupId`, piece `pieceId`'s, to `at` seconds of that piece's VOD (`held`: `trim`). */
+  resizeGroup = (groupId: number, side: "start" | "end", pieceId: number, at: number, held = false) =>
+    this.#change(api.resizeGroup(groupId, side, pieceId, at, held));
   /** Takes piece (or group) `pieceId` out of the open edit. */
   async removePiece(pieceId: number): Promise<Taken> {
     if (this.openId === null) return false;

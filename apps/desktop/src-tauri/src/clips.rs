@@ -25,7 +25,7 @@ use serde::Serialize;
 use tauri::{Emitter, Manager, State};
 use vodscribe_core::asked::Queue;
 use vodscribe_core::db::{Clip, ClipBar, ClipStatus, Db, Mark, MarkDoc, Vod};
-use vodscribe_core::edits::{Before, MarkAt, place_marks, source_at};
+use vodscribe_core::edits::{Before, Ends, MarkAt, Side, place_marks, source_at};
 use vodscribe_core::footage::Source;
 use vodscribe_core::settings::{ClipEncoding, ClipFormat, ClipQuality, Settings};
 use vodscribe_core::time::Flicks;
@@ -1711,6 +1711,25 @@ pub(crate) async fn set_clip_range(app: AppHandle, id: i64, start: f64, end: f64
     state.clips.stop(id);
     state.clips.queue_once(&state.db.lock().unwrap(), id);
     Ok(clip)
+}
+
+/// Clip `id`'s ends, as dragging its pill's edges moves them (`resize_clip`).
+#[tauri::command]
+pub(crate) async fn clip_ends(app: AppHandle, id: i64) -> CmdResult<Ends> {
+    crate::with_reads(app, move |db| db.clip_ends(id)).await
+}
+
+/// Resizes clip `id` by its pill, without opening it: its `side` moved to
+/// `at` seconds of the VOD of `piece`, the piece with that end (`clip_ends`),
+/// as one change to the clip bar. Its file is made again.
+#[tauri::command]
+pub(crate) async fn resize_clip(app: AppHandle, id: i64, side: Side, piece: i64, at: f64) -> CmdResult<Clip> {
+    let state = app.state::<AppState>();
+    let db = state.db.lock().unwrap();
+    let doc = bar_doc(&db.clip(id).map_err(err)?.ok_or("That clip is gone.")?);
+    history::change(&app, &db, doc, "Clip resized", |db| db.resize_clip(id, side, piece, at)).map_err(err)?;
+    crate::edits::remake_snippet(&app, &db, id);
+    db.clip(id).map_err(err)?.ok_or_else(|| "That clip is gone.".into())
 }
 
 /// Puts clip `id` (one dragged out of the window) in the clip bar.

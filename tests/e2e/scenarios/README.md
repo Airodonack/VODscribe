@@ -65,6 +65,7 @@ One file per scenario, each on an empty library. A scenario's `expects` says wha
 - `reload.mjs`: a page reload brings back what was open.
 - `remembered.mjs`: the small choices the page remembers outlast a restart.
 - `remove.mjs`: removing a VOD asks first.
+- `resize-outside.mjs`: a clip resized by its pill's edge, and in an edit by its band's, without opening it.
 - `row-menus.mjs`: every library row's right-click menu.
 - `scrub-thumbnail.mjs`: the timeline's thumbnail shows the right frame.
 - `search-large.mjs`: searching 60 VODs of two hours' talk, timed.
