@@ -43,6 +43,8 @@
   let mode = $state<"over" | "under" | "page" | null>(null);
   // The frame drawn by the page while the surface is hidden.
   let stillShown = $state(false);
+  /** How long till a frame that wasn't there to draw is asked for again, in ms. */
+  const STILL_AGAIN = 250;
 
   /** Draws the frame showing now into the box, for when the surface hides;
    *  false if there's none. */
@@ -148,6 +150,19 @@
     // Counted up at each change, so a still that comes after the panel's
     // gone again doesn't hide the surface.
     let seq = 0;
+    /** The frame is being asked for (`cover`), or was just now and wasn't there. */
+    let asked = false;
+    /** Covered: draws the frame showing now into the box, unless it's uncovered meanwhile. */
+    const cover = async () => {
+      asked = true;
+      const mine = seq;
+      const drawn = await showStill();
+      if (drawn) asked = false;
+      else setTimeout(() => (asked = false), STILL_AGAIN);
+      if (mine === seq) return !stopped;
+      stillShown = false;
+      return false;
+    };
     // What was sent, with the page it was measured in: the box goes again
     // when only that changed. The app leaves out a box measured at a size the
     // window's view no longer has (present_linux.rs), and on a screen of
@@ -210,15 +225,19 @@
       );
       const rect = covered || hidden ? null : here;
       const now = key(rect);
-      if (now === last) return;
-      const mine = ++seq;
+      if (now === last) {
+        // Covered since before there was a frame to show: there's one now.
+        if (covered && !hidden && !stillShown && !asked) void cover();
+        return;
+      }
+      ++seq;
       const wasShown = last !== "" && last !== "null";
       last = now;
       if (covered && wasShown) {
         // Covered now: the frame drawn in the page first, then the surface
         // hidden, so the box doesn't show black between the two.
-        void showStill().then(() => {
-          if (mine === seq && !stopped) api.setScreen(null).catch(() => {});
+        void cover().then((still) => {
+          if (still) api.setScreen(null).catch(() => {});
         });
         return;
       }
