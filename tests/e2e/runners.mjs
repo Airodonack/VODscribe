@@ -25,7 +25,8 @@
 // The runner's app data is emptied before each scenario: runners are for
 // testing only. E2E_NETWORK=1 here is passed on (scenarios that reach the sites),
 // with E2E_SITE (which site) and E2E_COMMIT (what perf.json says was run, which
-// the runner can't tell), and on the Mac, E2E_SCREEN (lib/screen.mjs).
+// the runner can't tell) and E2E_OTHER_DISK (a folder there, library-elsewhere),
+// and on the Mac, E2E_SCREEN (lib/screen.mjs).
 // run.mjs's options pass through as they are: --shard splits the suite
 // between runners; --parallel is Linux's only, so 1 here (the app's data
 // folder on Windows and macOS can't be moved per worker).
@@ -83,7 +84,9 @@ const log = (what) => console.log(`[${name}] ${what}`);
 const SHOWN = /^\[\d+ s\]|^e2e:|^preflight:|^  (ok|FAIL|flaky|skip|part|wall)|FAILED/;
 
 /** The variables passed on to the run as they are, those set here: [name, value]. */
-const passedOn = ["E2E_SITE", "E2E_COMMIT"].flatMap((v) => (process.env[v] ? [[v, process.env[v]]] : []));
+const passedOn = ["E2E_SITE", "E2E_COMMIT", "E2E_OTHER_DISK"].flatMap((v) =>
+  process.env[v] ? [[v, process.env[v]]] : [],
+);
 
 /** Copies the harness (tests/e2e and what it imports, as committed plus what's new) to the runner's folder. */
 function sendHarness(mkdir) {

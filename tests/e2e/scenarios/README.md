@@ -41,6 +41,7 @@ One file per scenario, each on an empty library. A scenario's `expects` says wha
 - `in-out-file.mjs`: I right after a timeline click, on a file.
 - `jobs.mjs`: the jobs list: clips waiting and being made, reordered and canceled, and a removed VOD erased.
 - `legend.mjs`: the keyboard legend under the player's controls.
+- `library-elsewhere.mjs`: a library moved whole to another disk and linked opens there; with one folder in it linked, or the disk away, it isn't opened.
 - `library-needs-newer.mjs`: a library marked for a newer version isn't opened or changed.
 - `marks-undo.mjs`: highlights and chapters made, written, deleted and brought back.
 - `multi-drop.mjs`: several things picked put in an edit together, or dragged out of the window as their files.

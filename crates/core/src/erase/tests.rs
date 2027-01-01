@@ -519,6 +519,29 @@ fn a_library_that_is_a_link_is_refused() {
     assert!(elsewhere.is_file());
 }
 
+/// A library kept on another disk, its whole folder a link there
+/// (`Paths::linked_folders`: "the library's own folder may be reached through
+/// a link"), goes as any other does, and what else is on that disk stays.
+#[cfg(unix)]
+#[test]
+fn a_library_kept_on_another_disk_goes() {
+    let lib = library();
+    let video = downloaded(&lib);
+    let (_, clip) = made_clip(&lib);
+    let disk = lib.files.join("disk");
+    let (there, users) = (disk.join("app.vodscribe"), disk.join("mine.mp4"));
+    write(&users, "the user's");
+    std::fs::rename(&lib.paths.local, &there).unwrap();
+    std::os::unix::fs::symlink(&there, &lib.paths.local).unwrap();
+    assert!(video.is_file() && clip.is_file());
+    assert_eq!(list(&lib.paths, &lib.db).unwrap().blocked, Vec::<String>::new());
+    assert_eq!(erase(&lib.paths, lib.db), GONE);
+    assert!(!video.exists() && !clip.exists() && users.is_file());
+    // The next library is there too.
+    assert!(!there.join("sources").exists() && there.join("library.sqlite").is_file());
+    assert!(is_link(&lib.paths.local));
+}
+
 /// "A clip's file another app was given stays, as when its clip is deleted"
 /// (erase.rs; `Db::hand_out_clip`, `Db::hand_out_clip_file`): the name it
 /// was given by, or the clip's own file where that's what it was given.
