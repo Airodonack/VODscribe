@@ -753,6 +753,41 @@ fn a_picture_there_or_known_to_be_none_is_not_taken_again() {
     assert!(app.paths().source_thumb(&again).is_file(), "{again}");
 }
 
+/// A file of sound alone isn't read for a picture again once it's known to
+/// have none: not as the pointer moves over its timeline, nor at the next
+/// start, where one in a video's file type is read once (storyboards.rs `make`:
+/// "read once to know it").
+#[test]
+fn a_sound_file_is_not_read_for_a_picture_again() {
+    let app = TestApp::new();
+    let names = ["Podcast.m4a", "Call.mp4"];
+    let vods = names.map(|name| app.add_file(name, &Media::sound(60.0)).id);
+    for &vod in &vods {
+        app.state().storyboards.push(vod);
+        eventually("it's said it has none", || app.db().vod(vod).unwrap().unwrap().thumb.is_some());
+    }
+    let point = |app: &TestApp| {
+        for &vod in &vods {
+            for time in [5.0, 15.0, 25.0] {
+                assert_eq!(shown(app, vod_doc(vod), time, 0.0), None);
+                eventually("the queue is done", || storyboards_idle(app));
+            }
+        }
+    };
+    let reads = |app: &TestApp| {
+        names.map(|name| app.ffmpeg.runs().iter().filter(|run| run.iter().any(|a| a.ends_with(name))).count())
+    };
+    eventually("the queue is done", || storyboards_idle(&app));
+    let before = reads(&app);
+    point(&app);
+    assert_eq!(reads(&app), before, "read as the pointer moved");
+    let app = TestApp::on(app.quit());
+    app.state().storyboards.swept();
+    eventually("the start's queue is done", || storyboards_idle(&app));
+    point(&app);
+    assert_eq!(reads(&app), [0, 1], "read since the next start");
+}
+
 /// A recording added when the app couldn't tell how long it is, its header
 /// not saying, gets its length once its storyboard is asked for, as each start
 /// does, and with it its storyboard and its picture (storyboards.rs

@@ -35,6 +35,8 @@ pub(crate) struct Storyboards {
     boards: Mutex<HashMap<PathBuf, Storyboard>>,
     /// Edits' timelines, by edit, as `storyboard_frame` last made them.
     edits: Mutex<HashMap<i64, Planned>>,
+    /// Files read and found to have no storyboard to make (no picture), as they were.
+    without: Mutex<HashMap<PathBuf, Fingerprint>>,
     /// The start's `sweep`, for the tests' app to wait for.
     #[cfg(test)]
     sweeping: Mutex<Option<std::thread::JoinHandle<()>>>,
@@ -46,6 +48,7 @@ impl Storyboards {
             jobs: Jobs::new(),
             boards: Mutex::default(),
             edits: Mutex::default(),
+            without: Mutex::default(),
             #[cfg(test)]
             sweeping: Mutex::default(),
         }
@@ -187,6 +190,11 @@ fn made(file: &Path, source: &Path) -> bool {
     Storyboard::open(file).is_ok_and(|b| b.of(&fingerprint) && b.complete() && !b.older())
 }
 
+/// Whether `source` is sound alone by its file type (.mp3, .m4a).
+fn sound_by_type(source: &Path) -> bool {
+    vodscribe_core::local::media_type(source).is_some_and(|mime| mime.starts_with("audio/"))
+}
+
 /// How long VOD `id`, a file, is, if its row doesn't say: one added by a
 /// version that couldn't tell where a recording without a length ends
 /// (`local::media`). Without it, it goes in no edit whole, and its picture and
@@ -218,6 +226,15 @@ fn make(app: &AppHandle, id: i64, stop: &AtomicBool) {
         if Storyboard::open(&file).is_ok_and(|b| b.made() > 0 && !b.complete()) && !wait_turn(app, id, stop) {
             return;
         }
+        let as_it_is = Fingerprint::of(&source).ok();
+        // Sound alone has none to make: read once to know it, it isn't read
+        // again at each move of the pointer over its timeline, nor, if its
+        // type says so, at each start.
+        let known =
+            state.storyboards.without.lock().unwrap().get(&source).is_some_and(|f| Some(f) == as_it_is.as_ref());
+        if known || sound_by_type(&source) && has_picture(app, id) {
+            continue;
+        }
         let made = storyboard::make(&ffmpeg, &source, &file, stop, |board| {
             if own && !pictured {
                 pictured = picture(app, id, board);
@@ -231,10 +248,15 @@ fn make(app: &AppHandle, id: i64, stop: &AtomicBool) {
                 picture(app, id, &board);
             }
             // No picture to make one of (a sound file): no picture.
-            Ok(None) if own && !has_picture(app, id) => {
-                thumbnails::set(app, id, "");
+            Ok(None) => {
+                if own && !has_picture(app, id) {
+                    thumbnails::set(app, id, "");
+                }
+                if let Some(as_it_was) = as_it_is {
+                    state.storyboards.without.lock().unwrap().insert(source, as_it_was);
+                }
             }
-            Ok(_) => {}
+            Ok(Some(_)) => {}
             Err(e) if vodscribe_core::is_canceled(&e) => return,
             Err(e) => eprintln!("VOD {id}: storyboard of {}: {e:#}", tools::shown(&source)),
         }
