@@ -33,6 +33,9 @@ mod player;
 mod receive;
 mod recovery;
 mod resolve;
+// Its shared resources are used as the queues move onto them.
+#[cfg_attr(not(test), allow(dead_code))]
+mod sched;
 mod screen;
 mod setup;
 mod storyboards;

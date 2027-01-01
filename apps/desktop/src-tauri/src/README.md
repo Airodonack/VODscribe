@@ -18,6 +18,8 @@ The commands the page calls, the queues that do the work, and the native parts o
 - `chats.rs`: chat replays, fetched apart from that queue.
 - [`chats`](chats): its tests.
 - `jobs.rs`: clips, renders, video downloads and storyboards, one at a time.
+- `sched.rs`: which job goes next, by when it was asked and what its step needs.
+- [`sched`](sched): its tests.
 - `job_list.rs`: the jobs list the library shows.
 - `clips.rs`: clips' commands, and the queue that cuts them.
 - `resolve.rs`: MP4 clips and edits dropped on DaVinci Resolve on Linux, which can't open them, are held back, and the page offers MOV.
