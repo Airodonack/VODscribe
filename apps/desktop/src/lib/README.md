@@ -60,6 +60,7 @@ Svelte components (`.svelte`), modules (`.ts`) and stores (`.svelte.ts`). The we
 - `LocalPlayer.svelte`: a file in the web view's `<video>`, where the app's player can't draw.
 - `Screen.svelte`: tells the shell where the native screen goes.
 - `screenOverlay.ts`: captions and notes drawn over the native picture.
+- `pictureCaption.ts`: a VOD's captions over the app's own player's picture, a file's or a site's.
 - `textWrap.ts`: text wrapped to a width, for that overlay.
 - `nativeDriver.ts`: the page's side of the app's own player.
 - `ownPlayer.svelte.ts`: whether the app's own player draws here.

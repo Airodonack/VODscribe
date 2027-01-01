@@ -5,17 +5,15 @@
   // screen are the player panel's (Player.svelte), as for every player;
   // mounted by embed.ts, which hands these functions over. Captions from
   // the transcript are drawn over the picture by the screen
-  // (screenOverlay.ts): nothing of the page can draw over it.
+  // (pictureCaption.ts): nothing of the page can draw over it.
 
   import { onDestroy, onMount, untrack } from "svelte";
   import { api, type Vod } from "./api";
-  import { captions } from "./captions.svelte";
   import { holdToCarry, stretchCarry } from "./dragout";
-  import * as overlay from "./screenOverlay";
-  import { cueAt } from "./media";
   import { afterClose, NativeDriver } from "./nativeDriver";
   import Screen from "./Screen.svelte";
   import Thumb from "./Thumb.svelte";
+  import { boxOf, pictureCaption } from "./pictureCaption";
   import { prefs } from "./playerPrefs.svelte";
   import { os } from "./platform";
 
@@ -38,7 +36,6 @@
   );
   const now = () => driver.time();
 
-  let time = $state(untrack(() => start));
   let destroyed = false;
   /** Whether it's open and has shown a frame: till then the VOD's library
    *  picture stands in the box, rather than the screen's black. */
@@ -47,10 +44,6 @@
   /** How long a file's open may take before it's taken as waiting on macOS's
    *  question (milliseconds): one takes some 30 ms otherwise. */
   const ASKING_AFTER = 1000;
-
-  // Read again as the VOD changes (captions.svelte.ts): a stretch transcribed brings its captions.
-  const watchingCaptions = captions.watch(untrack(() => vod.id));
-  const cue = $derived(prefs.captions ? cueAt(captions.of(vod.id), time) : null);
 
   /** The folder of the file, if it's one macOS asks the person's leave to
    *  read (Downloads, Desktop, Documents) the first time the app opens a file
@@ -63,22 +56,13 @@
   let asking = $state<string | null>(null);
   let askingSoon: ReturnType<typeof setTimeout> | undefined;
 
-  // The caption, over the picture: drawn again when it, the box's size or
-  // full screen changes. While the open waits on macOS's question, what it waits for.
-  let boxSize = $state({ width: 0, height: 0, fullscreen: false });
-  $effect(() => {
-    const { width, height, fullscreen } = boxSize;
-    if (!width || !height) overlay.show(null);
-    else if (asking) overlay.show(overlay.hint(`Waiting for permission to read your ${asking} folder…`, width, height));
-    else overlay.show(cue ? overlay.caption(cue.text, width, height, fullscreen) : null);
-  });
+  // The caption, over the picture, and the box it's in as last measured.
+  const caption = pictureCaption(untrack(() => vod.id));
+  let box = { width: 0, height: 0, fullscreen: false };
   $effect(() => {
     const el = picture;
     if (!el) return;
-    const sizes = new ResizeObserver(() => {
-      const r = el.getBoundingClientRect();
-      boxSize = { width: r.width, height: r.height, fullscreen: !!el.closest(".fullscreen") };
-    });
+    const sizes = new ResizeObserver(() => (box = boxOf(el)));
     sizes.observe(el);
     return () => sizes.disconnect();
   });
@@ -113,23 +97,24 @@
     follow();
   });
 
-  // The position, for the captions: smoothly while playing.
+  // Each frame, the caption at the player's time, which runs on smoothly
+  // while playing; while the open waits on macOS's question, what it waits for.
+  // Last, so one that can't be drawn stops neither the picture nor the next.
   let frame = 0;
   function follow() {
     if (destroyed) return;
-    time = now();
     // Its first frame is on the screen (the player shows it before it says so).
     if (!pictured && isOpen && driver.shown() !== null) pictured = true;
     frame = requestAnimationFrame(follow);
+    caption.show(now(), box, { note: asking && `Waiting for permission to read your ${asking} folder…` });
   }
 
   onDestroy(() => {
     destroyed = true;
     clearTimeout(askingSoon);
-    watchingCaptions();
     cancelAnimationFrame(frame);
     press.stop();
-    api.setScreenOverlay(null).catch(() => {});
+    caption.stop();
     driver.destroy();
   });
 

@@ -15,6 +15,7 @@ export function loadStoresWithShell() {
     "@tauri-apps/api/event": `export const listen = (...a) => globalThis.shell.listen(...a);`,
   };
   const hooks = `
+import { existsSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
 import { readFile } from "node:fs/promises";
 import { compileModule } from ${JSON.stringify(import.meta.resolve("svelte/compiler"))};
@@ -22,7 +23,9 @@ const fakes = ${JSON.stringify(fakes)};
 export async function resolve(specifier, context, next) {
   if (fakes[specifier])
     return { url: "data:text/javascript," + encodeURIComponent(fakes[specifier]), shortCircuit: true };
-  if (specifier.startsWith("./") && !/\\.[a-z]+$/.test(specifier) && context.parentURL?.startsWith("file:"))
+  // A store's or a module's, named without its .ts; not a component, which is there as it's named.
+  const named = specifier.startsWith("./") && context.parentURL?.startsWith("file:");
+  if (named && !existsSync(new URL(specifier, context.parentURL)))
     return next(specifier + ".ts", context);
   // A store: a component's name has a capital.
   if (/^\\.\\/[a-z]\\w*\\.svelte$/.test(specifier)) return next(specifier + ".ts", context);

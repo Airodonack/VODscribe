@@ -7,15 +7,12 @@
 
 import { mount, unmount } from "svelte";
 import { api, events, type Vod } from "./api";
-import { captions } from "./captions.svelte";
 import { fromFrame, tellFrame, type MediaMessage } from "./embedMessages";
 import { report } from "./embedReport";
 import { openSession } from "./embedSession";
-import { cueAt } from "./media";
 import { OwnStatus } from "./ownStatus";
-import { prefs } from "./playerPrefs.svelte";
+import { boxOf, pictureCaption } from "./pictureCaption";
 import Screen from "./Screen.svelte";
-import * as overlay from "./screenOverlay";
 import { settling } from "./settle";
 import { TheirSeeks } from "./theirSeeks";
 
@@ -138,26 +135,12 @@ export function bridge(
   };
   window.addEventListener("message", listener);
 
-  // Our captions, drawn over our picture (under their frame, as it is): the
-  // cue at the player's time, again whenever it, the box or full screen changes.
-  // Read again as the VOD changes (captions.svelte.ts): a VOD just added gets
-  // its transcript (so its captions) after it opens.
-  const watchingCaptions = captions.watch(vod.id);
-  let drawn = "";
-  const caption = () => {
-    if (stopped) return;
-    const r = host.getBoundingClientRect();
-    const fullscreen = !!host.closest(".fullscreen");
-    const text = prefs.captions && r.width && r.height ? (cueAt(captions.of(vod.id), at)?.text ?? null) : null;
-    const key = JSON.stringify([text, r.width, r.height, fullscreen, controlsCover]);
-    if (key === drawn) return;
-    drawn = key;
-    overlay.show(text ? overlay.caption(text, r.width, r.height, fullscreen, controlsCover) : null);
-  };
+  // Our captions, over our picture (under their frame, as it is).
+  const caption = pictureCaption(vod.id);
   let tick = requestAnimationFrame(function each() {
     // Their frame gone (the page moved on while it was still loading): so is this.
     if (!frame.isConnected) return stop();
-    caption();
+    caption.show(at, boxOf(host), { clear: controlsCover });
     tick = requestAnimationFrame(each);
   });
 
@@ -179,10 +162,9 @@ export function bridge(
     stopped = true;
     playOrPause.stop();
     cancelAnimationFrame(tick);
-    overlay.show(null);
+    caption.stop();
     window.removeEventListener("message", listener);
     void told.then((unlisten) => unlisten());
-    watchingCaptions();
     unmount(screen);
     host.remove();
     session.close();

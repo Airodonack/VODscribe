@@ -1,14 +1,14 @@
 // Each VOD's captions: its transcript's lines as cues (vods.rs `captions`),
 // for every player that shows them. Player.svelte's captions button and the
-// strip under a site's player, NativePlayer's and LocalPlayer's over a file's
-// picture and embedBridge.ts's over a site's read them here, so a VOD is read once
-// for all of them. Read while a player `watch`es the VOD, and again whenever
-// the app says it changed ("vod": a stretch transcribed, a transcript
-// imported) and as it's transcribed, in the steps its transcript reads the
-// new lines (stretches.ts `lineStep`), one read at a time and the newest
-// winning (latest.ts): an answer read before a change never replaces one read
-// after it. While captions are off only the first line is read, which says
-// there are some; all of them, as they're turned on.
+// strip under a site's player, LocalPlayer's over a file's picture and
+// pictureCaption.ts's over the app's own player's read them here, so a VOD
+// is read once for all of them. Read while a player `watch`es the VOD, and
+// again whenever the app says it changed ("vod": a stretch transcribed, a
+// transcript imported) and as it's transcribed, in the steps its transcript
+// reads the new lines (stretches.ts `lineStep`), one read at a time and the
+// newest winning (latest.ts): an answer read before a change never replaces
+// one read after it. While captions are off only the first line is read, which
+// says there are some; all of them, as they're turned on.
 
 import { SvelteMap } from "svelte/reactivity";
 import { api, events, type Cue } from "./api";
