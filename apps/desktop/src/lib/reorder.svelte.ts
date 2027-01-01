@@ -11,6 +11,7 @@
 
 import { flip } from "svelte/animate";
 import { tick } from "svelte";
+import { edgeStep } from "./edgeScroll";
 import { lessMotion } from "./motion";
 
 interface Drag {
@@ -25,8 +26,6 @@ interface Drag {
 const GLIDE = 150;
 /** Pointer travel before a press counts as a drag rather than a click. */
 const THRESHOLD = 4;
-/** Distance from the list's edge at which dragging scrolls it. */
-const EDGE = 36;
 
 export class Reorder {
   /** The scrolling list element (`bind:this`). */
@@ -118,8 +117,7 @@ export class Reorder {
       if (!order.includes(drag.id) || !self) return end();
 
       const box = list.getBoundingClientRect();
-      if (pointerY < box.top + EDGE) list.scrollTop -= Math.ceil((box.top + EDGE - pointerY) / 4);
-      else if (pointerY > box.bottom - EDGE) list.scrollTop += Math.ceil((pointerY - box.bottom + EDGE) / 4);
+      list.scrollTop += edgeStep(pointerY, box.top, box.bottom);
 
       // The pointer in the list's content coordinates.
       const y = pointerY - box.top + list.scrollTop;

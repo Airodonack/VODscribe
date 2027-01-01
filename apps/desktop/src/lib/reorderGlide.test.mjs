@@ -12,7 +12,7 @@ import { readFile } from "node:fs/promises";
 import { compileModule } from ${JSON.stringify(import.meta.resolve("svelte/compiler"))};
 export async function resolve(specifier, context, next) {
   if (specifier === "svelte/animate") return { url: "test-fake:animate", shortCircuit: true };
-  return next(specifier === "./motion" ? "./motion.ts" : specifier, context);
+  return next(["./motion", "./edgeScroll"].includes(specifier) ? specifier + ".ts" : specifier, context);
 }
 export async function load(url, context, next) {
   if (url === "test-fake:animate")

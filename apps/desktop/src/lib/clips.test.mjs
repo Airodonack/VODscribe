@@ -93,6 +93,9 @@ Object.assign(globalThis, {
   matchMedia: () => ({ matches: false }),
   innerWidth: 1000,
   innerHeight: 800,
+  // (No frame ever comes: nothing here scrolls.)
+  requestAnimationFrame: () => 0,
+  cancelAnimationFrame() {},
   document: {
     createElement: element,
     body: { appendChild() {}, classList: { add() {}, remove() {} } },

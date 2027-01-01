@@ -7,7 +7,7 @@ import { test } from "node:test";
 import { sharedRule } from "./sharedRule.mjs";
 
 // dragout.ts's imports from the app are the fakes below, each kept on
-// globalThis.fake for the test to read; pressToDrag and resting are the .ts files they are.
+// globalThis.fake for the test to read; pressToDrag, resting and edgeScroll are the .ts files they are.
 const fakes = {
   "./api": `export const api = globalThis.fake.api;
     export const events = {
@@ -38,7 +38,7 @@ const fakes = ${JSON.stringify(fakes)};
 export async function resolve(specifier, context, next) {
   if (context.parentURL?.endsWith("/dragout.ts") && fakes[specifier])
     return { url: "data:text/javascript," + encodeURIComponent(fakes[specifier]), shortCircuit: true };
-  if (["./pressToDrag", "./resting"].includes(specifier) && context.parentURL?.endsWith("/dragout.ts"))
+  if (["./pressToDrag", "./resting", "./edgeScroll"].includes(specifier) && context.parentURL?.endsWith("/dragout.ts"))
     return next(specifier + ".ts", context);
   if (specifier === "./motion") return next("./motion.ts", context);
   return next(specifier, context);
@@ -72,6 +72,10 @@ const element = () => ({
 });
 /** What's under the pointer: an edit's row, or nothing. @type {unknown} */
 let under = null;
+/** The library's list, if the page has one. @type {unknown} */
+let rows = null;
+/** The page's next frame, if one's asked for: run by the test. @type {(() => void) | null} */
+let nextFrame = null;
 /** @param {number} id */
 const editRow = (id) => ({
   /** @param {string} s */
@@ -269,13 +273,17 @@ Object.assign(globalThis, {
   matchMedia: () => ({ matches: less }),
   innerWidth: 1000,
   innerHeight: 800,
+  /** @param {() => void} f */
+  requestAnimationFrame: (f) => ((nextFrame = f), 1),
+  cancelAnimationFrame: () => (nextFrame = null),
   getComputedStyle: () => ({ getPropertyValue: () => "" }),
   document: {
     createElement: element,
     body: { appendChild() {}, classList: bodyClasses },
     documentElement: {},
     elementFromPoint: () => under,
-    querySelector: () => null,
+    /** @param {string} selector */
+    querySelector: (selector) => (selector === ".library-list" ? rows : null),
   },
 });
 const {
@@ -343,6 +351,7 @@ function reset() {
   fake.clips.error = null;
   fake.clips.list = [];
   under = null;
+  rows = null;
 }
 
 test("let go where the page didn't see it, back with no button held: the carry is over, a later click drops nothing", async () => {
@@ -383,6 +392,26 @@ test("a pointer cancelled mid-carry ends it, as a press ends", async () => {
   send({ type: "pointercancel", buttons: 0 });
   assert.equal(fake.clips.carrying, null);
   await done;
+});
+
+// dragout.ts: "Held near the top or bottom of that list, it scrolls."
+test("held still near the bottom of the library's list, it scrolls, and the edit then under the pointer is the one lit", async () => {
+  reset();
+  const list = { scrollTop: 0, getBoundingClientRect: () => ({ left: 0, right: 300, top: 100, bottom: 500 }) };
+  rows = list;
+  const done = carried(5);
+  under = editRow(7);
+  move(150, 490);
+  assert.equal(fake.edits.dropTarget, 7);
+  under = editRow(8);
+  nextFrame?.();
+  assert.ok(list.scrollTop > 0, "not scrolled");
+  assert.equal(fake.edits.dropTarget, 8, "the row lit is the one that was there before");
+  up(150, 490);
+  await done;
+  assert.equal(nextFrame, null, "goes on scrolling once dropped");
+  assert.equal(fake.added.length, 1);
+  assert.deepEqual(fake.added[0].slice(0, 2), ["addRange", 8]);
 });
 
 test("a long stretch of a site's VOD is made with no question at the edge", async () => {
@@ -2029,4 +2058,24 @@ test("let go with an edit still opening, and another opened by hand meanwhile: n
     await tick();
     assert.deepEqual([fake.added, opens.back], [[], []]);
   }
+});
+
+test("held near the end of the library's list as it scrolls, no row passing under it opens; the one it stops on does", async () => {
+  resetOpens();
+  const list = { scrollTop: 0, getBoundingClientRect: () => ({ left: 0, right: 300, top: 100, bottom: 500 }) };
+  rows = list;
+  const done = carried(5);
+  under = editRow(7);
+  move(150, 490);
+  for (let i = 0; i < 12; i++) {
+    if (i === 6) under = editRow(8);
+    nextFrame?.();
+    await new Promise((r) => setTimeout(r, 25));
+  }
+  assert.deepEqual(opens.asked, [], "opened one passing");
+  await rested();
+  assert.deepEqual(opens.asked, [8]);
+  up(150, 490);
+  await done;
+  assert.equal(nextFrame, null);
 });

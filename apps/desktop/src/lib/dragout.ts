@@ -6,11 +6,12 @@
 // on the clip bar (kept as a clip), on an edit's row in the library's list
 // (a copy of the stretch put at the end of that edit; no clip), or on "Make
 // new edit" atop the list (an edit made with it); dropped anywhere else,
-// nothing happens. Resting on an edit's row (resting.ts) opens that edit
-// under it (`opensEdits`), to drop it on its timeline or its clip bar; let go
-// on nothing, or called off (Escape), what was open before is back; dropped
-// in another edit, that one opens. The document it came from is closed by
-// then, so what's made of it is asked of that document, not of the one shown.
+// nothing happens. Held near the top or bottom of that list, it scrolls.
+// Resting on an edit's row (resting.ts) opens that edit under it
+// (`opensEdits`), to drop it on its timeline or its clip bar; let go on
+// nothing, or called off (Escape), what was open before is back; dropped in
+// another edit, that one opens. The document it came from is closed by then,
+// so what's made of it is asked of that document, not of the one shown.
 // Taken past the window's edge, it becomes the system's drag of the clip's
 // file, into a video editor or a folder: a clip without a pill,
 // forgotten once the drag's over (the file is the other app's then), seen
@@ -59,6 +60,7 @@ import { lessMotion } from "./motion";
 import { formatTime, playsFromFile } from "./platform";
 import { toast } from "./toasts.svelte";
 import { DRAG_SLOP, holds } from "./pressToDrag";
+import { scrollAtEdges } from "./edgeScroll";
 import { resting } from "./resting";
 
 /** How long a press is held before it picks the clip up. */
@@ -918,6 +920,18 @@ function carryWith(p: Payload): Promise<void> {
         else void goBack?.();
       });
     };
+    // The library's list scrolls while the pointer's held near its top or
+    // bottom, so any edit in it can be dropped on. What's under the pointer
+    // then changes with no move of it: a move as well, so a row passing by
+    // opens nothing, only the one it stops on.
+    const stopScrolling = scrollAtEdges(
+      () => document.querySelector<HTMLElement>(".library-list"),
+      () => pointer,
+      () => {
+        rest.leave();
+        look(performance.now());
+      },
+    );
     // Made ahead for the system's drag, where its footage is here, rather
     // than once it's out of the window.
     const { files } = p;
@@ -929,6 +943,7 @@ function carryWith(p: Payload): Promise<void> {
     const finish = () => {
       over = true;
       rest.leave();
+      stopScrolling();
       // Made ahead for a drag out that didn't come: they go.
       void early?.then(forgetAll);
       early = null;
@@ -987,6 +1002,7 @@ function carryWith(p: Payload): Promise<void> {
       if (opening && under() === NOWHERE) {
         landing = true;
         rest.leave();
+        stopScrolling();
         void opening.then(() => {
           // Called off (Escape) meanwhile, or another edit or a VOD opened by hand: it isn't dropped there.
           if (over) return;
@@ -1041,6 +1057,7 @@ function carryWith(p: Payload): Promise<void> {
       }
       leaving = true;
       rest.leave();
+      stopScrolling();
       const ahead = early;
       early = null;
       if (!files) return finish();
