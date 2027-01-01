@@ -35,7 +35,9 @@ fn ask(addr: std::net::SocketAddr, request: &str) -> TcpStream {
 /// timeout a server waiting on the request would take), to the
 /// connection's end.
 fn answer_to(mut stream: &TcpStream) -> String {
-    stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+    // (macOS refuses it on a connection the server has closed already with the
+    // request unread, as `refuse` does: there's nothing to wait for then.)
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
     let mut out = Vec::new();
     let _ = stream.read_to_end(&mut out);
     String::from_utf8_lossy(&out).into_owned()
