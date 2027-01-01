@@ -233,6 +233,34 @@ fn a_write_waits_half_a_minute_for_one_whose_disk_doesnt_answer() {
     assert_eq!(library.db.edits(Default::default()).unwrap().len(), 1);
 }
 
+/// What each opening of a VOD says of it, known since the first, is no write:
+/// it doesn't wait for a library whose disk doesn't answer (db.rs `changes`:
+/// "A read never waits"). What's new is kept as before.
+#[test]
+fn a_length_and_a_rate_already_known_wait_for_no_disk() {
+    let library = Library::new();
+    let db = &library.db;
+    let vod = db.add_vod(&info("a")).unwrap().0.id;
+    let (rate, other) = (Some(Rate::new(30000, 1001)), Some(Rate::new(60, 1)));
+    let length = || db.vod(vod).unwrap().unwrap().info.duration.unwrap();
+    let longer = length() + 1.0;
+    assert!(db.lengthen(vod, Some(longer)).unwrap());
+    db.set_rate(vod, rate).unwrap();
+    let stalled = Stalled::at(&library.paths);
+    for known in [Some(longer), Some(longer - 0.5), None] {
+        assert!(!db.lengthen(vod, known).unwrap(), "{known:?}");
+    }
+    db.set_rate(vod, rate).unwrap();
+    assert_eq!(stalled.waited(), Duration::ZERO);
+    drop(stalled);
+    assert_eq!((length(), db.rate(vod).unwrap()), (longer, rate));
+    assert!(db.lengthen(vod, Some(longer + 1.0)).unwrap());
+    for now in [other, None] {
+        db.set_rate(vod, now).unwrap();
+        assert_eq!((length(), db.rate(vod).unwrap()), (longer + 1.0, now));
+    }
+}
+
 /// A quit waits five seconds for a write whose disk doesn't answer, not as
 /// long as a job's write does (db.rs `stop_writes`: "Someone waits for the
 /// app to end"). Where it isn't quitting after all (Delete all VODscribe

@@ -2955,13 +2955,24 @@ impl Db {
         Ok(row.and_then(|(num, den)| Some(Rate::new(num?, den?))).filter(|r| r.num > 0 && r.den > 0))
     }
 
-    /// Records VOD `id`'s frame rate, as read from its video (None: sound alone).
+    /// Records VOD `id`'s frame rate, as read from its video (None: sound
+    /// alone). Already known, as at each opening but the first, nothing is
+    /// written (`changes`).
     pub fn set_rate(&self, id: i64, rate: Option<Rate>) -> Result<()> {
-        self.conn.execute(
-            "UPDATE vods SET fps_num = ?2, fps_den = ?3 WHERE id = ?1",
-            params![id, rate.map(|r| r.num), rate.map(|r| r.den)],
-        )?;
+        let known = params![id, rate.map(|r| r.num), rate.map(|r| r.den)];
+        if self.changes("id = ?1 AND (fps_num IS NOT ?2 OR fps_den IS NOT ?3)", known)? {
+            self.conn.execute("UPDATE vods SET fps_num = ?2, fps_den = ?3 WHERE id = ?1", known)?;
+        }
         Ok(())
+    }
+
+    /// Whether there's a VOD `like` this. Asked before a change that mostly
+    /// has nothing to change: an UPDATE that changes nothing waits its turn to
+    /// write all the same, up to `TURN` on a disk that doesn't answer, with
+    /// whoever has the library locked behind it. A read never waits.
+    fn changes(&self, like: &str, values: &[&dyn rusqlite::ToSql]) -> Result<bool> {
+        let sql = format!("SELECT EXISTS (SELECT 1 FROM vods WHERE {like})");
+        Ok(self.conn.query_row(&sql, values, |r| r.get(0))?)
     }
 
     /// Records how long VOD `id` is, whose length wasn't known, as its file
@@ -3050,14 +3061,12 @@ impl Db {
     /// second or so short, and what's past it can't be marked or clipped.
     /// Never shorter. Not for a VOD that's a file on this computer, whose
     /// length is that file's, nor a kept stretch, which is as long as was
-    /// asked for (`add_realized`). Whether it changed.
+    /// asked for (`add_realized`). Whether it changed; each opening asks, and
+    /// mostly nothing does (`changes`).
     pub fn lengthen(&self, id: i64, seconds: Option<f64>) -> Result<bool> {
-        let changed = self.conn.execute(
-            "UPDATE vods SET duration = ?2
-             WHERE id = ?1 AND ?2 > coalesce(duration, 0) AND platform NOT IN ('local', 'realized')",
-            params![id, seconds],
-        )?;
-        Ok(changed > 0)
+        let longer = "id = ?1 AND ?2 > coalesce(duration, 0) AND platform NOT IN ('local', 'realized')";
+        let sql = format!("UPDATE vods SET duration = ?2 WHERE {longer}");
+        Ok(self.changes(longer, params![id, seconds])? && self.conn.execute(&sql, params![id, seconds])? > 0)
     }
 
     /// VODs an older version gave a length of 0 have none (`add_vod`).
