@@ -60,6 +60,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - VODscriptions stop at the VOD's end. Chapters, highlights and lines past it were listed, and played nothing.
   - Quitting leaves no empty files. On a Mac, a clip dropped in a folder and still being made left one if you quit.
   - VODs keep trying for their pictures. One its site refused once, or an older one when you were offline, never got its picture.
+  - Files that won't open say why. One you may not read, or still being recorded or copied, was said to have no picture and no sound.
   - Setup finishes on Windows. The GPU add-on or the speech model could fail at the very end with "Access is denied".
   - Updates ask again once downloaded. A render begun while one downloaded was interrupted without a word.
   - Updates are offered without a library. If yours won't open, needs a newer version or isn't set up yet, that screen has them too.

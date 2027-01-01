@@ -1064,13 +1064,13 @@ fn an_mp4_with_its_index_in_front_cut_short() {
 
 /// An MP4 whose index (at its end) was cut off can't be read at all: the
 /// probe says so, and it isn't opened.
-/// A file with neither a picture nor sound to be read is refused, saying
-/// so (decode.rs `probe`: "has no picture and no sound").
+/// It's said as the library says it (core local.rs `nothing_found`: "can't be
+/// read. It may be damaged, or still being recorded or copied").
 #[test]
 fn an_mp4_cut_before_its_index() {
     let Some(path) = file_or_skip(Kind::TruncatedNoIndex) else { return };
     let refused = decode::probe(ffmpeg(), &path).expect_err("refused");
-    assert!(refused.to_string().contains("has no picture and no sound"), "{refused:#}");
+    assert!(refused.to_string().contains("can't be read. It may be damaged"), "{refused:#}");
     assert!(Player::open_file(ffmpeg(), &path).is_err());
 }
 

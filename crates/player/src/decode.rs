@@ -34,7 +34,7 @@ pub struct Info {
 pub fn probe(ffmpeg: &Path, path: &Path) -> Result<Info> {
     let media = local::media(ffmpeg, path)?;
     if media.picture.is_none() && !media.audio {
-        bail!("{} has no picture and no sound.", tools::shown(path));
+        bail!(local::why_nothing(ffmpeg, path)?);
     }
     Ok(Info { picture: media.picture, audio: media.audio, duration: media.duration })
 }

@@ -71,6 +71,34 @@ impl std::error::Error for Unreadable {}
 const NOTHING_IN_IT: &[&str] =
     &["Input #0", "Invalid data found", "File ended prematurely", "End of file", "Format not on whitelist"];
 
+/// Why `name`, a file ffmpeg found no picture and no sound in, can't be used,
+/// by what ffmpeg said of it (`details`): it read it and there's none, it's
+/// no media as it is, or it couldn't be read, with why.
+fn nothing_found(name: &str, details: &str) -> String {
+    if details.contains("Input #0") {
+        return format!("{name} has no picture and no sound.");
+    }
+    if NOTHING_IN_IT.iter().any(|said| details.contains(said)) {
+        return format!("{name} can't be read. It may be damaged, or still being recorded or copied.");
+    }
+    let last = details.trim().lines().last().unwrap_or_default();
+    match last.rsplit_once(": ").map_or(last, |(_, why)| why).trim_end_matches('.') {
+        "" => format!("{name} can't be opened."),
+        why => format!("{name} can't be opened: {why}."),
+    }
+}
+
+/// `nothing_found` of `path`, which `media` found no picture and no sound in.
+pub fn why_nothing(ffmpeg: &Path, path: &Path) -> Result<String> {
+    let mut cmd = tools::command(ffmpeg);
+    tools::ffmpeg_allow(&mut cmd, tools::FFMPEG_AUDIO)
+        .args(["-hide_banner", "-nostdin", "-i"])
+        .arg(path)
+        .stdin(Stdio::null());
+    let out = tools::output(&mut cmd).context("run ffmpeg")?;
+    Ok(nothing_found(&tools::shown(path), &String::from_utf8_lossy(&out.stderr)))
+}
+
 /// Network shares and device paths (\\server\share, \\?\UNC\, \\.\): opening
 /// one can make Windows sign in to someone else's server with the user's credentials.
 /// Windows reads either slash in each place (\/server/share), and \??\ as \\?\.
@@ -130,7 +158,7 @@ pub fn probe(ffmpeg: &Path, path: &Path, cancel: &AtomicBool) -> Result<VodInfo>
     let details = String::from_utf8_lossy(&out.stderr);
     let streams = parse_streams(&details);
     if !streams.audio && !streams.picture {
-        let nothing = format!("{name} has no picture and no sound.");
+        let nothing = nothing_found(&name, &details);
         if NOTHING_IN_IT.iter().any(|said| details.contains(said)) {
             return Err(Unreadable(nothing).into());
         }

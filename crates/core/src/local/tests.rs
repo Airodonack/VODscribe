@@ -305,7 +305,30 @@ fn a_file_ffmpeg_cannot_read_is_refused_not_added_as_silence() {
     let broken = pc.dir.join("broken.mp4");
     fs::write(&broken, b"not a video at all").unwrap();
     let message = refusal(pc.probe(&broken));
-    assert!(message.contains("broken.mp4 has no picture and no sound."), "{message}");
+    let says = "broken.mp4 can't be read. It may be damaged, or still being recorded or copied.";
+    assert!(message.contains(says), "{message}");
+}
+
+/// A file ffmpeg couldn't open is said to be so, with why, not that there's
+/// nothing in it (core local.rs, `nothing_found`: "it couldn't be read, with
+/// why").
+#[test]
+fn a_file_that_cant_be_opened_just_now_says_why() {
+    let pc = Computer::new("local-not-opened");
+    let video = pc.file("clip.mp4", &Media::video(2.0));
+    for (says, message) in [
+        ("[in#0 @ 0x55] Error opening input: Permission denied\n", "clip.mp4 can't be opened: Permission denied."),
+        ("/videos/clip.mp4: Input/output error\n", "clip.mp4 can't be opened: Input/output error."),
+        ("", "clip.mp4 can't be opened."),
+    ] {
+        let ffmpeg = crate::testkit::tools::fake(pc.dir.join("ill/ffmpeg"), move |run| {
+            run.err(says);
+            1
+        });
+        let refused = probe(ffmpeg.path(), &video, &AtomicBool::new(false)).expect_err("refused");
+        assert_eq!(refused.to_string(), message);
+        assert!(why_nothing(ffmpeg.path(), &video).unwrap().ends_with(message), "the player's words");
+    }
 }
 
 /// "refusing anything with neither a picture nor sound" (core local.rs,
@@ -1423,7 +1446,7 @@ fn the_real_ffmpegs_details_read_as_the_fakes_do() {
     fs::write(&empty, b"").unwrap();
     for file in [&broken, &cut, &empty] {
         let refused = probe(&ffmpeg, file, &AtomicBool::new(false)).expect_err("refused");
-        assert!(refused.to_string().contains("has no picture and no sound"), "{refused:#}");
+        assert!(refused.to_string().contains("can't be read. It may be damaged"), "{refused:#}");
         assert!(refused.is::<Unreadable>(), "{} might be read another time", file.display());
         let found = codecs_until(&ffmpeg, file, &AtomicBool::new(false)).unwrap();
         assert!(found.video.is_none() && found.audio.is_none(), "{}: {found:?}", file.display());
