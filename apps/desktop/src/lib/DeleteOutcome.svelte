@@ -41,6 +41,7 @@
   }
 
   async function done() {
+    if (trying) return;
     open = false;
     await api.eraseSeen().catch(() => {});
     outcome = null;
@@ -92,7 +93,7 @@
       <div class="buttons">
         <span class="muted" role="status">{status}</span>
         {#if outcome.left.length}<button onclick={again} aria-disabled={trying}>Try again</button>{/if}
-        <button class="primary" onclick={done} disabled={trying}>Done</button>
+        <button class="primary" onclick={done} aria-disabled={trying}>Done</button>
       </div>
     </div>
   </Modal>
