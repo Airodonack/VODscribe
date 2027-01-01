@@ -4,6 +4,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
 
 ## 0.7.5 (unreleased)
 
+- Remove says what stays and goes. Of a file you added, its second button now says it deletes the transcript, as the file always stays.
 - Fixes:
   - A VOD you add is selected. It opened, but Ctrl+click (⌘-click) on others could leave it out of what Remove takes.
   - The frame counter runs while stepping. It stood still until you let go of , or . held down.

@@ -12,7 +12,7 @@ const fakes = {
   "@tauri-apps/plugin-clipboard-manager": `export const writeText = () => {};`,
   "@tauri-apps/plugin-opener": `export const openUrl = () => {};`,
   "./ask": `export const ask = () => {}, choose = () => {};`,
-  "./removal.svelte": `export const DELETE = "", REMOVE = "", removeVod = () => {};`,
+  "./removal.svelte": `export const DELETE = "", DELETE_TRANSCRIPT = "", REMOVE = "", removeVod = () => {};`,
   "./selection.svelte": `export const count = () => "", snippets = { keep() {} };`,
   "./clips.svelte": `export const clips = { carryingAny: false, reload() {} };`,
   "./cuts.svelte": `export const cuts = {};`,

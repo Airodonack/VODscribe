@@ -319,7 +319,7 @@ fn clip_of_a_removed_vod(app: &TestApp, anyway: bool) -> Clip {
 }
 
 /// A clip on an edit's clip bar whose VOD was deleted without keeping what
-/// it uses (Delete anyway): changed, it's refused and keeps its file.
+/// it uses (Remove anyway): changed, it's refused and keeps its file.
 #[test]
 fn a_clip_of_a_vod_deleted_anyway_keeps_its_file() {
     let app = TestApp::new();

@@ -519,6 +519,25 @@ fn removing_with_its_video_keeps_only_the_stretches_edits_use_as_videos_of_their
     assert!(app.db().vod(vod.id).unwrap().is_none(), "the rest of it is still there");
 }
 
+/// A file the user added, removed the same way, stays where it is, as it was:
+/// what goes is its transcript, all but the lines of the stretch an edit uses
+/// (src/lib/removal.svelte.ts `DELETE_TRANSCRIPT`).
+#[test]
+fn a_file_the_user_added_stays_as_its_transcript_is_deleted() {
+    let app = TestApp::new();
+    let vod = app.add_video_file("Day 3.mp4", 60.0);
+    app.says(vod.id, 12.0, "The Eagle has landed");
+    app.says(vod.id, 42.0, "That's one small step");
+    let (edit, _) = an_edit(&app, vod.id, 40.0, 50.0);
+    let file = PathBuf::from(vod.source_path.as_ref().unwrap());
+    let before = std::fs::read(&file).unwrap();
+    assert_eq!(remove_with_video(&app, vod.id), Value::Null);
+    assert!(std::fs::read(&file).unwrap() == before, "the user's file isn't as it was");
+    assert!(app.db().vod(vod.id).unwrap().is_none(), "its transcript is still there");
+    let pieces = pieces(&app, edit);
+    assert_eq!(transcript(&app, pieces[0]["vod_id"].as_i64().unwrap()), ["That's one small step"]);
+}
+
 /// A power cut just after a VOD is removed with its video leaves the stretch
 /// an edit uses whole: the VOD's files go only once it's on the disk (vods.rs
 /// `realize`).

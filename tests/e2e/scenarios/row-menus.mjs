@@ -96,10 +96,13 @@ export default {
     await until("Remove to ask", async () => (await app.asked()) === asked + 1, 10_000);
     const question = JSON.parse(await app.js(`return String(window.__e2e.asked.at(-1))`)).message;
     if (
-      !question.includes(`Remove “${vod.title}”?`) ||
-      !question.includes(
-        "transcript and its clips are erased from this computer, except clip files you dragged into other apps or showed in their folder. The file you added stays where it is.",
-      )
+      question !==
+      [
+        `Remove “${vod.title}”?`,
+        "",
+        "✓ Stays: the file you added, and clips you dragged into other apps or showed in their folder.",
+        "✕ Goes: its transcript, and its other clips.",
+      ].join("\n")
     )
       throw new Error(`Remove asked: ${question}`);
     if (!(await app.invoke("list_vods")).some((v) => v.id === vod.id)) throw new Error("Keep removed the VOD");

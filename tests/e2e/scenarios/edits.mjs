@@ -5,7 +5,7 @@
 // made with its Clip button, rendered to a file (E); a chapter added and moved since, its row saying so and
 // its transcript staying as it was scrolled and opened; all of it still there after a restart;
 // removing the VOD says its pieces stay in the edit (Keep: nothing goes;
-// Remove and delete the video: it leaves the library, and the stretches
+// Remove and delete the transcript: it leaves the library, and the stretches
 // the edit uses are kept as videos of their own, which it renders); then the edit
 // deleted, after asking, and with nothing using the VOD it's erased by the
 // next start (added again, it's a new one). An edit of it then, not
@@ -1131,21 +1131,25 @@ export default {
     await app.click('button[aria-label="Remove"]');
     const removing = await until(
       "Remove to ask",
-      () => app.js(`return window.__e2e.asked.length ? JSON.stringify(window.__e2e.asked.at(-1)) : null`),
+      () => app.js(`return window.__e2e.asked.length ? String(window.__e2e.asked.at(-1)) : null`),
       10_000,
     );
-    if (
-      !removing.includes(
-        "Its clips are deleted, except files you dragged into other apps or showed in their folder, and transcribing it stops.",
-      ) ||
-      !removing.includes(`Its pieces in “${NAME}” stay`)
-    )
-      throw new Error(`removing the VOD asked ${removing}, not naming the edit`);
+    // (A file the user added: never deleted, so its second button is of the transcript.)
+    const question = [
+      `Remove “${vod.title}”?`,
+      "",
+      `✓ Stays: its pieces in “${NAME}”, the file you added, and clips you dragged into other apps or showed in their folder.`,
+      "✕ Goes: its other clips, and any transcribing under way.",
+      "",
+      "Remove from the library keeps its video and transcript.",
+      "Remove and delete the transcript keeps only what the edit uses.",
+    ].join("\n");
+    if (JSON.parse(removing).message !== question) throw new Error(`removing the VOD asked ${removing}`);
     if ((await app.invoke("list_vods")).length !== 1) throw new Error(`answering "Keep" removed the VOD`);
 
-    // Removed, its video deleted: out of the library, and the stretches the
+    // Removed, its transcript deleted: out of the library, and the stretches the
     // edit uses kept as videos of their own ("realized"), which it renders from.
-    await app.answer("Remove and delete the video");
+    await app.answer("Remove and delete the transcript");
     await app.click('button[aria-label="Remove"]');
     await until("the VOD out of the list", async () => (await app.invoke("list_vods")).length === 0, MINUTE);
     const realized = pieces(await app.invoke("get_edit", { id: kept.id }));

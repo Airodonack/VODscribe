@@ -15,7 +15,7 @@ import { edits } from "./edits.svelte";
 import type { MenuItem } from "./Menu.svelte";
 import { openLink } from "./openLink";
 import { chaptersSaid, chaptersText, hasSitePlayer, siteName, watchUrl } from "./platform";
-import { DELETE, REMOVE, removeVod } from "./removal.svelte";
+import { REMOVE, removeVod } from "./removal.svelte";
 import { removeQuestion } from "./removeWords";
 import { onDisk } from "./stretches";
 import { toast } from "./toasts.svelte";
@@ -167,10 +167,11 @@ export async function confirmRemove(vods: Vod[], gone: Edit[]): Promise<{ delete
     )
     .catch((e) => (toast.error(`Couldn't tell what removing would take: ${e}`), null));
   if (!removal) return null;
-  const { text, keeps } = removeQuestion(vods, gone, removal);
-  if (!keeps) return (await ask(text, vods.length ? "Remove" : "Delete", "Keep")) ? { deleteVideo: false } : null;
-  const answer = await choose(text, REMOVE, DELETE, "Keep");
-  return answer ? { deleteVideo: answer === DELETE } : null;
+  const { text, deletes } = removeQuestion(vods, gone, removal);
+  if (deletes === null)
+    return (await ask(text, vods.length ? "Remove" : "Delete", "Keep")) ? { deleteVideo: false } : null;
+  const answer = await choose(text, REMOVE, deletes, "Keep");
+  return answer ? { deleteVideo: answer === deletes } : null;
 }
 
 /**

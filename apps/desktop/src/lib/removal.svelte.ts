@@ -19,9 +19,10 @@ export const removing = new SvelteSet<number>();
  *  minutes. */
 export const deletingVideo = new SvelteSet<number>();
 
-/** The two ways to remove a VOD that edits use. */
+/** The two ways to remove a VOD that edits use: the second by what it deletes, as a file the user added never is. */
 export const REMOVE = "Remove from the library";
 export const DELETE = "Remove and delete the video";
+export const DELETE_TRANSCRIPT = "Remove and delete the transcript";
 
 /** A sentence about the edits with VOD `vodId`'s clips, between `before` and `after`; empty if none. */
 export function inEdits(vodId: number, before: string, after: string): string {
@@ -54,12 +55,12 @@ export async function removeVod(vod: Vod, deleteVideo: boolean, onerror: (messag
       return;
     }
     const answer = await choose(
-      `The stretches of “${vod.title}”${inEdits(vod.id, " in ", "")} couldn't be kept: ${unkept.replace(/[^.!?]$/, "$&.")} Deleting the video anyway leaves gaps in them.`,
+      `The stretches of “${vod.title}”${inEdits(vod.id, " in ", "")} couldn't be kept: ${unkept.replace(/[^.!?]$/, "$&.")} Removing the VOD anyway leaves gaps in them.`,
       "Try again",
-      "Delete anyway",
+      "Remove anyway",
       "Keep the VOD",
     );
-    if (answer === "Delete anyway") anyway = true;
+    if (answer === "Remove anyway") anyway = true;
     else if (answer !== "Try again") {
       removing.delete(vod.id);
       return;

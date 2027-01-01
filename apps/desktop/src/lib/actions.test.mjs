@@ -25,6 +25,7 @@ const fakes = {
     };`,
   "./removal.svelte": `export const REMOVE = "Remove from the library";
     export const DELETE = "Remove and delete the video";
+    export const DELETE_TRANSCRIPT = "Remove and delete the transcript";
     export const removeVod = async (vod, video) => void globalThis.fake.removed.push((video ? "with its video " : "") + vod.id);`,
   "./selection.svelte": `export const count = (parts) => parts.filter(([n]) => n > 0).map(([n, one, many]) => n + " " + (n === 1 ? one : many)).join(" and ");`,
   "./toasts.svelte": `export const toast = {
@@ -172,6 +173,7 @@ test("an edit's menu shows its video, one from before a render that failed too",
 const KEEP = "Keep";
 const REMOVE = "Remove from the library";
 const DELETE = "Remove and delete the video";
+const DELETE_TRANSCRIPT = "Remove and delete the transcript";
 const BEST = { title: "Best of", edit: true };
 
 /** Edit `id`, rendered or not. @param {number} id @param {string} title @param {string | null} [file] */
@@ -196,20 +198,116 @@ async function asked(vods, gone, { users = {}, received = [], more = {} } = {}) 
 /** A file the user added. @param {number} id */
 const added = (id) => vod(id, { platform: "local", source_path: `/home/me/${id}.mp4` });
 
+const GIVEN = "clips you dragged into other apps or showed in their folder";
+const FILES = "files you dragged into other apps or showed in their folder";
+/** The question as its lines: an empty one between its parts. @param {string[]} lines */
+const said = (...lines) => lines.join("\n");
+
+test("Remove on a VOD an edit uses says what stays, what goes and what each way keeps", async () => {
+  fake.answer = DELETE;
+  assert.deepEqual(await asked([vod(1)], [], { users: { 1: [BEST] } }), [
+    said(
+      "Remove “VOD 1”?",
+      "",
+      `✓ Stays: its pieces in “Best of”, and ${GIVEN}.`,
+      "✕ Goes: its other clips, and any downloading or transcribing under way.",
+      "",
+      "Remove from the library keeps its video and transcript.",
+      "Remove and delete the video keeps only what the edit uses.",
+    ),
+    REMOVE,
+    DELETE,
+    KEEP,
+  ]);
+  assert.deepEqual(fake.removed, ["with its video 1"]);
+});
+
+// vods.rs `erase_source`: a file the user added is never deleted, its transcript is.
+test("of a file the user added, the second way deletes the transcript, not the video", async () => {
+  fake.answer = DELETE_TRANSCRIPT;
+  const users = { 1: [BEST], 2: [BEST] };
+  assert.deepEqual(await asked([added(1)], [], { users }), [
+    said(
+      "Remove “VOD 1”?",
+      "",
+      `✓ Stays: its pieces in “Best of”, the file you added, and ${GIVEN}.`,
+      "✕ Goes: its other clips, and any transcribing under way.",
+      "",
+      "Remove from the library keeps its video and transcript.",
+      "Remove and delete the transcript keeps only what the edit uses.",
+    ),
+    REMOVE,
+    DELETE_TRANSCRIPT,
+    KEEP,
+  ]);
+  assert.deepEqual(fake.removed, ["with its video 1"], "the second way is the same as for a site's VOD");
+  assert.deepEqual(await asked([added(1), added(2)], [], { users }), [
+    said(
+      "Remove 2 VODs?",
+      "",
+      `✓ Stays: their pieces in “Best of”, the files you added, and ${GIVEN}.`,
+      "✕ Goes: their other clips, and any transcribing under way.",
+      "",
+      "Remove from the library keeps their videos and transcripts.",
+      "Remove and delete the transcript keeps only what the edit uses.",
+    ),
+    REMOVE,
+    DELETE_TRANSCRIPT,
+    KEEP,
+  ]);
+});
+
+test("a video of the app's among those an edit uses is what the second way deletes", async () => {
+  const users = { 1: [BEST], 2: [BEST] };
+  const [received, , second] = await asked([added(1)], [], { users, received: [1] });
+  assert.equal(second, DELETE, "a file received from another app");
+  assert.match(received, /^✓ Stays: its pieces in “Best of”, and clips you dragged/m);
+  assert.match(received, /^Remove and delete the video keeps only what the edit uses\.$/m);
+  const [both, , its] = await asked([vod(1), added(2)], [], { users });
+  assert.equal(its, DELETE, "a site's VOD beside a file the user added");
+  assert.match(both, /^✓ Stays: their pieces in “Best of”, the file you added, and clips /m);
+});
+
 test("Removing several VODs, some in an edit, says which are erased whichever way it's answered", async () => {
   fake.pieces = { 1: [edit(5, "Best of")] };
   fake.answer = REMOVE;
   assert.deepEqual(await asked([vod(1), vod(2)], [], { users: { 1: [BEST] } }), [
-    "Remove 2 VODs? Their clips are deleted, except files you dragged into other apps or showed in their folder, " +
-      "and downloading or transcribing them stops. “VOD 1” has pieces in “Best of”, which stay. " +
-      "Remove from the library keeps its video and transcript. " +
-      "Remove and delete the video keeps only what the edit uses. " +
-      "Nothing uses “VOD 2”: its transcript and any downloaded audio or video are erased either way.",
+    said(
+      "Remove 2 VODs?",
+      "",
+      `✓ Stays: the pieces of “VOD 1” in “Best of”, and ${GIVEN}.`,
+      "✕ Goes: their other clips, any downloading or transcribing under way, and the transcript and any downloaded " +
+        "audio or video of “VOD 2”, which nothing uses.",
+      "",
+      "For “VOD 1”, Remove from the library keeps its video and transcript.",
+      "Remove and delete the video keeps only what the edit uses.",
+    ),
     REMOVE,
     DELETE,
     KEEP,
   ]);
   assert.deepEqual(fake.removed, ["1", "2"]);
+  const [text, , second] = await asked([added(1), added(2)], [], { users: { 1: [BEST] } });
+  assert.equal(
+    text,
+    said(
+      "Remove 2 VODs?",
+      "",
+      `✓ Stays: the pieces of “VOD 1” in “Best of”, the files you added, and ${GIVEN}.`,
+      "✕ Goes: their other clips, any transcribing under way, and the transcript of “VOD 2”, which nothing uses.",
+      "",
+      "For “VOD 1”, Remove from the library keeps its video and transcript.",
+      "Remove and delete the transcript keeps only what the edit uses.",
+    ),
+  );
+  assert.equal(second, DELETE_TRANSCRIPT);
+});
+
+test("the second way is named for the VODs it's about: one nothing uses goes either way", async () => {
+  const [text, , second] = await asked([added(1), vod(2)], [], { users: { 1: [BEST] } });
+  assert.equal(second, DELETE_TRANSCRIPT);
+  assert.match(text, /^For “VOD 1”, Remove from the library keeps its video and transcript\.$/m);
+  assert.match(text, /and the transcript and any downloaded audio or video of “VOD 2”, which nothing uses\.$/m);
 });
 
 test("a mixed pick's received videos are erased, and files added from this computer stay", async () => {
@@ -217,95 +315,153 @@ test("a mixed pick's received videos are erased, and files added from this compu
     users: { 1: [BEST], 5: [BEST, { title: "Highlights", edit: true }] },
     received: [3],
   });
-  assert.match(text, /“VOD 1” and “VOD 5” have pieces in “Best of” and “Highlights”, which stay\. /);
-  assert.match(text, /keeps their videos and transcripts\. .* keeps only what the edits use\. /);
-  assert.ok(
-    text.endsWith(
-      "Nothing uses “VOD 2”, “VOD 3” and “VOD 4”: their transcripts, any downloaded audio or video and the video " +
-        "received from another app are erased either way. The file you added stays where it is.",
-    ),
-    text,
-  );
-});
-
-test("a VOD only a clip in an edit's clip bar uses can be kept for it", async () => {
-  fake.answer = DELETE;
-  const [text, ...buttons] = await asked([vod(1)], [], { users: { 1: [BEST] } });
   assert.equal(
     text,
-    "Remove “VOD 1”? Its clips are deleted, except files you dragged into other apps or showed in their folder, and " +
-      "downloading or transcribing it stops. Its pieces in “Best of” stay. Remove from the library keeps its video and transcript. " +
-      "Remove and delete the video keeps only what the edit uses.",
+    said(
+      "Remove 5 VODs?",
+      "",
+      `✓ Stays: the pieces of “VOD 1” and “VOD 5” in “Best of” and “Highlights”, the file you added, and ${GIVEN}.`,
+      "✕ Goes: their other clips, any downloading or transcribing under way, and the transcripts, any downloaded audio " +
+        "or video and the received video of “VOD 2”, “VOD 3” and “VOD 4”, which nothing uses.",
+      "",
+      "For “VOD 1” and “VOD 5”, Remove from the library keeps their videos and transcripts.",
+      "Remove and delete the video keeps only what the edits use.",
+    ),
   );
-  assert.deepEqual(buttons, [REMOVE, DELETE, KEEP]);
-  assert.deepEqual(fake.removed, ["with its video 1"]);
-});
-
-test("a file added from this computer has only its transcription to stop", async () => {
-  const [text] = await asked([added(1)], [], { users: { 1: [BEST] } });
-  assert.match(text, /, and transcribing it stops\. /);
 });
 
 test("a VOD removed says what was kept of another for its clips alone", async () => {
   const [text] = await asked([vod(1)], [], { more: { kept: ["Day 1"] } });
-  assert.match(text, /What was kept of “Day 1” is erased too\./);
+  assert.match(text, /^✕ Goes: .*, and what was kept of “Day 1”\.$/m);
 });
 
 test("a VOD another VOD's clips use can be kept for them", async () => {
-  const users = [BEST, { title: "Day 2", edit: false }];
-  const [text] = await asked([vod(1)], [], { users: { 1: users } });
-  assert.match(text, /Its pieces in “Best of” and the clips of “Day 2” stay\. .* keeps only what they use\.$/);
+  const day2 = { title: "Day 2", edit: false };
+  const [text] = await asked([vod(1)], [], { users: { 1: [BEST, day2] } });
+  assert.match(text, /^✓ Stays: its pieces in “Best of” and the clips of “Day 2”, and clips you dragged /m);
+  assert.match(text, /^Remove and delete the video keeps only what the edit and the clips use\.$/m);
+  const [alone] = await asked([vod(1)], [], { users: { 1: [day2] } });
+  assert.match(alone, /^Remove and delete the video keeps only what the clips use\.$/m);
 });
 
 test("VODs nothing uses are erased, by what each is", async () => {
-  const except =
-    "are erased from this computer, except clip files you dragged into other apps or showed in their folder.";
   assert.deepEqual(await asked([vod(1)], []), [
-    `Remove “VOD 1”? Its transcript, its clips and any downloaded audio or video ${except}`,
+    said(
+      "Remove “VOD 1”?",
+      "",
+      `✓ Stays: ${GIVEN}.`,
+      "✕ Goes: its transcript, its other clips, and any downloaded audio or video.",
+    ),
     "Remove",
     KEEP,
   ]);
   const [received] = await asked([added(1)], [], { received: [1] });
-  assert.equal(received, `Remove “VOD 1”? Its transcript, its clips and the video received from another app ${except}`);
+  assert.equal(
+    received,
+    said(
+      "Remove “VOD 1”?",
+      "",
+      `✓ Stays: ${GIVEN}.`,
+      "✕ Goes: its transcript, its other clips, and the video received from another app.",
+    ),
+  );
   const [own] = await asked([added(1)], []);
-  assert.equal(own, `Remove “VOD 1”? Its transcript and its clips ${except} The file you added stays where it is.`);
+  assert.equal(
+    own,
+    said(
+      "Remove “VOD 1”?",
+      "",
+      `✓ Stays: the file you added, and ${GIVEN}.`,
+      "✕ Goes: its transcript, and its other clips.",
+    ),
+  );
   const [several] = await asked([vod(1), added(2), added(3)], []);
   assert.equal(
     several,
-    `Remove 3 VODs? The VODs' transcripts, their clips and any downloaded audio or video ${except} ` +
-      "The files you added stay where they are.",
+    said(
+      "Remove 3 VODs?",
+      "",
+      `✓ Stays: the files you added, and ${GIVEN}.`,
+      "✕ Goes: their transcripts, their other clips, and any downloaded audio or video.",
+    ),
   );
   assert.deepEqual(fake.removed, [], "removed without a yes");
 });
 
-test("deleting edits says what goes with them", async () => {
+test("deleting edits says what goes with them, and nothing of what they haven't", async () => {
   assert.deepEqual(await asked([], [edit(5, "Best of")]), ["Delete the edit “Best of”?", "Delete", KEEP]);
-  assert.equal((await asked([], [edit(5, "Best of", "/e.mp4")]))[0], "Delete the edit “Best of” and its video?");
+  assert.equal(
+    (await asked([], [edit(5, "Best of", "/e.mp4")]))[0],
+    said("Delete the edit “Best of”?", "", "✕ Goes: its video."),
+  );
   const more = { clips: 3, handed_out: true, kept: ["Day 1"] };
   assert.equal(
     (await asked([], [edit(5, "Best of", "/e.mp4")], { more }))[0],
-    "Delete the edit “Best of”, its video and the 3 clips in its clip bar? What was kept of “Day 1” is erased too. " +
-      "Files you dragged into other apps or showed in their folder stay.",
+    said(
+      "Delete the edit “Best of”?",
+      "",
+      `✓ Stays: ${FILES}.`,
+      "✕ Goes: what was kept of “Day 1”, its video, and the 3 clips in its clip bar, except those files.",
+    ),
   );
   assert.equal(
     (await asked([], [edit(5, "a", "/a.mp4"), edit(6, "b")], { more: { clips: 1 } }))[0],
-    "Delete 2 edits, their videos and the clip in their clip bars?",
+    said("Delete 2 edits?", "", "✕ Goes: their videos, and the clip in their clip bars."),
   );
+});
+
+test("VODs removed with edits say what goes of each", async () => {
   fake.answer = "Remove";
-  const [text] = await asked([vod(1)], [edit(5, "Best of", "/e.mp4")], { more: { clips: 1 } });
+  const gone = [edit(5, "Best of", "/e.mp4")];
   assert.equal(
-    text,
-    "Remove 1 VOD and 1 edit? The VOD's transcript, its clips and any downloaded audio or video are erased from this " +
-      "computer, except clip files you dragged into other apps or showed in their folder. The edit is deleted, with " +
-      "its video and the clip in its clip bar.",
+    (await asked([vod(1)], gone, { more: { clips: 1 } }))[0],
+    said(
+      "Remove 1 VOD and 1 edit?",
+      "",
+      `✓ Stays: ${GIVEN}.`,
+      "✕ Goes: the VOD's transcript, its other clips, any downloaded audio or video, the edit, its video, and the clip " +
+        "in its clip bar.",
+    ),
   );
   assert.deepEqual(fake.removed, ["edit 5", "1"]);
+  const more = { clips: 2, handed_out: true };
+  const users = { 1: [{ title: "Highlights", edit: true }] };
+  assert.equal(
+    (await asked([added(1)], gone, { users, more }))[0],
+    said(
+      "Remove 1 VOD and 1 edit?",
+      "",
+      `✓ Stays: the VOD's pieces in “Highlights”, the file you added, and ${FILES}.`,
+      "✕ Goes: the VOD's other clips, any transcribing under way, the edit, its video, and the 2 clips in its clip bar, " +
+        "except those files.",
+      "",
+      "Remove from the library keeps the VOD's video and transcript.",
+      "Remove and delete the transcript keeps only what “Highlights” uses.",
+    ),
+  );
+  assert.match(
+    (await asked([vod(1), added(2)], gone, { users }))[0],
+    /the transcript of “VOD 2”, which nothing else uses, the edit, and its video\.$/m,
+  );
 });
 
 test("a long pick names two of what it says and how many more", async () => {
   const vods = [1, 2, 3, 4, 5, 6].map((id) => vod(id));
   const [text] = await asked(vods, [], { users: { 1: [BEST], 2: [BEST] } });
-  assert.match(text, /“VOD 1” and “VOD 2” have .* Nothing uses “VOD 3”, “VOD 4” and 2 more: their transcripts /);
+  assert.match(text, /^✓ Stays: the pieces of “VOD 1” and “VOD 2” in “Best of”, and /m);
+  assert.match(
+    text,
+    /the transcripts and any downloaded audio or video of “VOD 3”, “VOD 4” and 2 more, which nothing /,
+  );
+});
+
+// removeWords.ts: the system's box shows plain text, so a sign's emoji form would be a picture in it.
+test("the question has its two signs, each once, and no picture in their place", async () => {
+  const [text] = await asked([added(1), vod(2)], [edit(5, "a", "/a.mp4")], {
+    users: { 1: [BEST] },
+    more: { clips: 2, handed_out: true, kept: ["Day 1"] },
+  });
+  assert.deepEqual(text.match(/[^\p{L}\p{N}\s“”.,?':]/gu), ["\u2713", "\u2715"]);
 });
 
 // removal.svelte.ts `removeVod`: "if that fails (offline, a full disk) nothing is removed yet and it asks again what to

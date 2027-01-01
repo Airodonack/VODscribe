@@ -130,9 +130,9 @@ test("a VOD whose stretches in edits can't be kept stays if the question is call
   assert.ok(!removing.has(7), "still shown being removed");
   assert.deepEqual(fake.asked, [
     [
-      "The stretches of “A talk” couldn't be kept: No space left on device. Deleting the video anyway leaves gaps in them.",
+      "The stretches of “A talk” couldn't be kept: No space left on device. Removing the VOD anyway leaves gaps in them.",
       "Try again",
-      "Delete anyway",
+      "Remove anyway",
       "Keep the VOD",
     ],
   ]);
