@@ -697,6 +697,9 @@ impl Finder {
             self.file(&file, library);
         }
         self.named(&paths.root, library, &crate::db::is_copy);
+        for dir in trashed(paths).iter().filter(|dir| name(dir).is_some_and(|n| is_id(n, vods))) {
+            self.named(dir, part.unwrap_or(Part::Videos), &number);
+        }
         self.named(&paths.thumbs(), library, &|n| picture(n, vods));
         self.named(&paths.peaks(), library, &|n| levels(n, vods));
         self.named(&paths.storyboards(), library, &|n| storyboard(n, vods));
@@ -801,6 +804,7 @@ impl Finder {
             paths.peaks(),
             paths.storyboards(),
             paths.clip_thumbs(),
+            paths.trash(),
             paths.cache(),
             old_emotes,
             paths.models(),
@@ -879,9 +883,10 @@ impl Finder {
 
 /// The app's own folders at `paths`, each before the one it's in. (Not the
 /// GPU add-on's, `addon_folders`.)
-fn own_folders(paths: &Paths) -> [PathBuf; 18] {
+fn own_folders(paths: &Paths) -> Vec<PathBuf> {
     let ([old_lists, old_emotes], _) = paths.before_cache();
-    [
+    let mut folders = trashed(paths);
+    folders.extend([
         paths.received_incoming(),
         paths.received_incoming_before(),
         paths.received(),
@@ -898,9 +903,19 @@ fn own_folders(paths: &Paths) -> [PathBuf; 18] {
         paths.cache(),
         old_lists,
         old_emotes,
+        paths.trash(),
         paths.models(),
         paths.bin(),
-    ]
+    ]);
+    folders
+}
+
+/// The folders, or links to one, that removed VODs' files are deleted from
+/// (`Paths::trashed`).
+fn trashed(paths: &Paths) -> Vec<PathBuf> {
+    let trash = paths.trash();
+    let dirs = if is_folder(&trash) { entries(&trash) } else { Vec::new() };
+    dirs.into_iter().filter(|dir| !is_file(dir) && name(dir).is_some_and(number)).collect()
 }
 
 /// Where the GPU add-on is put together, and where it is.

@@ -3,7 +3,7 @@
 
 use std::fs;
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
 use anyhow::Result;
@@ -48,7 +48,9 @@ pub fn fetch(url: &str, dir: &Path, id: i64) -> Result<Option<String>> {
 /// while writing goes now: nothing names it.
 pub fn save(dir: &Path, id: i64, ext: &str, bytes: &[u8]) -> Result<String> {
     fs::create_dir_all(dir)?;
-    delete(dir, |name| half_written(name, id));
+    for left in these(dir, |name| half_written(name, id)) {
+        let _ = fs::remove_file(left);
+    }
     // A fresh name each time, so the webview never shows a cached image for a
     // reused VOD id (SQLite can reuse the id of the last VOD removed).
     let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
@@ -62,20 +64,16 @@ pub fn save(dir: &Path, id: i64, ext: &str, bytes: &[u8]) -> Result<String> {
     Ok(name)
 }
 
-/// Deletes VOD `id`'s thumbnail, if any, and any half written.
-pub fn remove(dir: &Path, id: i64) {
+/// VOD `id`'s thumbnails in `dir`, by their names, and any half written.
+pub fn files(dir: &Path, id: i64) -> Vec<PathBuf> {
     let of = id.to_string();
-    delete(dir, |name| mime(name).is_some() && name.split(['-', '.']).next() == Some(&of) || half_written(name, id));
+    these(dir, |name| mime(name).is_some() && name.split(['-', '.']).next() == Some(&of) || half_written(name, id))
 }
 
-/// Deletes the files in `dir` whose name is one of `these`.
-fn delete(dir: &Path, these: impl Fn(&str) -> bool) {
-    let Ok(entries) = fs::read_dir(dir) else { return };
-    for entry in entries.flatten() {
-        if these(&entry.file_name().to_string_lossy()) {
-            let _ = fs::remove_file(entry.path());
-        }
-    }
+/// The files in `dir` whose name is one `which` picks.
+fn these(dir: &Path, which: impl Fn(&str) -> bool) -> Vec<PathBuf> {
+    let entries = fs::read_dir(dir).into_iter().flatten().flatten();
+    entries.filter(|e| which(&e.file_name().to_string_lossy())).map(|e| e.path()).collect()
 }
 
 /// Whether `name` is VOD `id`'s thumbnail being written (`save`):

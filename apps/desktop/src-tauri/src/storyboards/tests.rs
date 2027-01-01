@@ -622,7 +622,7 @@ fn removing_a_vod_takes_its_waiting_storyboard_out_and_the_others_go_on() {
     let app = TestApp::new();
     let (reading, vods, files) = one_under_way_two_waiting(&app);
     // The waiting queue is the last VOD opened, then the one before it.
-    remove(app.handle(), vods[1].id);
+    to_erase(app.handle(), vods[1].id);
     reading.open();
     eventually("the queue is done", || storyboards_idle(&app));
     assert!(made(&app.paths().source_storyboard(vods[0].id, &files[0]), &files[0]), "the one under way");
@@ -631,12 +631,12 @@ fn removing_a_vod_takes_its_waiting_storyboard_out_and_the_others_go_on() {
 }
 
 /// A VOD removed while its storyboard is made has the making stopped (the
-/// same doc: "stopping what's making them"), so no more of it is made.
+/// same doc: "told to stop"), so no more of it is made.
 #[test]
 fn removing_a_vod_stops_the_storyboard_being_made_of_it() {
     let app = TestApp::new();
     let (reading, vods, files) = one_under_way_two_waiting(&app);
-    remove(app.handle(), vods[0].id);
+    to_erase(app.handle(), vods[0].id);
     reading.open();
     eventually("the queue is done", || storyboards_idle(&app));
     assert_eq!(slots_made(&app, vods[0].id, &files[0]), 0, "the removed VOD's storyboard went on");

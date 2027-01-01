@@ -352,10 +352,12 @@ pub(crate) fn opened(app: &AppHandle, doc: Option<Doc>) {
     drop(thread);
 }
 
-/// Deletes VOD `id`'s storyboards (it's erased), stopping what's making them.
-pub(crate) fn remove(app: &AppHandle, id: i64) {
+/// VOD `id`'s storyboards, to go with it (it's erased), once what's making
+/// them is told to stop.
+pub(crate) fn to_erase(app: &AppHandle, id: i64) -> Vec<PathBuf> {
     app.state::<AppState>().storyboards.stop(id);
-    delete(&dir(app), |vod, _| vod == id);
+    let entries = std::fs::read_dir(dir(app)).into_iter().flatten().flatten();
+    entries.filter(|e| vod_of(&e.file_name().to_string_lossy()) == Some(id)).map(|e| e.path()).collect()
 }
 
 /// Deletes VOD `id`'s storyboards of files no longer here (its kept video

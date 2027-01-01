@@ -299,8 +299,8 @@ fn tidying_keeps_the_newest_within_the_cap() {
 
 /// Tidying takes a section out of use at once and leaves its deletion to the
 /// caller: found no more, its file is there under the name given back, which
-/// removing its VOD still deletes (footage.rs `tidy`: "Each is only renamed
-/// ... returns them, for the caller to delete").
+/// is still among its VOD's files, which go with it (footage.rs `tidy`: "Each
+/// is only renamed ... returns them, for the caller to delete"; `files`).
 #[test]
 fn tidying_takes_sections_out_of_use_for_the_caller_to_delete() {
     let dir = crate::TempDir::new("footage-tidy-aside");
@@ -310,8 +310,7 @@ fn tidying_takes_sections_out_of_use_for_the_caller_to_delete() {
     assert_eq!(gone, [dir.join(format!("{name}.part.gone"))]);
     assert!(gone[0].exists(), "deleted already");
     assert_eq!(sections(&dir, 7), []);
-    remove(&dir, 7);
-    assert!(!gone[0].exists());
+    assert_eq!(files(&dir, 7), gone);
 }
 
 /// Tidying never removes what an edit uses (footage.rs `tidy`: "never
@@ -336,7 +335,7 @@ fn tidying_keeps_what_edits_use_however_old() {
 /// (`kept_section`), which the app didn't put there"; `is_section`: "A version
 /// reads as a few milliseconds (`3-0-2.mkv`), and a date as that
 /// (`2024-10-15.mp4`) or as seconds (`24-12-2024.mp4`)"). Nor does removing
-/// the VOD such a name reads as (`remove`), and none of them is played as its
+/// the VOD such a name reads as (`files`), and none of them is played as its
 /// footage (`sections`).
 #[test]
 fn tidying_leaves_files_that_are_not_sections() {
@@ -367,7 +366,7 @@ fn tidying_leaves_files_that_are_not_sections() {
     }
     tidy(&dir, Duration::ZERO, 0, |_| false);
     for id in [1, 3, 7, 24, 555, 2024] {
-        remove(&dir, id);
+        files(&dir, id).iter().for_each(|file| fs::remove_file(file).unwrap());
     }
     let gone: Vec<_> = others.iter().filter(|n| !dir.join(n).exists()).collect();
     assert!(gone.is_empty(), "deleted: {gone:?}");
@@ -404,21 +403,18 @@ fn finding_a_section_marks_it_used_and_leaves_it_unchanged() {
     assert!(path.exists(), "used now, it's kept");
 }
 
-/// Removing a VOD deletes its sections, downloaded or not, and no other
-/// VOD's or file (footage.rs `remove`: "Deletes VOD `vod_id`'s sections in
-/// `dir` (it's removed), downloaded or not"; `section_of`).
+/// What goes with a removed VOD is its sections, downloaded or not, and no
+/// other VOD's or file (footage.rs `files`: "The files of VOD `vod_id`'s
+/// sections in `dir`, downloaded or not (it's removed)"; `section_of`).
 #[test]
-fn removing_a_vod_removes_its_sections_only() {
-    let dir = crate::TempDir::new("footage-remove");
+fn a_vods_sections_are_only_its_own() {
+    let dir = crate::TempDir::new("footage-files");
     for name in ["7-0-1000.mkv", "7-0-2000.part.mkv", "70-0-1000.mkv", "8-0-1000.mkv", "notes.txt"] {
         fs::write(dir.join(name), b"x").unwrap();
     }
-    remove(&dir, 7);
-    let left: Vec<bool> = ["7-0-1000.mkv", "7-0-2000.part.mkv", "70-0-1000.mkv", "8-0-1000.mkv", "notes.txt"]
-        .iter()
-        .map(|n| dir.join(n).exists())
-        .collect();
-    assert_eq!(left, [false, false, true, true, true]);
+    let mut own = files(&dir, 7);
+    own.sort();
+    assert_eq!(own, [dir.join("7-0-1000.mkv"), dir.join("7-0-2000.part.mkv")]);
     assert_eq!(section_of(Path::new("12-1500-90250.mkv")), Some((12, 1.5, 90.25)));
     assert_eq!(section_of(Path::new("notes.txt")), None);
 }

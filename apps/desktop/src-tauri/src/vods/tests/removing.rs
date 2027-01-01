@@ -368,6 +368,32 @@ fn an_erasure_erases_the_vods_files_footage_and_pictures() {
     let left: Vec<PathBuf> = files_of(removed.id).into_iter().filter(|f| f.exists()).collect();
     assert_eq!(left, Vec::<PathBuf>::new(), "its files stayed");
     assert!(files_of(other.id).iter().all(|f| f.is_file()), "another VOD's files went");
+    assert!(!paths.trash().exists(), "its files stayed in the trash");
+}
+
+/// An erasure that fails once the files are in the trash (the library can't
+/// be written, its disk full) leaves none of them there, whichever way the
+/// VOD was removed: it's then that the space is wanted (vods.rs
+/// `erase_source`: "failed or not (the disk full, say)"). The VOD is out of
+/// the list all the same, its row there to erase at the next start.
+#[test]
+fn an_erasure_that_fails_leaves_nothing_in_the_trash() {
+    for with_video in [false, true] {
+        let app = TestApp::new();
+        let vod = a_site_vod(&app);
+        let video = app.paths().source_video(vod.id, "mp4");
+        std::fs::create_dir_all(video.parent().unwrap()).unwrap();
+        std::fs::write(&video, b"made").unwrap();
+        app.db().set_media_path(vod.id, Some(&video.to_string_lossy())).unwrap();
+        let refuses = "CREATE TRIGGER full BEFORE DELETE ON vods BEGIN SELECT RAISE(ABORT, 'full'); END";
+        vodscribe_core::testkit::library::beside(&app.paths().db()).execute_batch(refuses).unwrap();
+        let answer = app.invoke("delete_vod", json!({ "id": vod.id, "deleteVideo": with_video }));
+        app.erasures_done();
+        assert_eq!(answer, Ok(json!(null)), "with its video: {with_video}");
+        assert!(app.db().vod(vod.id).unwrap().is_some_and(|v| !v.listed), "with its video: {with_video}");
+        assert!(!video.exists(), "with its video: {with_video}: its video stayed");
+        assert!(!app.paths().trash().exists(), "with its video: {with_video}: its video stayed in the trash");
+    }
 }
 
 /// What a removed VOD's chat and transcript said isn't left in the library's

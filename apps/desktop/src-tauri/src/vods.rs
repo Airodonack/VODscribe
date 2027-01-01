@@ -17,7 +17,7 @@ use vodscribe_core::query::QueryInfo;
 use vodscribe_core::search::AuthorSuggestion;
 use vodscribe_core::sources::Removal;
 use vodscribe_core::stretches::{self, Stretch};
-use vodscribe_core::{Paths, clips, fetch, local, pipeline, thumbs, tools};
+use vodscribe_core::{Paths, clips, fetch, local, pipeline, thumbs, tools, trash};
 
 use crate::AppHandle;
 use crate::clips::{Made, Outgoing};
@@ -776,6 +776,8 @@ pub(crate) async fn delete_vod(
         match stopped {
             Ok(false) => added_back = true,
             Ok(true) => {
+                // Whether its files are on their way to the trash, erased or not.
+                let mut moved = false;
                 let erase = async {
                     // Its chat and transcript a part at a time, then the rest.
                     let part = move |db: &Db| if unlisted(db)? { db.delete_some_of(id, ERASE_PART) } else { Ok(0) };
@@ -796,6 +798,7 @@ pub(crate) async fn delete_vod(
                             if added_back || !running.is_empty() {
                                 return Ok(());
                             }
+                            moved = true;
                             erase_source(&app, &db, id, false)?;
                             erased = true;
                             Ok(())
@@ -804,6 +807,11 @@ pub(crate) async fn delete_vod(
                 };
                 if let Err(e) = erase.await {
                     eprintln!("erasing VOD {id}: {e}");
+                }
+                if moved {
+                    // A big file takes a moment: the library is let go of.
+                    let paths = state.paths.clone();
+                    let _ = tauri::async_runtime::spawn_blocking(move || trash::empty(&paths, id)).await;
                 }
             }
             // Still stopping: added back meanwhile, the sweeper's job isn't
@@ -880,24 +888,34 @@ fn end_if_left(state: &AppState, db: &Db, request: &Stretch) -> anyhow::Result<(
 /// then the VOD itself if nothing uses it and it isn't to be `kept`, or else
 /// it's gone (`Db::set_gone`), its pieces holes. So it is while a video, work
 /// or received file of it is still here (on Windows one that's open can't be
-/// deleted), or a download of its video, stopped as it was removed, is still
-/// ending: its row is what says the file is the app's (`pipeline::own_media`),
-/// and the next start erases it again (`Sweeper::run`). A received file left
-/// where it arrived with no row would be added as a new VOD then
-/// (`receive::take_up`).
+/// moved or deleted), or a download of its video, stopped as it was removed,
+/// is still ending: its row is what says the file is the app's
+/// (`pipeline::own_media`), and the next start erases it again
+/// (`Sweeper::run`). A received file left where it arrived with no row would
+/// be added as a new VOD then (`receive::take_up`).
+///
+/// The files go to the trash, a rename each, as the library is held here:
+/// the caller empties it (`trash::empty`) once it has let the library go,
+/// failed or not (the disk full, say): what's in there is nobody's.
 fn erase_source(app: &AppHandle, db: &Db, id: i64, kept: bool) -> anyhow::Result<()> {
     let paths = &app.state::<AppState>().paths;
-    pipeline::remove_work_files(&paths.work(), id);
-    let media_left = pipeline::remove_media(db, paths, id)?;
+    let mut files = thumbs::files(&paths.thumbs(), id);
+    files.extend(vodscribe_core::peaks::files(&paths.peaks(), id));
+    files.extend(crate::storyboards::to_erase(app, id));
+    files.extend(crate::footage::to_erase(app, id));
+    // Last what the next start looks for, to know an erasure that stopped
+    // here (`unfinished_erasures`).
+    files.extend(pipeline::work_files(paths, id));
+    files.extend(pipeline::own_media(db, paths, id)?);
+    let files_left = !trash::take(paths, id, &files).is_empty();
+    pipeline::release_media(db, paths, id)?;
     let received_left = !vodscribe_core::library::delete_received(db, id)?;
-    thumbs::remove(&paths.thumbs(), id);
-    vodscribe_core::peaks::remove(&paths.peaks(), id);
-    crate::storyboards::remove(app, id);
-    crate::footage::remove(app, id);
-    let left = media_left
+    // (Looked for again: work of its may have written more meanwhile.)
+    let left = files_left
         || received_left
         || crate::videos::played(paths, id)
-        || pipeline::file_owners(&paths.work()).contains(&id);
+        || pipeline::file_owners(&paths.work()).contains(&id)
+        || !pipeline::own_media(db, paths, id)?.is_empty();
     if kept || left || db.uses(id)? > 0 {
         db.set_gone(id)?;
         db.clear_segments(id)?;
@@ -1129,7 +1147,9 @@ impl Sweeper {
 /// clips still use (`Db::gone_sources_used`); the rest are `unused_sources`.
 fn unfinished_erasures(app: &AppHandle) -> anyhow::Result<Vec<i64>> {
     let state = app.state::<AppState>();
+    // Listed once for all, before the library is held: a disk may be slow.
     let owners = pipeline::file_owners(&state.paths.work());
+    let parts = pipeline::media_owners(&state.paths);
     let db = state.db.lock().unwrap();
     let mut unfinished = Vec::new();
     for id in db.gone_sources_used()? {
@@ -1137,10 +1157,12 @@ fn unfinished_erasures(app: &AppHandle) -> anyhow::Result<Vec<i64>> {
         // is gone: the app ended between the two, and a file put there since
         // would be taken for it.
         let received = db.vod(id)?.is_some_and(|v| vodscribe_core::library::received_file(&state.paths, &v).is_some());
+        // (Asked only of one that may have some: it lists its folder.)
+        let media = parts.contains(&id) || db.media_path(id)?.is_some();
         if received
             || owners.contains(&id)
             || db.video_left(id)?.is_some()
-            || !pipeline::own_media(&db, &state.paths, id)?.is_empty()
+            || (media && !pipeline::own_media(&db, &state.paths, id)?.is_empty())
             || db.erase_left(id)? > 0
             || !db.stretches(id)?.is_empty()
         {
@@ -1221,16 +1243,23 @@ fn erase_unused(app: &AppHandle, job: Sweep, stop: &AtomicBool) -> anyhow::Resul
             return Ok(());
         }
         let mut erased = false;
-        state.worker.control_vod(id, Stop::Pause, |running| {
+        let done = state.worker.control_vod(id, Stop::Pause, |running| {
             // Used again meanwhile (an undo): kept.
             if !running.is_empty() || !unused(&db)? {
                 return Ok(());
             }
             erased = true;
             erase_source(app, &db, id, job.kept)
-        })?;
+        });
         drop(db);
-        if erased || !unused(&state.db.lock().unwrap())? {
+        if erased {
+            trash::empty(&state.paths, id);
+        }
+        done?;
+        if erased {
+            return Ok(());
+        }
+        if !unused(&state.db.lock().unwrap())? {
             return Ok(());
         }
         #[cfg(test)]

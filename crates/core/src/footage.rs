@@ -508,17 +508,15 @@ pub fn sections(dir: &Path, vod_id: i64) -> Vec<(PathBuf, f64, f64)> {
         .collect()
 }
 
-/// Deletes VOD `vod_id`'s sections in `dir` (it's removed), downloaded or
-/// not, or taken out of use (`tidy`): files named as its sections are
+/// VOD `vod_id`'s sections in `dir`, to go with it (it's removed): downloaded
+/// or not, or taken out of use (`tidy`). Files named as its sections are
 /// (`section_for`), never a link or anything else.
-pub fn remove(dir: &Path, vod_id: i64) {
-    let Ok(entries) = fs::read_dir(dir) else { return };
-    for entry in entries.flatten() {
-        let its_own = entry.file_name().to_str().and_then(section_for) == Some(vod_id);
-        if its_own && entry.file_type().is_ok_and(|t| t.is_file()) {
-            let _ = fs::remove_file(entry.path());
-        }
-    }
+pub fn files(dir: &Path, vod_id: i64) -> Vec<PathBuf> {
+    let entries = fs::read_dir(dir).into_iter().flatten().flatten();
+    let its_own = |entry: &fs::DirEntry| {
+        entry.file_name().to_str().and_then(section_for) == Some(vod_id) && entry.file_type().is_ok_and(|t| t.is_file())
+    };
+    entries.filter(its_own).map(|e| e.path()).collect()
 }
 
 /// Takes out of use the sections in `dir` not used for `max_age` (`touch`), then the

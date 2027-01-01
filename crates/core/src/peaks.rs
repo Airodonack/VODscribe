@@ -175,9 +175,10 @@ pub fn noted(dir: &Path, vod_id: i64) -> Option<Duration> {
     Some(at.elapsed().unwrap_or_else(|ahead| ahead.duration()))
 }
 
-pub fn remove(dir: &Path, vod_id: i64) {
-    let _ = fs::remove_file(path(dir, vod_id));
-    let _ = fs::remove_file(note_path(dir, vod_id));
+/// Where VOD `vod_id`'s levels are, and the note of what they're of, to go
+/// with it (it's erased).
+pub fn files(dir: &Path, vod_id: i64) -> [PathBuf; 2] {
+    [path(dir, vod_id), note_path(dir, vod_id)]
 }
 
 /// The VOD a file named `name` holds the levels of, or the note beside them,

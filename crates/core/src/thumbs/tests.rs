@@ -219,23 +219,25 @@ fn only_thumbnail_names_are_served() {
     assert_eq!(mime("1.jpg/../x"), None);
 }
 
-/// Removing a VOD's thumbnail takes only its own (thumbs.rs `remove`:
-/// "Deletes VOD `id`'s thumbnail, if any"): not VOD 12's for VOD 1's, nor a
-/// file that is no thumbnail.
+/// A VOD's thumbnails, which go with it, are only its own (thumbs.rs
+/// `files`: "VOD `id`'s thumbnails in `dir`, by their names"): not VOD 12's
+/// for VOD 1's, nor a file that is no thumbnail.
 #[test]
-fn removing_a_vods_thumbnail_leaves_the_others() {
-    let dir = crate::TempDir::new("thumbs-remove");
+fn a_vods_thumbnails_are_only_its_own() {
+    let dir = crate::TempDir::new("thumbs-files");
     for name in ["1.jpg", "1-5.webp", "12-5.webp", "1.part", "notes.txt"] {
         fs::write(dir.join(name), b"x").unwrap();
     }
-    remove(&dir, 1);
-    assert_eq!(kept(&dir), ["1.part", "12-5.webp", "notes.txt"]);
+    let mut own = files(&dir, 1);
+    own.sort();
+    assert_eq!(own, [dir.join("1-5.webp"), dir.join("1.jpg")]);
+    assert!(files(&dir.join("missing"), 1).is_empty(), "no folder, none");
 }
 
 /// A picture that was being written when the app was killed goes once the
 /// VOD's is saved again, as it is at the next start, or with the VOD
 /// (thumbs.rs `save`: "One the app was killed while writing goes now";
-/// `remove`: "and any half written"): VOD 12's isn't VOD 1's or 2's.
+/// `files`: "and any half written"): VOD 12's isn't VOD 1's or 2's.
 #[test]
 fn a_picture_half_written_when_the_app_was_killed_goes() {
     let dir = crate::TempDir::new("thumbs-killed");
@@ -245,7 +247,7 @@ fn a_picture_half_written_when_the_app_was_killed_goes() {
     let new = save(&dir, 12, "jpg", JPEG).unwrap();
     let new = new.as_str();
     assert_eq!(kept(&dir), ["1-5.part", new, "12-5.png", "12-mine.part", "2-5.part"]);
-    remove(&dir, 1);
+    files(&dir, 1).iter().for_each(|file| fs::remove_file(file).unwrap());
     assert_eq!(kept(&dir), [new, "12-5.png", "12-mine.part", "2-5.part"]);
 }
 

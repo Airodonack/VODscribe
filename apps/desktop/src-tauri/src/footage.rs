@@ -133,11 +133,12 @@ struct Fetched {
     error: Option<String>,
 }
 
-/// Deletes VOD `vod_id`'s footage (it's removed).
-pub(crate) fn remove(app: &AppHandle, vod_id: i64) {
-    footage::remove(&dir(app), vod_id);
-    // And what the site said of it, kept for its sections.
-    let _ = std::fs::remove_file(app.state::<AppState>().paths.source_footage_info(vod_id));
+/// VOD `vod_id`'s footage, to go with it (it's erased), and what the site
+/// said of it, kept for its sections.
+pub(crate) fn to_erase(app: &AppHandle, vod_id: i64) -> Vec<PathBuf> {
+    let mut files = footage::files(&dir(app), vod_id);
+    files.push(app.state::<AppState>().paths.source_footage_info(vod_id));
+    files
 }
 
 fn dir(app: &AppHandle) -> PathBuf {

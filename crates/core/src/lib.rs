@@ -50,6 +50,7 @@ pub mod thumbs;
 pub mod time;
 pub mod tools;
 pub mod transcript;
+pub mod trash;
 pub mod twitch;
 pub mod word_emotes;
 pub mod youtube;
@@ -492,6 +493,16 @@ impl Paths {
         self.local.join("copies-out")
     }
 
+    /// Removed VODs' files, on their way out (`trash`).
+    pub fn trash(&self) -> PathBuf {
+        self.local.join("trash")
+    }
+
+    /// Those of VOD `vod_id`.
+    pub(crate) fn trashed(&self, vod_id: i64) -> PathBuf {
+        self.trash().join(vod_id.to_string())
+    }
+
     /// Clips' first frames (`clip_thumb`).
     pub fn clip_thumbs(&self) -> PathBuf {
         self.local.join("clip-thumbs")
@@ -583,7 +594,7 @@ impl Paths {
     /// which no row names. A newer version's go too: one that can't be read
     /// can't say it's a newer version's.
     pub fn library_files(&self) -> [PathBuf; 14] {
-        let [sources, edits, clip_texts, trash] = self.newer_folders();
+        let [sources, edits, clip_texts] = self.newer_folders();
         [
             self.media(),
             self.thumbs(),
@@ -594,21 +605,21 @@ impl Paths {
             sources,
             edits,
             clip_texts,
-            trash,
             self.leftovers(),
             self.replaced(),
             self.clip_thumbs(),
+            self.trash(),
             self.work(),
         ]
     }
 
     /// The folders a newer version's library has besides these: its VODs'
-    /// files, its edits', its clips' texts and those of VODs being deleted.
-    /// This version puts nothing in them and doesn't know the names there, so
-    /// it never deletes what they hold: they go with their library when it's
-    /// set aside (`library_files`), and `erase` says what's in them.
-    pub fn newer_folders(&self) -> [PathBuf; 4] {
-        ["sources", "edits", "clip-texts", "trash"].map(|name| self.local.join(name))
+    /// files, its edits' and its clips' texts. This version puts nothing in
+    /// them and doesn't know the names there, so it never deletes what they
+    /// hold: they go with their library when it's set aside
+    /// (`library_files`), and `erase` says what's in them.
+    pub fn newer_folders(&self) -> [PathBuf; 3] {
+        ["sources", "edits", "clip-texts"].map(|name| self.local.join(name))
     }
 
     /// The layout of this library set aside as `name` (`db::set_aside`): a

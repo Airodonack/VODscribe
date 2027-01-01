@@ -139,14 +139,14 @@ fn levels_with_a_stretchs_among_them_are_noted_as_no_files() {
     assert_eq!(noted(&dir, 3), None);
 }
 
-/// Removing a VOD deletes its levels, and the note of what they're of
-/// (peaks.rs `remove`).
+/// A VOD's levels go with it, and the note of what they're of (peaks.rs
+/// `files`), and no other's.
 #[test]
 fn a_removed_vods_loudness_is_deleted() {
     let dir = crate::TempDir::new("peaks-remove");
     save_of(&dir, 3, &[1, 2, 3], Some("5 1")).unwrap();
     save(&dir, 4, &[4]).unwrap();
-    remove(&dir, 3);
+    files(&dir, 3).iter().for_each(|file| fs::remove_file(file).unwrap());
     assert_eq!((load(&dir, 3), noted(&dir, 3)), (None, None));
     assert_eq!(load(&dir, 4).unwrap(), [4]);
 }

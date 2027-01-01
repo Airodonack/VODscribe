@@ -498,11 +498,12 @@ fn arrived(file: &Path, files: &crate::Paths) -> bool {
     })
 }
 
-/// Deletes VOD `id`'s file if it's a received one (`received_file`); false
-/// if it's still there (on Windows, something has it open), its row then
-/// still naming it, for the next start to try again. Deleted, the row
-/// forgets it (`Db::forget_received`): the row can outlast it, and the name
-/// it arrived under is given to the next file dropped with that name.
+/// Moves VOD `id`'s file to the trash (`trash::take`) if it's a received one
+/// (`received_file`); false if it's still there (on Windows, something has it
+/// open), its row then still naming it, for the next start to try again.
+/// Moved, the row forgets it (`Db::forget_received`): the row can outlast it,
+/// and the name it arrived under is given to the next file dropped with that
+/// name.
 ///
 /// One left where it arrived may be in its place too, its first name not
 /// having gone after its second was made (receive.rs `rename_new`). The
@@ -513,10 +514,7 @@ pub fn delete_received(db: &Db, id: i64) -> Result<bool> {
     let Some(file) = received_file(db.files(), &vod) else { return Ok(true) };
     let ext = crate::db::ext_of(file.extension().and_then(|e| e.to_str()).map(str::to_owned));
     let place = ext.map(|ext| db.files().source_received(id, &ext));
-    let deleted = |file: &Path| match std::fs::remove_file(file) {
-        Ok(()) => true,
-        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
-    };
+    let deleted = |file: &PathBuf| crate::trash::take(db.files(), id, std::slice::from_ref(file)).is_empty();
     let other = place.filter(|place| *place != file && same_file(&file, place));
     let gone = other.is_none_or(|other| deleted(&other)) && deleted(&file);
     if gone {

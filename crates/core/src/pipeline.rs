@@ -785,6 +785,15 @@ pub fn remove_left(db: &Db, paths: &Paths, vod_id: i64) -> Result<()> {
     release_media(db, paths, vod_id)
 }
 
+/// The VODs that a download's files, unfinished (`unfinished`) or on their
+/// way (`on_its_way`), are among the kept videos for: those `own_media` may
+/// find a file of that no row names.
+pub fn media_owners(paths: &Paths) -> std::collections::HashSet<i64> {
+    let entries = fs::read_dir(paths.media()).into_iter().flatten().flatten();
+    let names = entries.map(|e| e.file_name().to_string_lossy().into_owned());
+    names.filter_map(|name| unfinished(&name).or_else(|| on_its_way(&name))).collect()
+}
+
 /// Deletes VOD `vod_id`'s kept video, and any part of one (`own_media`); and
 /// whether some of it is still here (on Windows a file that's open can't be
 /// deleted). Its row then goes on knowing it's the VOD's, to delete later.
@@ -913,6 +922,12 @@ pub fn remove_parts(db: &Db, paths: &Paths, vod_id: i64, kept: &Path) -> Result<
         }
     }
     Ok(())
+}
+
+/// Everything in `Paths::work` belonging to VOD `vod_id`: its info JSON,
+/// the audio, and any partial download fragments.
+pub fn work_files(paths: &Paths, vod_id: i64) -> Vec<PathBuf> {
+    files_in(&paths.work(), vod_id)
 }
 
 /// The file VOD `vod`'s download is being written to, as it is: the biggest
@@ -1065,20 +1080,23 @@ pub fn transcribe(
     Ok(())
 }
 
-/// Deletes everything in `work_dir` belonging to a VOD: its info JSON, the
-/// audio, and any partial download fragments.
+/// The files in `dir` (the work folder) that are VOD `vod_id`'s, by their
+/// names (`owner`).
+fn files_in(dir: &Path, vod_id: i64) -> Vec<PathBuf> {
+    let entries = fs::read_dir(dir).into_iter().flatten().flatten();
+    let files = entries.filter(|e| e.file_type().is_ok_and(|t| !t.is_dir()));
+    files.filter(|e| owner(&e.file_name().to_string_lossy()) == Some(vod_id)).map(|e| e.path()).collect()
+}
+
+/// Deletes everything in `work_dir` belonging to a VOD (`work_files`).
 pub fn remove_work_files(work_dir: &Path, vod_id: i64) {
-    let Ok(entries) = fs::read_dir(work_dir) else { return };
-    for entry in entries.flatten() {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if owner(&name) == Some(vod_id) {
-            let _ = fs::remove_file(entry.path());
-        }
+    for file in files_in(work_dir, vod_id) {
+        let _ = fs::remove_file(file);
     }
 }
 
-/// The VODs that files in `dir` (the work folder) belong to, as
-/// `remove_work_files` finds them. Not folders: the app makes none there.
+/// The VODs that files in `dir` (the work folder) belong to, as `files_in`
+/// finds them. Not folders: the app makes none there.
 pub fn file_owners(dir: &Path) -> std::collections::HashSet<i64> {
     let Ok(entries) = fs::read_dir(dir) else { return Default::default() };
     let files = entries.flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_file()));

@@ -331,8 +331,13 @@ fn start_library(app: &mut tauri::App<Rt>, paths: Paths, db: Db) {
     }
     let old = paths.clone();
     let Some(chat_rx) = open_library(app.handle(), paths, db) else { return };
-    // Emotes and the like from before 0.7.5, kept elsewhere: there may be thousands.
-    std::thread::spawn(move || vodscribe_core::cache::remove_old(&old));
+    // Only to be deleted, big files or thousands of small ones, so beside
+    // the start: what a quit left of removed VODs, then emotes and the like
+    // where they were kept before 0.7.5.
+    std::thread::spawn(move || {
+        vodscribe_core::trash::empty_left(&old);
+        vodscribe_core::cache::remove_old(&old);
+    });
     let handle = app.handle().clone();
     std::thread::spawn(move || thumbnails::cache_missing_thumbnails(handle));
     let handle = app.handle().clone();

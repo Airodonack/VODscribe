@@ -741,6 +741,7 @@ fn everything(paths: &Paths, db: &Db) -> Vec<PathBuf> {
         paths.received_incoming().join("Day 5.mp4.part"),
         paths.source_footage().join("1-0-60000.mkv"),
         paths.clip_thumb(clip),
+        paths.trashed(1).join("0"),
         clips.join(format!(".{clip}-2.mp4.part")),
         paths.annotations_filter(),
         paths.annotations_filter().with_extension("etag"),
@@ -769,7 +770,7 @@ fn everything_the_app_made_goes() {
         crate::testkit::library::add_site_vod(&db, "twitch", "2901646294", "Day 3", 600.0);
         let files = everything(&paths, &db);
         let listed = list(&paths, &db).unwrap();
-        assert_eq!((listed.videos, listed.tools), (30, 45), "split: {split}");
+        assert_eq!((listed.videos, listed.tools), (35, 45), "split: {split}");
         assert_eq!((listed.added, listed.others), (0, vec![]), "split: {split}");
         ask(&paths, &db).unwrap();
         drop(db);
@@ -933,21 +934,21 @@ fn whats_in_a_newer_versions_folders_stays() {
     let lib = library();
     let aside = lib.paths.aside("library-broken-2026-12-24");
     write(&aside.db(), "not a database");
-    let [sources, edits, texts, trash] = lib.paths.newer_folders();
+    let [sources, edits, texts] = lib.paths.newer_folders();
     let [kept, .., emptied] = aside.newer_folders();
     let mut files = Vec::new();
     for folder in [&sources, &edits, &texts, &kept] {
         files.extend(["1/1.mp4", "2/clips/2.mp4"].map(|name| folder.join(name)));
     }
     files.iter().for_each(|f| write(f, "perhaps the user's"));
-    [&trash, &emptied].into_iter().for_each(|f| std::fs::create_dir_all(f).unwrap());
+    std::fs::create_dir_all(&emptied).unwrap();
     let listed = list(&lib.paths, &lib.db).unwrap().others;
     let outcome = erase(&lib.paths, lib.db);
     let stay = [(Why::Aside, &aside.local), (Why::Other, &texts), (Why::Other, &edits), (Why::Other, &sources)];
     assert_eq!(said(&outcome), stay.map(|(why, folder)| (why, shown(folder), 2)));
     assert_eq!(outcome.stays, listed, "it's said before it's confirmed too");
     assert!(files.iter().all(|f| f.is_file()), "a file went");
-    assert!(!trash.exists() && !emptied.exists() && !aside.db().exists());
+    assert!(!emptied.exists() && !aside.db().exists());
 }
 
 /// A library set aside by a version before 0.7.3 goes: its file alone, beside
