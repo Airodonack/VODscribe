@@ -61,7 +61,9 @@ export async function load(url, context, next) {
     return module(compile(text, { filename: url, generate: "client" }).js.code);
   }
   if (!url.endsWith(".ts")) return next(url, context);
-  const js = stripTypeScriptTypes(source, { mode: "transform" });
+  let js = stripTypeScriptTypes(source, { mode: "transform" });
+  // Whether it's the web demo, for a spec to say.
+  if (url.endsWith("/demo.ts")) js = js.replace("const DEMO", "let DEMO") + "\\nglobalThis.demo = (on) => void (DEMO = on);";
   return module(url.endsWith(".svelte.ts") ? compileModule(js, { filename: url, generate: "client" }).js.code : js);
 }`;
 register("data:text/javascript," + encodeURIComponent(hooks), import.meta.url);
@@ -772,5 +774,27 @@ test("Transcribe again isn't offered, nor asked about, while part of the VOD is 
     assert.deepEqual([asked.length, asked.at(-1), player.refused()], [2, "retranscribe_vod", null]);
   } finally {
     page.shell.invoke = invoke;
+  }
+});
+
+// Source: Player.svelte `playOff` ("in the web demo Play is grayed out, and nothing else starts them").
+test("the web demo doesn't try to play a Kick VOD by its transcript or timeline; it's where Play would start", async () => {
+  const kick = { platform: "kick", url: "https://kick.com/ana/videos/1" };
+  page.demo(true);
+  try {
+    const player = await open(vod(kick));
+    await player.line(40);
+    assert.deepEqual([player.seen().open, player.starts()], [false, 40]);
+    await player.click(50);
+    await player.play();
+    assert.deepEqual([player.seen().open, player.seen().plays, player.starts()], [false, false, 50]);
+    assert.equal(player.seen().error, null);
+    // One its site's player plays there is played.
+    end();
+    const other = await open(vod(youtube));
+    await other.line(40);
+    assert.equal(other.seen().open, true);
+  } finally {
+    page.demo(false);
   }
 });

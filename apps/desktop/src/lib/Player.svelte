@@ -135,9 +135,11 @@
   }
 
   const site = $derived(siteName(vod));
-  // The app asks the site itself for these ones' streams (embed.ts), which a web page can't.
+  // The app asks the site itself for these ones' streams (embed.ts), which a web page can't:
+  // in the web demo Play is grayed out, and nothing else starts them (`activate`).
+  const streamed = $derived(vod.platform === "kick" || isTwitchClip(vod));
   const playOff = $derived(
-    vod.platform === "kick" || isTwitchClip(vod)
+    streamed
       ? demoOff(`The web demo can't play ${isTwitchClip(vod) ? "Twitch clips" : "Kick VODs"}. The app does.`)
       : {},
   );
@@ -166,11 +168,11 @@
   let asked = 0;
 
   /** Starts the player at `time`. With none to start (a site without one, its
-   *  video not asked for), that's where Play starts it. */
+   *  video not asked for; one the web demo can't play), that's where Play starts it. */
   async function activate(time: number, play = true) {
     if (active) return;
     from = time;
-    pending = canEmbed(vod) ? { time, play } : null;
+    pending = canEmbed(vod) && !(DEMO && streamed) ? { time, play } : null;
     if (!pending || onceIn) return;
     active = true;
     error = null;
