@@ -329,6 +329,37 @@ test("another edit opens where its own playhead was left, not at that of the one
   assert.equal(asked[0], "open 2 at 25");
 });
 
+// Source: player.rs `player_open`: an open "fails if the page ... opened another, while the file was being probed";
+// editPlayer.ts `late`: "makes this opening's answer a late one".
+test("an edit opened again before its first opening has answered plays, whatever that one answers", async () => {
+  await open(1);
+  const opens = commands.player_open_edit;
+  /** @type {{ id: number, answer: (e?: string) => void }[]} */
+  const opening = [];
+  commands.player_open_edit = (args) =>
+    new Promise((resolve, reject) =>
+      opening.push({ id: args.id, answer: (e) => (e ? reject(e) : resolve(opens(args))) }),
+    );
+  edits.error = null;
+  nav.note({ kind: "edit", id: 2 }, { time: 25 });
+  for (const id of [2, 4, 2]) {
+    edits.openEdit(id);
+    await settle();
+  }
+  assert.deepEqual(
+    opening.map((o) => o.id),
+    [2, 4, 2],
+  );
+  opening[0].answer("closed while opening");
+  opening[1].answer("closed while opening");
+  await settle();
+  asked.length = 0;
+  opening[2].answer();
+  await settle();
+  commands.player_open_edit = opens;
+  assert.deepEqual([edits.error, asked], [null, ["open 2 at 25", "seek 25"]]);
+});
+
 // Source: EditView.svelte `empty`: "not while they're still being read, or couldn't be".
 test("only an edit with no pieces says it's empty, not one whose pieces are still being read", async () => {
   const look = await open(1);

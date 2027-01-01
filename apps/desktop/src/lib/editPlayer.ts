@@ -54,25 +54,29 @@ export class EditPlayer implements EditPlayback {
     if (this.editId !== id) {
       this.editId = id;
       this.driver.opening(from);
-      this.openingEdit = afterClose(() =>
+      // Another opened meanwhile, or this one again, makes this opening's answer a late one.
+      const late = () => this.gone || this.openingEdit !== opening;
+      const opening: Promise<unknown> = afterClose(() =>
         this.gone ? Promise.reject(new Error("closed")) : api.playerOpenEdit(id, from, false),
       ).then(
         (opened) => {
-          if (this.gone || this.editId !== id) return;
+          if (late()) return;
           this.driver.opened(opened);
           this.onerror(null);
         },
         (e) => {
-          if (this.gone || this.editId !== id) return;
+          if (late()) return;
           // Opened again at the next plan, rather than never.
           this.editId = null;
           this.onerror(String(e));
         },
       );
+      this.openingEdit = opening;
     }
-    await this.openingEdit;
-    // It didn't open (said by `onerror`): nothing to plan, till it's tried again.
-    if (this.editId !== id) return [];
+    const opening = this.openingEdit;
+    await opening;
+    // It didn't open (said by `onerror`), or is being opened anew: nothing to plan, till it's tried again.
+    if (this.editId !== id || this.openingEdit !== opening) return [];
     const mine = ++this.plans;
     const stretches = await api.playerPlan(id);
     if (mine === this.plans) this.driver.length = stretches.reduce((end, s) => Math.max(end, s.at + s.length), 0);
