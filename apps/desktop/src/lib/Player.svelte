@@ -466,9 +466,10 @@
 
   // The line beside the controls: a fact or two (the shortcuts list says how,
   // and the line is kept for what's to come). ≈ marks times a site's player
-  // can only show roughly.
+  // can only show roughly: not where the picture is the app's, a file's or
+  // one under a site's player, which is also where captions are drawn over it.
   const context = $derived.by(() => {
-    const approx = playsHere(vod) ? "" : "≈ ";
+    const approx = playsHere(vod) || drawsCaptions ? "" : "≈ ";
     const span = (a: number, b: number) => `${approx}${formatTime(a)}–${formatTime(b)} (${formatTime(b - a)})`;
     const picked = cuts.selection;
     if (picked && cuts.selectedEdge) return `${approx}${precise(picked[cuts.selectedEdge])}`;

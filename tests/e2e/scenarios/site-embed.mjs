@@ -1,8 +1,9 @@
 // A site's VOD in its own player, with the app's picture under it (embed.ts,
 // embed_shim.js, embed.rs): our test VOD on Twitch (or YouTube, with
 // E2E_SITE=youtube) played from the app's controls. The app's player runs in
-// step with it, follows a jump and a pause, draws captions, and when it
-// steps aside (as for an ad in the stream) their player plays on alone.
+// step with it, follows a jump and a pause, draws captions, says a
+// selection's times exactly, and when it steps aside (as for an ad in the
+// stream) their player plays on alone.
 // Where the screen can be seen (lib/os.mjs), it checks the picture shows
 // through their frame; E2E_SHOTS keeps the whole screen at each step.
 // E2E_SCHEME (light, dark): the colour scheme the run is in, checked.
@@ -154,6 +155,13 @@ export default {
     if (a.playing || b.playing || Math.abs(a.time - b.time) > 0.05) throw new Error("it didn't stay paused");
     ctx.log(await app.timeIsPicture("paused"));
     shot("paused");
+    // A selection begun here (I) is said to the time, not about (≈): the
+    // picture it's picked by is ours.
+    const context = () => app.js(`return document.querySelector(".bar .context")?.textContent ?? ""`);
+    await app.key("i");
+    const exact = await until("the selection's times", async () => (await context()) || null, 10_000);
+    ctx.log(`the selection: ${exact}`);
+    if (exact.startsWith("≈")) throw new Error(`the selection's times are said roughly, by our picture: ${exact}`);
 
     /** What went wrong, as the frame and the page reported it. */
     const failures = async () => {
@@ -210,5 +218,8 @@ export default {
       throw new Error("their frame wasn't loaded plain");
     if (t1 < from - 2) throw new Error(`their player went back to ${t1} s from ${from} s`);
     shot("alone");
+    // By their picture, the times are rough again.
+    const rough = await context();
+    if (!rough.startsWith("≈")) throw new Error(`the selection's times are said exactly, by their picture: "${rough}"`);
   },
 };
