@@ -1,12 +1,13 @@
 use super::*;
 
-/// Whether the launcher's child writes into `dir` (within `testkit::WAIT`).
-/// Not a fixed wait: macOS checks a program the first time it runs, and
-/// on the Mac runner a script just written took about 750 ms to start.
+/// Whether the launcher's child writes into `dir`, which had `had` files
+/// (within `testkit::WAIT`). Not a fixed wait: macOS checks a program the
+/// first time it runs, and on the Mac runner a script just written took
+/// about 750 ms to start.
 #[cfg(unix)]
-fn writes(dir: &Path) -> bool {
+fn writes(dir: &Path, had: usize) -> bool {
     let until = std::time::Instant::now() + crate::testkit::WAIT;
-    while std::fs::read_dir(dir).unwrap().count() == 0 {
+    while std::fs::read_dir(dir).unwrap().count() <= had {
         if std::time::Instant::now() > until {
             return false;
         }
@@ -33,16 +34,17 @@ fn stop_tracked_stops_what_quitting_would_leave_running() {
     let mut child = command(&script).arg(&tracked_out).spawn().unwrap();
     let guard = track(&child);
     let mut other = command(&script).arg(&other_out).spawn().unwrap();
-    assert!(writes(&tracked_out) && writes(&other_out), "they were writing");
+    assert!(writes(&tracked_out, 0) && writes(&other_out, 0), "they were writing");
     let id = child.id();
     stop_in(&TRACKED, |tracked| tracked == id, false);
     let _ = child.wait();
     let written = std::fs::read_dir(&tracked_out).unwrap().count();
+    // A fixed wait, as nothing must come: what's stopped is gone by now, so a
+    // slow computer can only hide a child that ran on, never fail this.
     std::thread::sleep(std::time::Duration::from_millis(300));
     assert_eq!(std::fs::read_dir(&tracked_out).unwrap().count(), written, "it and its child stopped");
     let before = std::fs::read_dir(&other_out).unwrap().count();
-    std::thread::sleep(std::time::Duration::from_millis(200));
-    assert!(std::fs::read_dir(&other_out).unwrap().count() > before, "what isn't tracked runs on");
+    assert!(writes(&other_out, before), "what isn't tracked runs on");
     kill_tree(&mut other);
     drop(guard);
 }
@@ -157,9 +159,10 @@ fn kill_tree_stops_the_child_too() {
     let out = dir.join("out");
     std::fs::create_dir_all(&out).unwrap();
     let mut child = command(&script).arg(&out).spawn().unwrap();
-    assert!(writes(&out), "the child was writing");
+    assert!(writes(&out, 0), "the child was writing");
     kill_tree(&mut child);
     let written = std::fs::read_dir(&out).unwrap().count();
+    // A fixed wait, as in `stop_tracked_stops_what_quitting_would_leave_running`.
     std::thread::sleep(std::time::Duration::from_millis(300));
     assert_eq!(std::fs::read_dir(&out).unwrap().count(), written, "nothing written once stopped");
 }
