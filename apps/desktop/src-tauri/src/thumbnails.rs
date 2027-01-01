@@ -94,7 +94,8 @@ fn now() -> i64 {
 /// Fills in local thumbnails for VODs that don't have one yet, such as those
 /// added before thumbnails were stored locally. Not one removed whose row is
 /// still here (`Db::set_gone`): its picture was deleted, and its site isn't
-/// asked about it again.
+/// asked about it again. One whose picture is there, unnamed, has it again
+/// (`kept`).
 pub(crate) fn cache_missing_thumbnails(app: AppHandle) {
     let state = app.state::<AppState>();
     let vods = {
@@ -104,15 +105,35 @@ pub(crate) fn cache_missing_thumbnails(app: AppHandle) {
         vods
     };
     for vod in vods {
-        let missing = match vod.thumb.as_deref() {
-            None => true,
-            Some("") => false,
-            Some(name) => !state.paths.source_thumb(name).is_file(),
-        };
-        if missing {
+        let name = vod.thumb.as_deref();
+        if name.is_some_and(|name| !name.is_empty() && state.paths.source_thumb(name).is_file()) {
+            continue;
+        }
+        if let Some(kept) = kept(&state.paths, vod.id) {
+            let db = state.db.lock().unwrap();
+            // (Not `set`, which deletes a picture it can't record.)
+            if let Err(e) = db.set_thumb(vod.id, &kept) {
+                eprintln!("VOD {}: its picture: {e:#}", vod.id);
+            }
+            let _ = emit_vod(&app, &db, vod.id);
+        } else if name != Some("") {
             cache_thumbnail(&app, vod.id);
         }
     }
+}
+
+/// The newest picture in VOD `id`'s own folder, by its name; none for a VOD
+/// whose folder is the shared one. Its row may name none, or another:
+/// 0.7.3, opened on this library, looks for it in the shared folder, so
+/// fetches one again there, or records that the VOD has none where the site
+/// no longer gives it, and then this one is the only one left.
+fn kept(paths: &vodscribe_core::Paths, id: i64) -> Option<String> {
+    let home = paths.vod_home(id);
+    if home == paths.shared() {
+        return None;
+    }
+    let newest = thumbs::files(&home.thumbs(), id).into_iter().max()?;
+    Some(newest.file_name()?.to_str()?.to_owned())
 }
 
 #[cfg(test)]

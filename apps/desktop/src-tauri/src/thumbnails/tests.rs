@@ -331,6 +331,35 @@ fn at_the_start_a_removed_vods_picture_is_not_fetched_again() {
     assert!(left.is_empty(), "a removed VOD's picture was fetched again: {left:?}");
 }
 
+/// A VOD's picture that 0.7.3 didn't find, in the VOD's own folder, is the
+/// VOD's again at the start, its site not asked: 0.7.3 had recorded that the
+/// VOD has none (the site no longer giving it), or named one it fetched into
+/// the shared folder (thumbnails.rs `kept`). No picture there, a VOD said to
+/// have none isn't asked about again.
+#[test]
+fn a_picture_073_did_not_find_is_the_vods_again_at_the_start() {
+    let app = TestApp::new();
+    let vods = ["gone-there", "fetched-there"].map(|id| {
+        let link = image(id);
+        app.net.serves(&link, JPEG);
+        added(&app, id, Some(&link))
+    });
+    let none = added(&app, "never-had", None);
+    assert_eq!(none.thumb.as_deref(), Some(""));
+    let pictures = vods.each_ref().map(|vod| vod.thumb.clone().unwrap());
+    app.db().set_thumb(vods[0].id, "").unwrap();
+    app.db().set_thumb(vods[1].id, &format!("{}-1700000000000.jpg", vods[1].id)).unwrap();
+    // The sites have no picture of either any more.
+    let app = TestApp::on(app.quit());
+    cache_missing_thumbnails(app.handle().clone());
+    app.threads_done();
+    for (vod, picture) in vods.iter().zip(&pictures) {
+        assert_eq!(thumb(&app, vod.id).as_ref(), Some(picture), "{}", vod.info.platform_id);
+        assert_eq!(std::fs::read(app.paths().source_thumb(picture)).unwrap(), JPEG);
+    }
+    assert_eq!(thumb(&app, none.id).as_deref(), Some(""));
+}
+
 /// A file's picture that's gone is taken again from its storyboard, made
 /// already, while one that's there is left as it is (storyboards.rs `make`:
 /// "Made before: its picture is taken again only if it's missing").
