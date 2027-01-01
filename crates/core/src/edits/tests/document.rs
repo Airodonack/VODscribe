@@ -723,6 +723,24 @@ fn several_things_taken_out_at_once_go_where_they_were_picked() {
     assert_eq!(stretches(&db, edit), had, "nothing half done");
 }
 
+/// All of a piece taken out as two stretches, the first only a frame long,
+/// goes: the second alone, taken first, took the frame with it, and the
+/// frame then played nowhere (edits.rs `Db::remove_from_edit`: "Stretches
+/// that touch ... go as one"). What isn't picked stays, in whatever order
+/// they come.
+#[test]
+fn stretches_that_touch_are_taken_out_as_one() {
+    let (db, vod, edit) = with_edit();
+    let frame = 1.0 / 30.0;
+    db.add_piece(edit, vod, (10.0, 20.0), "a", None).unwrap();
+    db.remove_from_edit(edit, &[(0.0, frame), (frame, 10.0)], &[]).unwrap();
+    assert!(stretches(&db, edit).is_empty());
+    db.add_piece(edit, vod, (10.0, 20.0), "a", None).unwrap();
+    db.add_piece(edit, vod, (30.0, 35.0), "b", None).unwrap();
+    db.remove_from_edit(edit, &[(12.0, 13.0), (4.0, 10.0), (3.0, 4.0)], &[]).unwrap();
+    assert!(same_times(&stretches(&db, edit), &[(10.0, 13.0), (30.0, 32.0), (33.0, 35.0)]));
+}
+
 /// Several things taken out of an edit at once (remove_from_edit) took
 /// any piece named, of any edit: one of another edit's went from it
 /// with no undo there, recorded in this edit's history instead (edits.rs

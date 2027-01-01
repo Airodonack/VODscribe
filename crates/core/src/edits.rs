@@ -2273,13 +2273,22 @@ impl Db {
     /// Takes several things out of edit `edit` at once, as one change: the
     /// stretches `stretches` of its timeline (as `remove_edit_stretch`, from
     /// the last back, so each one's times are still where they were when it
-    /// was picked), then its pieces `pieces` (as `remove_piece`). A piece of
+    /// was picked), then its pieces `pieces` (as `remove_piece`). Stretches that
+    /// touch, or leave less than a sliver between them, go as one: apart, the
+    /// later could take all that's left, the earlier with it. A piece of
     /// another edit, or one that's gone, is left alone.
     pub fn remove_from_edit(&self, edit: i64, stretches: &[(f64, f64)], pieces: &[i64]) -> Result<()> {
         let mut stretches = stretches.to_vec();
-        stretches.sort_by(|a, b| b.0.total_cmp(&a.0));
+        stretches.sort_by(|a, b| a.0.total_cmp(&b.0));
+        stretches.dedup_by(|next, last| {
+            let touch = next.0 - last.1 < SLIVER;
+            if touch {
+                last.1 = last.1.max(next.1);
+            }
+            touch
+        });
         self.atomically(|db| {
-            for (from, to) in stretches {
+            for (from, to) in stretches.into_iter().rev() {
                 db.remove_edit_stretch(edit, from, to)?;
             }
             for &piece in pieces {
