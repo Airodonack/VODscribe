@@ -183,9 +183,11 @@ fn read_cached(path: &Path) -> Option<Cached> {
     fs::read(path).ok().and_then(|b| serde_json::from_slice(&b).ok())
 }
 
-/// The list at `path` if it's fresh.
+/// The list at `path` if it's fresh: not one from a time still to come, kept
+/// while the clock was ahead, which would stay fresh till then.
 fn read_fresh(path: &Path) -> Option<Vec<WordEmote>> {
-    read_cached(path).filter(|c| now().saturating_sub(c.fetched_at) < FRESH_SECS).map(|c| c.emotes)
+    let fresh = |c: &Cached| now().checked_sub(c.fetched_at).is_some_and(|age| age < FRESH_SECS);
+    read_cached(path).filter(fresh).map(|c| c.emotes)
 }
 
 /// A list just fetched, kept at `path`; or, if fetching failed, the older

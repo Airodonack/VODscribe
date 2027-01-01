@@ -336,11 +336,15 @@ fn a_section_of_a_stretch_since_widened_is_downloaded_again() {
 /// Has `vod`'s details looked up `minutes` ago, whole: the link they name, of
 /// the session they came from.
 fn looked_up_ago(site: &Site, vod: &Vod, minutes: u64) -> String {
+    looked_up_at(site, vod, SystemTime::now() - Duration::from_secs(minutes * 60))
+}
+
+/// `looked_up_ago`, at the time `then`.
+fn looked_up_at(site: &Site, vod: &Vod, then: SystemTime) -> String {
     let session = format!("{}&session=earlier", vod.info.url);
     let looked_up = yt_dlp::details("youtube", &vod.info.platform_id, &session, "A talk", 600.0);
     let info = site.lib.paths.source_info(vod.id);
     fs::write(&info, looked_up.to_string()).unwrap();
-    let then = SystemTime::now() - Duration::from_secs(minutes * 60);
     fs::File::options().write(true).open(&info).unwrap().set_modified(then).unwrap();
     session
 }
@@ -355,6 +359,18 @@ fn details_looked_up_over_half_an_hour_ago_are_looked_up_again() {
     let mut site = Site::new();
     let vod = site.vod("youtube", "noa29qsTc4g");
     looked_up_ago(&site, &vod, 31);
+    let Source::Whole { path, .. } = site.find(&vod, 0.0, None, None).0.unwrap() else { panic!("not whole") };
+    assert_eq!(Media::read(&path).unwrap().cut_from, Some((vod.info.url.clone(), 0.0)));
+}
+
+/// Details looked up while the computer's clock was a day ahead aren't taken
+/// for new ones till that day comes: they're looked up again (pipeline.rs
+/// `fresh_info`: "from a time still to come").
+#[test]
+fn details_looked_up_while_the_clock_was_ahead_are_looked_up_again() {
+    let mut site = Site::new();
+    let vod = site.vod("youtube", "noa29qsTc4g");
+    looked_up_at(&site, &vod, SystemTime::now() + Duration::from_secs(24 * 60 * 60));
     let Source::Whole { path, .. } = site.find(&vod, 0.0, None, None).0.unwrap() else { panic!("not whole") };
     assert_eq!(Media::read(&path).unwrap().cut_from, Some((vod.info.url.clone(), 0.0)));
 }

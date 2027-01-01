@@ -205,6 +205,21 @@ fn a_list_kept_a_day_is_fetched_again() {
     assert_eq!(providers.kept_in("twitch-1003.7tv.json"), ["PogU new/1x.webp"]);
 }
 
+/// A list kept while the computer's clock was a year ahead is fetched again, and the new one kept (word_emotes.rs
+/// `read_fresh`: "not one from a time still to come").
+#[test]
+fn a_list_kept_while_the_clock_was_ahead_is_fetched_again() {
+    let providers = Providers::new("word-emotes-ahead");
+    let info = twitch_vod(&providers, "31", "1031");
+    let ahead = Cached { fetched_at: now() + 365 * DAY, emotes: vec![emote("KEKW", "old")] };
+    let path = providers.dir.join("twitch-1031.7tv.json");
+    write_atomic(&path, &serde_json::to_vec(&ahead).unwrap()).unwrap();
+    providers.kept("global-twitch.7tv.json", 0, vec![]);
+    providers.serves("https://7tv.io/v3/users/twitch/1031", seven_account(&[seven("PogU", "new", 0)]));
+    assert_eq!(providers.shown(&info, &["7tv"]), ["PogU new/1x.webp"]);
+    assert!(read_cached(&path).unwrap().fetched_at <= now());
+}
+
 // A provider that can't be reached.
 
 /// A provider that can't be reached is left out, the others shown
