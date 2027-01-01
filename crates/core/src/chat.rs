@@ -1359,14 +1359,18 @@ fn parse_youtube_line(line: &str, out: &mut Vec<ChatMessage>) {
             if let Some(text) = run["text"].as_str() {
                 push_text(&mut parts, text);
             } else if let Some(emoji) = run.get("emoji") {
-                let name = emoji.pointer("/shortcuts/0").and_then(Value::as_str);
-                let url = emoji.pointer("/image/thumbnails/0/url").and_then(Value::as_str);
-                match (emoji["isCustomEmoji"].as_bool(), name, url) {
-                    (Some(true), Some(name), Some(url)) if url.starts_with("https://") => {
-                        parts.push(ChatPart::Emote { name: name.to_string(), url: url.to_string() })
-                    }
+                let text = |path: &str| emoji.pointer(path).and_then(Value::as_str).filter(|t| !t.is_empty());
+                if emoji["isCustomEmoji"].as_bool() != Some(true) {
                     // A standard emoji is its own character.
-                    _ => push_text(&mut parts, emoji["emojiId"].as_str().unwrap_or_default()),
+                    push_text(&mut parts, text("/emojiId").unwrap_or_default());
+                    continue;
+                }
+                // A channel's own has an id no one reads.
+                let name = text("/shortcuts/0").or_else(|| text("/image/accessibility/accessibilityData/label"));
+                let name = name.unwrap_or("emoji");
+                match text("/image/thumbnails/0/url").filter(|url| url.starts_with("https://")) {
+                    Some(url) => parts.push(ChatPart::Emote { name: name.to_string(), url: url.to_string() }),
+                    None => push_text(&mut parts, name),
                 }
             }
         }

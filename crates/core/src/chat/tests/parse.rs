@@ -704,6 +704,27 @@ fn a_youtube_custom_emoji_is_its_image_and_a_standard_one_its_character() {
     assert_eq!(chat[0].text(), "nice :yt: 😂");
 }
 
+/// A channel's emoji with no shortcut goes by the name YouTube gives its picture, or is just an emoji, and one with no
+/// picture is its name: never its long id (chat.rs `parse_youtube_line`: "A channel's own has an id no one reads").
+#[test]
+fn a_youtube_custom_emoji_without_a_shortcut_is_never_its_id() {
+    let parts = |emoji: Value| {
+        let mut whole = json!({ "emojiId": "UCxxxxxxxxxxxxxxxxxxxxxx/AbCdEf", "isCustomEmoji": true });
+        whole.as_object_mut().unwrap().extend(emoji.as_object().unwrap().clone());
+        let line = json!({ "liveChatTextMessageRenderer": {
+            "authorName": { "simpleText": "@viewer" }, "message": { "runs": [{ "emoji": whole }] } } });
+        youtube_chat(vec![yt_dlp::chat_item(1.0, line)]).remove(0).parts
+    };
+    let url = "https://yt3.ggpht.com/abc=w24-h24";
+    let image =
+        json!({ "thumbnails": [{ "url": url }], "accessibility": { "accessibilityData": { "label": "wave" } } });
+    let emote = |name: &str| [ChatPart::Emote { name: name.into(), url: url.into() }];
+    assert_eq!(parts(json!({ "image": image })), emote("wave"));
+    assert_eq!(parts(json!({ "image": image, "shortcuts": [] })), emote("wave"));
+    assert_eq!(parts(json!({ "image": { "thumbnails": [{ "url": url }] } })), emote("emoji"));
+    assert_eq!(parts(json!({ "shortcuts": [":wave:"] })), [ChatPart::Text { text: ":wave:".into() }]);
+}
+
 /// chat.rs `Kind::Tip` ("a Super Chat … (YouTube)") and `ChatMessage::amount` ("A Super Chat's amount is in its text
 /// instead, in whatever currency it was").
 #[test]
