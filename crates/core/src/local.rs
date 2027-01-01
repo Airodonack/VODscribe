@@ -305,7 +305,7 @@ pub fn media(ffmpeg: &Path, path: &Path) -> Result<Media> {
     let version = version(path);
     let out = tools::output(&mut cmd).context("run ffmpeg")?;
     let details = String::from_utf8_lossy(&out.stderr);
-    if seeks_late(path) {
+    if seeks_late(path) && ended(&out) {
         COPIES.lock().unwrap().insert(path.to_path_buf(), (version, can_copy(&details)));
     }
     Ok(Media { duration: length_said(&details, path), ..parse_media(&details) })
@@ -604,10 +604,20 @@ pub fn picture_starts(ffmpeg: &Path, path: &Path) -> f64 {
         // (V: not a cover, which a file of sound can have.)
         .args(["-map", "0:V:0", "-c", "copy", "-frames:v", "1", "-f", "framecrc", "pipe:1"])
         .stdin(Stdio::null());
-    let listed = tools::output(&mut cmd).map(|out| out.stdout).unwrap_or_default();
-    let starts = parse_packets(&String::from_utf8_lossy(&listed)).first().map_or(LATE_PICTURE, |first| first.shown);
-    STARTS.lock().unwrap().insert(path.to_path_buf(), (version, starts));
+    let Ok(out) = tools::output(&mut cmd) else { return LATE_PICTURE };
+    let listed = String::from_utf8_lossy(&out.stdout);
+    let starts = parse_packets(&listed).first().map_or(LATE_PICTURE, |first| first.shown);
+    if ended(&out) {
+        STARTS.lock().unwrap().insert(path.to_path_buf(), (version, starts));
+    }
     starts
+}
+
+/// Whether ffmpeg ended by itself, its work done or refused, and so says what
+/// a file is: not stopped by the system, out of memory say (no code), nor
+/// crashed (Windows, a negative one).
+fn ended(out: &std::process::Output) -> bool {
+    out.status.code().is_some_and(|code| code >= 0)
 }
 
 /// Which of a file's picture and sound ffmpeg can copy.

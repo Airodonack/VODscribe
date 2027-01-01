@@ -159,6 +159,16 @@ impl Run {
         *self.stop.stopped.lock().unwrap() || self.ended.load(Ordering::Relaxed)
     }
 
+    /// Ends as the system ends a program that's out of memory or broken: the
+    /// answer returns this.
+    pub fn crashes(&self) -> i32 {
+        if cfg!(windows) {
+            return 0xC000_0005_u32 as i32;
+        }
+        self.stop.stop();
+        0
+    }
+
     /// Waits at `gate` till the test opens it; false if the app stopped the
     /// run meanwhile.
     pub fn hold(&self, gate: &Gate) -> bool {

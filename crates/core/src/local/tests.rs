@@ -584,6 +584,25 @@ fn where_a_files_picture_starts_is_asked_once_till_it_changes() {
     assert_eq!(pc.ffmpeg.runs().len(), 2);
 }
 
+/// An ffmpeg the system ended, or that couldn't be started, hasn't said where
+/// the picture starts, nor what it can copy: asked again, it does, not "none"
+/// till the file changes (core local.rs `ended`).
+#[test]
+fn what_an_ffmpeg_that_crashed_didnt_say_is_asked_again() {
+    let dir = crate::TempDir::new("local-crashed");
+    let file = dir.join("a.ts");
+    Media::video(60.0).write(&file);
+    let program = dir.join("bin/ffmpeg");
+    assert_eq!(picture_starts(&program, &file), LATE_PICTURE, "none there");
+    let crashing = crate::testkit::tools::fake(&program, |run| run.crashes());
+    assert_eq!(picture_starts(&program, &file), LATE_PICTURE);
+    assert_eq!(copies(&program, &file), Copies::default());
+    drop(crashing);
+    let works = Ffmpeg::at(&program);
+    assert_eq!(picture_starts(works.path(), &file), 0.0);
+    assert_eq!(copies(works.path(), &file), Copies { picture: true, sound: true });
+}
+
 /// A file's picture starts at its first keyframe, "`LATE_PICTURE` where ffmpeg
 /// finds none by then, as in a file of sound alone" (core local.rs,
 /// `picture_starts`), its cover being no picture. Made with ffmpeg.
