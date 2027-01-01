@@ -9,7 +9,8 @@
 // The file's storyboard is made on adding it, and its library picture
 // comes from it (red: the frame an eighth in, the keyframe at 0). Hovering
 // shows the storyboard's nearest frame, then, the player open and the
-// pointer resting, the exact frame. A selection begun with I keeps through
+// pointer resting, the exact frame, which stays the exact one while the
+// pointer moves on slowly. A selection begun with I keeps through
 // a click on the timeline, for O there; its edges show their frames: its
 // start the frame there, its end the frame before. The thumbnail is
 // to the left of the pointer (to its right only at the bar's left end), the
@@ -116,6 +117,46 @@ const HOVER = `
     move("pointermove", time);
   });`;
 
+/** In the page: the pointer moved on from `from` s (arguments [0]) a pixel
+ *  at a time, as many as each of [1] says, one after the other (negative:
+ *  to the left), then the thumbnail within a frame of where it ended (or as
+ *  it was after 5 s): where that is, how many frames a pixel is, and any
+ *  time meanwhile the thumbnail wasn't an exact frame. */
+const SLOWLY = `
+  const [from, turns] = arguments;
+  const move = function () {${POINTER}
+  };
+  const read = () => {${THUMBNAIL}
+  };
+  const bar = document.querySelector(".scrubber");
+  const pixel = Number(bar.dataset.span) / bar.getBoundingClientRect().width;
+  const steps = turns.flatMap((n) => Array(Math.abs(n)).fill(Math.sign(n) * pixel));
+  const to = from + steps.reduce((a, b) => a + b, 0);
+  return new Promise((resolve) => {
+    const lost = [];
+    let at = from;
+    let step = 0;
+    const done = () => {
+      watch.disconnect();
+      clearInterval(timer);
+      clearTimeout(late);
+      resolve({ to, perPixel: pixel * ${FPS}, lost, last: read() });
+    };
+    const check = () => {
+      const t = read();
+      if (!t?.exact) lost.push(t && t.time);
+      else if (step === steps.length && Math.abs(t.time - to) < 1.5 / ${FPS}) done();
+    };
+    const watch = new MutationObserver(check);
+    watch.observe(document.querySelector(".timeline"), { subtree: true, childList: true, attributes: true });
+    const timer = setInterval(() => {
+      if (step === steps.length) return;
+      at += steps[step++];
+      move("pointermove", at);
+    }, 40);
+    const late = setTimeout(done, steps.length * 40 + 5000);
+  });`;
+
 /** In the page: where the tip is, and whether it's over a thumbnail (or its box). */
 const TIP = `
   const tip = document.querySelector(".timeline .tip");
@@ -175,6 +216,9 @@ export default {
       throw new Error(`the library picture is ${colourNamed(picture.rgb)}, not red`);
     if (picture.size[1] !== 90) throw new Error(`the library picture is ${picture.size.join("x")}, not 90 tall`);
 
+    // The count is the e2e build's (CI's Linux lane drives the release package).
+    const counts = await app.hasE2e();
+    const decoders = () => (counts ? app.invoke("player_decoders_started") : null);
     const thumbnail = () => app.js(THUMBNAIL);
     const pointer = (kind, time, type, target) => app.js(POINTER, kind, time, type ?? null, target ?? null);
     const shows = (what, want, { exact = false, tip = null } = {}) =>
@@ -247,6 +291,22 @@ export default {
     const rested = await shows("the exact frame at 2.52 s", "blue", { exact: true });
     ctx.log(`rested at 2.52 s: ${colourNamed(rested.rgb)}, exact, at ${rested.time.toFixed(4)} s`);
     if (Math.abs(rested.time - 2.5) > 1e-6) throw new Error(`the exact frame is at ${rested.time}, not 2.5`);
+    // On from there a pixel at a time, less than a frame each, right, then
+    // left past where it rested, then right again: never back to a keyframe,
+    // and few decoders started for it (one for each half second or so to the
+    // left; this video's frames are small enough to all be held).
+    const startedBefore = await decoders();
+    const slowly = await app.js(SLOWLY, 2.52, [40, -100, 60]);
+    const started = (await decoders()) - startedBefore;
+    ctx.log(
+      `slowly right, left and right to ${slowly.to.toFixed(3)} s, ${slowly.perPixel.toFixed(2)} frames a pixel: the frame at ${slowly.last?.time} s, ${counts ? started : "uncounted"} decoders started`,
+    );
+    if (slowly.perPixel >= 1) throw new Error(`a pixel is ${slowly.perPixel} frames: too many to move slowly`);
+    if (slowly.lost.length)
+      throw new Error(`moving slowly, the exact frame went for the one at ${slowly.lost.join(", ")} s`);
+    if (!slowly.last?.exact || Math.abs(slowly.last.time - slowly.to) >= 1.5 / FPS)
+      throw new Error(`moved slowly to ${slowly.to} s, the thumbnail is ${JSON.stringify(slowly.last)}`);
+    if (started > 5) throw new Error(`moving slowly started ${started} decoders`);
 
     // 3. A selection 2-4 s (I at 2, a click on the timeline at 4, O there:
     //    the click moves the playhead and keeps the selection begun); its end
@@ -313,9 +373,6 @@ export default {
     await pointer("pointermove", 4.6);
     await pointer("pointermove", 4.5 + half);
     await shows("the exact frame at 4.5 s", "magenta", { exact: true });
-    // The count is the e2e build's (CI's Linux lane drives the release package).
-    const counts = await app.hasE2e();
-    const decoders = () => (counts ? app.invoke("player_decoders_started") : null);
     const before = await decoders();
     await pointer("pointerdown", 4.5 + half);
     await pointer("pointerup", 4.5 + half);

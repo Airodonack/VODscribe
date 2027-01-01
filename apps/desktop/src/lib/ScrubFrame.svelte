@@ -65,7 +65,8 @@
 
   // The storyboard's frame of each moment, one asked at a time (latest.ts);
   // one come for a moment since moved on from still shows while the newest
-  // is asked: a frame near the pointer beats none.
+  // is asked: a frame near the pointer beats none. None is asked for while
+  // the exact frame shows; that gone, the moment's is.
   type Found = { time: number; image: ImageBitmap } | null;
   const asking = latest<{ doc: Doc; time: number; within: number }, Found>({
     async fetch(want) {
@@ -90,7 +91,9 @@
     },
   });
 
-  $effect(() => asking.want({ doc, time, within }));
+  $effect(() => {
+    if (!exact) asking.want({ doc, time, within });
+  });
 
   $effect(() => {
     if (exact) draw(exact.image, exact.time, true);

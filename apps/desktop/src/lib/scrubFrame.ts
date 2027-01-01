@@ -1,5 +1,6 @@
 // Where the timeline's thumbnail (ScrubFrame.svelte) and its time tip go,
-// and which moment they show: the arithmetic, apart, to test.
+// which moment they show, and how fast it moves: the arithmetic, apart, to
+// test.
 
 /** The thumbnail's height in CSS pixels: inside the timeline's 48 px bar. */
 export const FRAME_HEIGHT = 44;
@@ -33,4 +34,25 @@ export function place(x: number, width: number, tip: number, frame: number) {
 /** Seconds `NEAR_PX` pixels cover on a timeline showing `span` seconds `width` pixels wide. */
 export function nearWithin(span: number, width: number): number {
   return width > 0 ? (span / width) * NEAR_PX : 0;
+}
+
+/** An animation frame, near enough, in ms: a little under a 60 Hz screen's, so a move each frame counts alone. */
+const TICK_MS = 12;
+
+/** How far the moment under the pointer moves per animation frame. */
+export class Pace {
+  /** When the animation frame being counted began, the moment before it, and the last moment. */
+  #began = NaN;
+  #from = NaN;
+  #last = NaN;
+
+  /** The moment is `time` now (`now`, in ms): the seconds it moved in this animation frame, NaN for the first. */
+  moved(time: number, now: number): number {
+    if (!(now - this.#began < TICK_MS)) {
+      this.#began = now;
+      this.#from = this.#last;
+    }
+    this.#last = time;
+    return Math.abs(time - this.#from);
+  }
 }

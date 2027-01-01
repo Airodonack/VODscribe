@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { edgeShows } from "./media.ts";
-import { nearWithin, place } from "./scrubFrame.ts";
+import { Pace, nearWithin, place } from "./scrubFrame.ts";
 
 test("the thumbnail sits to the left of the line, off it, and to the right only at the left end", () => {
   // 80 px of frame, a 40 px tip, on an 800 px timeline: the tip centred on the line.
@@ -38,4 +38,16 @@ test("a selection's end shows the frame before it, its start its own", () => {
 test("a stored frame counts as near within 30 pixels of the view's time", () => {
   assert.equal(nearWithin(600, 1200), 15);
   assert.equal(nearWithin(10, 0), 0);
+});
+
+test("the pace is how far the moment moved in the animation frame", () => {
+  const pace = new Pace();
+  assert.ok(Number.isNaN(pace.moved(5, 0)), "the first moment moved from nowhere");
+  assert.equal(pace.moved(5.25, 16), 0.25);
+  // Several moves in one animation frame count together; the next frame counts anew.
+  assert.equal(pace.moved(5.5, 20), 0.5);
+  assert.equal(pace.moved(5.75, 24), 0.75);
+  assert.equal(pace.moved(6, 32), 0.25);
+  // A jump after a rest is a jump, however long the rest.
+  assert.equal(pace.moved(16, 5000), 10);
 });

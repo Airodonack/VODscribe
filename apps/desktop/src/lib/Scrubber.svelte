@@ -854,12 +854,15 @@
       !hoverActivity &&
       (!drag || drag.kind === "scrub" || drag.kind === "edge"),
   );
-  // Its exact frame, from the app's own player, once the pointer rests.
+  // Its exact frame, from the app's own player, once the pointer rests or
+  // while it moves slowly; dragging, only at rest, since each move seeks the
+  // player there and the picture itself shows that frame.
   const exact = new ExactFrame();
   $effect(() => {
     const doc = framed && hover !== null ? memo : undefined;
     const at = tipTime;
-    untrack(() => exact.want(doc, at));
+    const [rate, dragging] = [fps, !!drag];
+    untrack(() => exact.want(doc, at, rate, dragging));
   });
   $effect(() => () => exact.clear());
   // The thumbnail's width, kept from one hover to the next (an empty box
