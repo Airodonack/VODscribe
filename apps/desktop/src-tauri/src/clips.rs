@@ -1913,10 +1913,14 @@ pub(crate) fn let_go(app: &AppHandle, gone: impl IntoIterator<Item = Gone>) {
 }
 
 /// What's left of clip `id` once it's gone from the library: its files
-/// (`let_go_files`) and its thumbnail deleted, and the page told.
+/// (`let_go_files`) and its thumbnail deleted, and the page told. A drag
+/// handing it out now keeps its names, as the app it's let go on may yet take
+/// them (`Cutter::is_giving`; asked under the library's hold it was deleted
+/// under, which that drag's end waits for: `DragOut::taken`).
 pub(crate) fn after_delete(app: &AppHandle, id: i64, file: Option<String>, handed_out: bool) {
     crate::clipboard::forget(app, id);
-    let_go_files(&app.state::<AppState>().paths, id, file.as_deref(), handed_out);
+    let state = app.state::<AppState>();
+    let_go_files(&state.paths, id, file.as_deref(), handed_out || state.clips.is_giving(id));
     let _ = std::fs::remove_file(thumb_path(app, id));
     crate::page::emit(app, "clip-removed", id);
 }

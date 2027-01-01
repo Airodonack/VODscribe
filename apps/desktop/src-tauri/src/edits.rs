@@ -581,7 +581,14 @@ pub(crate) async fn rename_edit(app: AppHandle, id: i64, title: String) -> CmdRe
 pub(crate) async fn delete_edit(app: AppHandle, state: State<'_, AppState>, id: i64) -> CmdResult<()> {
     let gone = {
         let db = state.db.lock().unwrap();
-        let gone = delete_edit_in(&db, id, |clip| state.clips.stop(clip)).map_err(err)?;
+        let mut gone = delete_edit_in(&db, id, |clip| state.clips.stop(clip)).map_err(err)?;
+        // Being dragged out now, the names given stay, as a clip's do
+        // (`clips::after_delete`): asked here, as that drag may be over, and
+        // its names taken, once the library is let go of.
+        gone.handed_out |= state.clips.is_giving(id);
+        for (clip, handed_out) in &mut gone.clips {
+            *handed_out |= state.clips.is_giving(clip.id);
+        }
         state.history.forget(Doc::Edit(id));
         gone
     };

@@ -51,6 +51,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Marking a clip doesn't restart it. A highlight or a cut added while it was being made began it again.
   - Cancel stops a paste being copied. It did nothing until the clip's whole file was there, a while on a slow drive.
   - Undo keeps later changes made elsewhere. Undoing a clip's rename on the clip bar could also take back what was changed in the editor since, and Redo didn't return it.
+  - Deleting mid-drag keeps the dragged file. A clip or edit deleted while it was being dragged into another app took the file that app was given with it.
   - Remove can delete a whole clip. Taking all of a clip out in the editor deletes it as Delete does, undone in one step, rather than leaving its file behind.
   - Remove takes short stretches with the rest. All of an edit picked between its cuts, the first stretch a frame long, was refused with "Nothing of the edit plays there."
   - Lines cut in edits read right. In a language without spaces they gained some, and a line you had corrected went back to the old words.

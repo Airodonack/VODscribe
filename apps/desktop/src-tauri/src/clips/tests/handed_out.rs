@@ -921,3 +921,38 @@ fn a_file_given_as_the_library_refused_to_note_it_stays_with_its_clip_deleted_la
         assert!(given.is_file(), "{how}: the file another app has went");
     }
 }
+
+/// A clip or an edit deleted while a drag is handing it out keeps the name
+/// the drag gave: the app it's let go on may yet take it (`after_delete`: "A
+/// drag handing it out now keeps its names, as the app it's let go on may yet
+/// take them").
+#[test]
+fn a_clip_or_edit_deleted_during_its_drag_keeps_the_name_the_drag_gave() {
+    use crate::testkit::{LetGo, Receiver};
+    for (command, args) in [("delete_clip", "id"), ("delete_clips", "ids"), ("delete_edit", "id")] {
+        let app = TestApp::new();
+        let vod = app.add_video_file("Day 3.mp4", 60.0);
+        let given = if command == "delete_edit" {
+            let edit = app.edit_of(&[(vod.id, 0.0, 30.0)]);
+            app.invoke("render_edit_now", json!({ "id": edit })).unwrap();
+            rendered(&app, edit, None);
+            app.invoke("drag_edit", json!({ "id": edit, "drag": 1 })).unwrap();
+            app.invoke(command, json!({ args: edit })).unwrap();
+            let drag = app.drags().last();
+            drag.let_go(LetGo::On(Receiver::taking_files("Kdenlive")));
+            app.drag_ended();
+            drag.given()[0].clone()
+        } else {
+            let clip = app.make_clip(vod.id, "0:10", "0:20");
+            let name = drag_name(&app.db(), vodscribe_core::settings::ClipFormat::Mp4, clip.id);
+            let drag = DragOut::new(app.handle().clone(), vec![(clip.id, name)]);
+            let Made::Ready(given) = drag.file(0) else { panic!("not handed out") };
+            let which = if args == "ids" { json!([clip.id]) } else { json!(clip.id) };
+            app.invoke(command, json!({ args: which })).unwrap();
+            drag.taken();
+            drag.over();
+            given
+        };
+        assert!(given.is_file(), "{command}: the file the drag gave went before it was let go");
+    }
+}
