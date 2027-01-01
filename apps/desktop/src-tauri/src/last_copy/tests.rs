@@ -1,5 +1,6 @@
 //! A start while the last copy of the app is still ending (last_copy.rs).
 
+#[cfg(any(target_os = "linux", windows))]
 use super::*;
 
 /// The app the plugin's names are for, on the test's bus.

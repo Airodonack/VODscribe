@@ -35,6 +35,7 @@ One file per scenario, each on an empty library. A scenario's `expects` says wha
 - `drop-link.mjs`: a VOD link dragged in from another app, as a link or as text, adds it; one of the page's own adds nothing.
 - `drop-virtual.mjs`: a video with no path dropped on the window (a zip in Explorer or an archive manager, a promise on a Mac) opens once received, and one its app can't give is said; on a Mac also a promise and a file dragged together, on Linux a sandboxed app's file.
 - `edit-footage-thumbnail.mjs`: the timeline's thumbnail over an edit's piece from a site.
+- `edit-transcribe.mjs`: what an edit plays transcribed from it, its VOD no longer in the library; one stopped keeps its lines.
 - `edits.mjs`: making, renaming, cutting and rendering an edit.
 - `export-whole.mjs`: C with no cuts clips the whole video.
 - `holes.mjs`: an edit whose file was deleted outside the app shows the hole.
