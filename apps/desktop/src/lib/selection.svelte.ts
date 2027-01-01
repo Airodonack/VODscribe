@@ -125,10 +125,13 @@ export class Selection<T> {
     this.#base = this.items;
   }
 
-  /** What the box holds now, `found` (in on-screen order), picked: after what was before it, if `adding`. */
+  /** What the box holds now, `found` (in on-screen order), picked: after what
+   *  was before it, if `adding`. With nothing in it, as nothing picked (`clear`). */
   boxed(found: T[], adding: boolean) {
     const base = adding ? this.#base : [];
-    this.set([...base, ...found.filter((f) => !base.some((b) => this.#same(b, f)))]);
+    const held = [...base, ...found.filter((f) => !base.some((b) => this.#same(b, f)))];
+    if (held.length) this.set(held);
+    else this.clear();
   }
 
   /** A plain click on a clip bar's pill (or an Alt-click on a stretch): `item`
@@ -138,11 +141,15 @@ export class Selection<T> {
     else this.#to({ items: [item], anchor: item });
   }
 
-  /** Keeps only what `still` says is there yet (a cut moved, a clip deleted another way). */
+  /** Keeps only what `still` says is there yet (a cut moved, a clip deleted
+   *  another way); with none of it, the open item, if it's there. */
   keep(still: (item: T) => boolean) {
     // The anchor needn't be picked: a Ctrl-click takes one out, and it's the anchor then.
     if (this.anchor !== null && !still(this.anchor)) this.anchor = null;
-    if (!this.items.every(still)) this.items = this.items.filter(still);
+    if (this.items.every(still)) return;
+    this.items = this.items.filter(still);
+    const open = this.#current();
+    if (!this.items.length && open !== null && still(open)) this.clear();
   }
 
   /** Lets go: the open item alone stays picked, if there's one. */

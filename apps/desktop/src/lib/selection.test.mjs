@@ -629,3 +629,32 @@ test("boxes that touch at an edge, or lie to one side, don't overlap", () => {
   assert.equal(selection.overlaps(rect(20, 0, 30, 10), rect(0, 0, 10, 10)), false);
   assert.equal(selection.overlaps(rect(0, 20, 10, 30), rect(0, 0, 10, 10)), false);
 });
+
+// selection.svelte.ts: "what stays picked is the library's open row"; `boxed`: "With nothing in it, as nothing picked".
+test("a box drawn over nothing, or the rows picked deleted, leaves the open row picked: a Ctrl-click then picks two", () => {
+  fresh();
+  open = vod(1);
+  const emptied = [
+    () => {
+      library.beginBox();
+      library.boxed([vod(2)], false);
+      library.boxed([], false);
+    },
+    () => {
+      library.set([vod(2), vod(3)]);
+      library.keep((r) => r.id === 1);
+    },
+  ];
+  for (const empty of emptied) {
+    library.clear();
+    empty();
+    assert.deepEqual(library.items, [vod(1)]);
+    assert.equal(library.picking, false);
+    library.click(vod(2), "toggle", rows);
+    assert.deepEqual(library.items, [vod(1), vod(2)]);
+  }
+  // The open row gone too: nothing.
+  library.keep(() => false);
+  assert.deepEqual(library.items, []);
+  fresh();
+});
