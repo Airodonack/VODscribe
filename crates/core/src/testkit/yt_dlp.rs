@@ -1,7 +1,8 @@
 //! A fake yt-dlp that answers as yt-dlp does to what the app asks of it: a
 //! VOD's details (`-J`, from what the test says the site serves), its
 //! downloads (`fetch::download`: the audio, the whole video, or a section of
-//! it), written as fake media files (`Media`) cut from the VOD's link, and
+//! it), written as fake media files (`Media`) cut from the VOD's link, their
+//! picture no taller than the format asked for (`-f`, "height<=480"), and
 //! its version (`--version`, `tools::update_yt_dlp`). A YouTube video's chat
 //! replay (`--write-subs --sub-langs live_chat`, `chat::fetch`) is written a
 //! line at a time to its part file, as yt-dlp writes it, then renamed into
@@ -483,6 +484,13 @@ fn answer(run: &mut Run, site: &Site) -> i32 {
     let sound_alone = audio || written.contains("-vn");
     let mut media = if sound_alone { Media::sound(to - from) } else { Media::video(to - from) };
     media.cut_from = Some((url, from));
+    if let (Some(video), Some(most)) = (&mut media.video, run.after("-f").as_deref().and_then(tallest))
+        && video.height > most
+    {
+        // As sites have them, its sides even: 854x480, 1280x720.
+        video.width = (video.width * most / video.height).next_multiple_of(2);
+        video.height = most;
+    }
     let ext = match (audio, matroska) {
         (true, _) => "m4a",
         (false, true) => "mkv",
@@ -579,6 +587,14 @@ fn speaks(args: &[String]) -> bool {
 fn told_length(args: &[String]) -> Option<f64> {
     let given = args.iter().find_map(|a| a.strip_prefix("ffmpeg_i:"))?;
     given.rsplit_once(" -t ")?.1.split_whitespace().next()?.parse().ok()
+}
+
+/// The tallest picture format selection `format` asks for first
+/// ("bv*[height<=480]+ba/…"), if it says.
+fn tallest(format: &str) -> Option<u32> {
+    let (_, rest) = format.split_once("height<=")?;
+    let digits = rest.find(|c: char| !c.is_ascii_digit()).unwrap_or(rest.len());
+    rest[..digits].parse().ok()
 }
 
 /// The part file at `part`, `bytes` long: no media yet.

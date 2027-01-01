@@ -407,6 +407,28 @@ fn a_fake_yt_dlp_serves_details_and_sections_of_a_vod() {
     assert!(fetch::probe(&yt_dlp, "https://www.youtube.com/watch?v=other", &info_path, &never()).is_err());
 }
 
+/// Asked for a video at most so tall, as Settings › Storage has the app ask
+/// (`clips::selector`), the site gives that one; asked for one taller than
+/// it has, the tallest it has.
+#[test]
+fn a_fake_yt_dlps_video_is_no_taller_than_asked() {
+    let dir = TempDir::new("kit-yt-dlp-height");
+    let fake = YtDlp::at(dir.join("bin/yt-dlp"));
+    let url = "https://www.youtube.com/watch?v=noa29qsTc4g";
+    fake.serves(yt_dlp::details("youtube", "noa29qsTc4g", url, "The test video", 600.0));
+    let yt_dlp = tools::YtDlp { path: fake.path().into(), js_runtime: None, cache: None };
+    let info_path = dir.join("info.json");
+    fetch::probe(&yt_dlp, url, &info_path, &never()).unwrap();
+    let ffmpeg = dir.join("bin/ffmpeg");
+    for (asked, size) in [(480, (854, 480)), (720, (1280, 720)), (1080, (1920, 1080)), (2160, (1920, 1080))] {
+        let wanted = fetch::Wanted::Video { selector: &crate::clips::selector(asked), ffmpeg: &ffmpeg };
+        let out = dir.join(format!("video-{asked}"));
+        let file = fetch::download(&yt_dlp, &info_path, &out, wanted, &never(), |_| {}).unwrap();
+        let video = Media::read(&file).unwrap().video.unwrap();
+        assert_eq!((video.width, video.height), size, "asked for {asked}");
+    }
+}
+
 #[test]
 fn a_fake_worker_says_the_words_heard_in_its_stretch() {
     let dir = TempDir::new("kit-worker");

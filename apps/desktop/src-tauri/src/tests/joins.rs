@@ -16,6 +16,7 @@ mod import_undo;
 mod quit_and_queues;
 mod received;
 mod removed_vod;
+mod settings;
 mod settle_names;
 mod transcription_and_search;
 mod undo_across;

@@ -8,6 +8,7 @@ Integration tests across the app's parts, a file for each join: what one part le
 - `quit_and_queues.rs`: one quit or crash with a job in every queue, a second quit as they carry on, and each queue's order when asked in turn.
 - `received.rs`: a file dropped with no path, received into the library: played and clipped from the library's copy, erased with its VOD, and still its VOD's after a crash.
 - `removed_vod.rs`: a VOD removed under an edit: the stretches kept for it, its chapters and highlights on them, the holes it plays and renders, and undo in it after.
+- `settings.rs`: a setting changed reaches every queue at its next job: how clips and edits are made, how tall videos download, what transcribes, whether the file host is asked; and all of them after Reset settings.
 - `settle_names.rs`: clips 0.7.1 made, settled at the start, and the files and names they're handed out by, made again and deleted.
 - `transcription_and_search.rs`: lines found as they come, each once when a stretch is transcribed again, a phrase across two stretches, and an empty search of a VOD transcribed in part.
 - `undo_across.rs`: one history over marks, clips, edits and pastes.
