@@ -178,6 +178,23 @@ fn a_long_piece_plays_from_each_section_and_waits_between() {
     assert_eq!(t.duration(), 600.0);
 }
 
+/// Footage that ends within its leeway of where it's asked for (footage.rs
+/// `EPSILON`, a millisecond: a section's ends are whole ones, a VOD's may not
+/// be) is all there: its last frame stays to the end, and nothing waits for
+/// footage that won't come. Two milliseconds short, the rest waits.
+#[test]
+fn footage_a_moment_short_of_the_end_is_all_of_it() {
+    let length = 634.5664;
+    let until = |to: f64| move |_: i64, a: f64, b: f64| vec![(a, b.min(to), footage("s.mkv", 0.0))];
+    let of = |to: f64| Timeline::of(&[piece(1, 7, 0.0, length), piece(2, 7, 10.0, 20.0)], until(to));
+    let spans = |t: Timeline| t.stretches().iter().map(|s| (s.length, s.source.is_some())).collect::<Vec<_>>();
+    assert_eq!(spans(of(634.566)), [(length, true), (10.0, true)]);
+    assert_eq!(spans(of(length - 0.002)).iter().filter(|(_, here)| !here).count(), 1);
+    let covering = |to: f64| Timeline::covering(length, until(to)(7, 0.0, length));
+    assert_eq!(spans(covering(634.566)), [(length, true)]);
+    assert_eq!(spans(covering(length - 0.002)).iter().filter(|(_, here)| !here).count(), 1);
+}
+
 /// Where a timeline changed plays the same as before, from a time in it: to
 /// the first join where the two part, and only to the end of what was in where
 /// more has come in (timeline.rs `Timeline::same_until`).

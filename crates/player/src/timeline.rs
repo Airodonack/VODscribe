@@ -7,7 +7,7 @@
 use std::path::{Path, PathBuf};
 
 use vodscribe_core::edits::EditPiece;
-use vodscribe_core::footage::Source;
+use vodscribe_core::footage::{EPSILON, Source};
 
 /// A part of the timeline, from `at` for `length` seconds, playing `source`
 /// from `from` seconds into it (if the footage is here).
@@ -76,6 +76,20 @@ pub struct Timeline {
 /// Stretches shorter than this aren't worth a frame.
 const SLIVER: f64 = 1e-6;
 
+/// Lays `length` with no footage at `at`, after `stretches`: it waits for
+/// its footage. Where that's within the footage's leeway (`EPSILON`) after
+/// some, none is missing: the last frame stays that long. How long was laid.
+fn wait(stretches: &mut Vec<Stretch>, at: f64, piece_id: Option<i64>, length: f64) -> f64 {
+    if length < SLIVER {
+        return 0.0;
+    }
+    match stretches.last_mut().filter(|s| length <= EPSILON && s.source.is_some() && s.piece_id == piece_id) {
+        Some(last) => last.length += length,
+        None => stretches.push(Stretch { at, length, piece_id, source: None, from: 0.0, sound: None }),
+    }
+    length
+}
+
 impl Timeline {
     /// One file, played whole.
     pub fn file(path: &Path, duration: f64) -> Timeline {
@@ -99,19 +113,6 @@ impl Timeline {
     pub fn of(pieces: &[EditPiece], cover: impl Fn(i64, f64, f64) -> Vec<(f64, f64, Source)>) -> Timeline {
         let mut stretches = Vec::new();
         let mut at = 0.0;
-        let wait = |stretches: &mut Vec<Stretch>, at: &mut f64, piece: i64, length: f64| {
-            if length >= SLIVER {
-                stretches.push(Stretch {
-                    at: *at,
-                    length,
-                    piece_id: Some(piece),
-                    source: None,
-                    from: 0.0,
-                    sound: None,
-                });
-                *at += length;
-            }
-        };
         for p in pieces {
             for (a, b) in p.spans() {
                 let mut done = a;
@@ -120,7 +121,7 @@ impl Timeline {
                     if to - from < SLIVER {
                         continue;
                     }
-                    wait(&mut stretches, &mut at, p.id, from - done);
+                    at += wait(&mut stretches, at, Some(p.id), from - done);
                     let start = from - source.offset;
                     stretches.push(Stretch {
                         at,
@@ -133,7 +134,7 @@ impl Timeline {
                     at += to - from;
                     done = to;
                 }
-                wait(&mut stretches, &mut at, p.id, b - done);
+                at += wait(&mut stretches, at, Some(p.id), b - done);
             }
         }
         Timeline { stretches }
@@ -147,24 +148,12 @@ impl Timeline {
     pub fn covering(duration: f64, cover: Vec<(f64, f64, Source)>) -> Timeline {
         let mut stretches = Vec::new();
         let mut at = 0.0;
-        let wait = |stretches: &mut Vec<Stretch>, from: f64, to: f64| {
-            if to - from >= SLIVER {
-                stretches.push(Stretch {
-                    at: from,
-                    length: to - from,
-                    piece_id: None,
-                    source: None,
-                    from: 0.0,
-                    sound: None,
-                });
-            }
-        };
         for (from, to, source) in cover {
             let (from, to) = (from.max(at), to.min(duration));
             if to - from < SLIVER {
                 continue;
             }
-            wait(&mut stretches, at, from);
+            wait(&mut stretches, at, None, from - at);
             let start = from - source.offset;
             stretches.push(Stretch {
                 at: from,
@@ -176,7 +165,7 @@ impl Timeline {
             });
             at = to;
         }
-        wait(&mut stretches, at, duration);
+        wait(&mut stretches, at, None, duration - at);
         Timeline { stretches }
     }
 

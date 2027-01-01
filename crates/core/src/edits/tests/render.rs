@@ -260,6 +260,33 @@ fn renders_need_the_footage() {
     assert!(covers(&partly(1, 10.0, 17.0), 10.0, 17.0) && !covers(&partly(1, 10.0, 20.0), 10.0, 20.0));
 }
 
+/// A section ends at a whole millisecond (footage.rs `section`), so one of a
+/// VOD 634.5664 s long ends just before the VOD does: the edit of all of it
+/// has its footage, as `footage::find` says it does (footage.rs `EPSILON`:
+/// "Leeway in matching a stretch to footage's ends: a millisecond"), and
+/// renders. Two milliseconds short, it waits for the rest.
+#[test]
+fn an_edit_to_the_very_end_of_a_vod_renders_from_a_section_that_ends_at_a_whole_millisecond() {
+    let length = 634.5664;
+    let (from, to) = crate::footage::section(0.0, length, Some(length));
+    assert!(to < length, "{to}");
+    let (db, vod, edit) = with_edit();
+    db.add_piece(edit, vod, (0.0, 600.0), "a", None).unwrap();
+    let mut pieces = db.edit_pieces(edit).unwrap();
+    pieces[0].end = length;
+    let section = Source { path: "/f/s.mkv".into(), offset: from, section: None };
+    let until = |to: f64| {
+        let section = section.clone();
+        move |_: i64, a: f64, b: f64| vec![(a, b.min(to), section.clone())]
+    };
+    assert!(covers(&until(to)(vod, 0.0, length), 0.0, length));
+    let whole = Piece { source: Some("/f/s.mkv".into()), start: 0.0, end: to };
+    assert_eq!(render_pieces(&pieces, until(to)).unwrap(), [whole]);
+    let short = until(length - 0.002);
+    assert!(!covers(&short(vod, 0.0, length), 0.0, length));
+    assert!(render_pieces(&pieces, short).is_err());
+}
+
 /// A piece trimmed by a frame makes its edit's file out of date: what plays
 /// is kept to the microsecond (edits.rs `Db::made_of`: "what plays (each
 /// VOD's stretches, in order, to the microsecond)").

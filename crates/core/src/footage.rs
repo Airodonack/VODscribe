@@ -36,7 +36,7 @@ pub const MARGIN: f64 = 30.0;
 pub const KEYFRAME_GAP: f64 = 10.0;
 
 /// Leeway in matching a stretch to footage's ends: a millisecond.
-const EPSILON: f64 = 0.001;
+pub const EPSILON: f64 = 0.001;
 
 /// How far behind the end of what's whole of a section downloading its
 /// footage is used: its last frames may need ones after them to show.

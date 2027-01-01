@@ -22,7 +22,7 @@ use rusqlite::{OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
 
 use crate::db::{CLIP_COLUMNS, CLIP_JOIN, ClipStatus, Db, MARK_DETAIL_COLUMNS, MarkDetail, mark_detail, now};
-use crate::footage::Source;
+use crate::footage::{self, Source};
 use crate::render::Piece;
 use crate::settings::ClipEncoding;
 use crate::time::Flicks;
@@ -607,16 +607,18 @@ pub fn cutting_out(pieces: &[EditPiece], from: f64, to: f64) -> Vec<(i64, Cuttin
     out
 }
 
-/// Whether `cover` (`footage::cover` of `start`..`end`) has all of it, with no gap.
+/// Whether `cover` (`footage::cover` of `start`..`end`) has all of it, with
+/// no gap its leeway doesn't allow (`footage::EPSILON`), so what it says is
+/// here isn't missing to a render.
 pub fn covers(cover: &[(f64, f64, Source)], start: f64, end: f64) -> bool {
     let mut at = start;
     for (from, to, _) in cover {
-        if *from > at + 1e-6 {
+        if *from > at + footage::EPSILON {
             return false;
         }
         at = at.max(*to);
     }
-    at >= end - 1e-6
+    at >= end - footage::EPSILON
 }
 
 /// What to render for `pieces`: each one's spans, from the footage `cover`
@@ -630,7 +632,8 @@ pub fn render_pieces(
     let mut out = Vec::new();
     for p in pieces {
         let gap = |out: &mut Vec<Piece>, from: f64, to: f64| {
-            if to - from < 1e-6 {
+            // (As `covers`.)
+            if to - from <= footage::EPSILON {
                 return Ok(());
             }
             if !p.hole {
