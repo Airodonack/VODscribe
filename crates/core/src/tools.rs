@@ -1067,10 +1067,12 @@ pub(crate) fn output_within(
     // while the computer sleeps: a sleep counts as a second.
     let mut waited = Duration::ZERO;
     let status = loop {
-        if let Some(status) = child.try_wait()? {
+        // Asked first: given up, its answer isn't wanted, also if it has one by now.
+        let canceled = cancel.load(std::sync::atomic::Ordering::Relaxed);
+        if !canceled && let Some(status) = child.try_wait()? {
             break status;
         }
-        if waited >= limit || cancel.load(std::sync::atomic::Ordering::Relaxed) {
+        if canceled || waited >= limit {
             if let Some(ending) = child.kill_within(limit.min(Duration::from_secs(1))) {
                 STUCK.lock().unwrap().push((program, ending));
             }
