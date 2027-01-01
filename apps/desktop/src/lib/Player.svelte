@@ -46,7 +46,7 @@
   import { legendBindings } from "./copyPaste";
   import { hideNote, noteHidden } from "./permission";
   import { videoDownloads } from "./videos.svelte";
-  import { chosenClips, chosenSegments, clipSegments, removeChosenClips } from "./bulk";
+  import { carryChosen, chosenClips, chosenSegments, clipSegments, removeChosenClips } from "./bulk";
   import { snippets } from "./selection.svelte";
   import { gaps, transcribeChoices, transcribeRest, transcribeStretchOf } from "./stretches";
   import { shortMode } from "./shortMode.svelte";
@@ -620,16 +620,21 @@
   }
 
   // Clip dragged rather than clicked: the lit-up stretch carried, as a clip's
-  // pill is (dragout.ts carry), with no key held: onto an edit or the clip
+  // pill is (dragout.ts carry), or each one picked (bulk.ts), with no key held: onto an edit or the clip
   // bar, or past the window's edge into another app. Pressed and let go in
   // place, it's a click; the let-go of a drag landing on the button again
   // isn't one (pressToDrag).
   function onClipDrag(e: PointerEvent) {
+    const from = clipButton?.getBoundingClientRect() ?? new DOMRect(e.clientX, e.clientY);
+    if (chosenSegments().length) {
+      clipHover = false;
+      void carryChosen(from, e.clientX, e.clientY);
+      return;
+    }
     const picked = cuts.selection;
     const range = picked ? { start: frameStart(picked.start, fps), end: frameStart(picked.end, fps) } : stretch;
     if (!range || range.end <= range.start) return;
     clipHover = false;
-    const from = clipButton?.getBoundingClientRect() ?? new DOMRect(e.clientX, e.clientY);
     carry({
       vod,
       start: range.start,

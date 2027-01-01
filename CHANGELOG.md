@@ -17,6 +17,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Twitch starts once it fits. On a Mac, its player had to be told again after it had been too small to start.
   - Timeline thumbnails no longer stay missing. Quitting while they were being made could leave gaps for good.
   - Failed clips aren't hidden by others. With several stretches picked, C kept quiet about one that couldn't be made once the rest were.
+  - Clip drags every stretch you picked. With several selected on a VOD's timeline, dragging the Clip button took only the one at the playhead.
   - Only still presses lift a stretch. On the picture, one that moved slowly or ended off it picked the stretch up too.
   - Dragging names a clip that failed. With one among those picked, nothing went out and nothing said why.
   - Dragging a stretch again keeps it. Picked up while another app was still getting its clip, or made a clip with C meanwhile, it could be lost.

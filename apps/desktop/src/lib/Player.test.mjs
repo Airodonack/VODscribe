@@ -13,7 +13,7 @@ const look = `{
     seen: () => ({ open: active, plays: canEmbed(vod) && playing, at: now, error }), getting: () => getting,
     play: () => (canEmbed(vod) ? togglePlay() : playByDownloading()),
     click: seekTo, key: onKey, full: () => fullscreen, captions: () => stripShown,
-    starts: () => from, muted: () => controls?.volume?.muted() };
+    drag: onClipDrag, starts: () => from, muted: () => controls?.volume?.muted() };
   host = globalThis.host();`;
 // What the web view's player has on the page, and its error, for a spec to say when.
 const webVideo = "video = globalThis.webVideo(onError);";
@@ -75,17 +75,37 @@ const hearing = new Set();
 page.requestAnimationFrame = (/** @type {(now: number) => void} */ f) => setTimeout(() => f(performance.now()), 2);
 page.cancelAnimationFrame = (/** @type {number} */ id) => clearTimeout(id);
 page.location = { origin: "http://localhost", hostname: "localhost", href: "http://localhost/" };
+/** Lets go of what's carried (dragout.ts). */
+let letGo = () => {};
 page.window = {
-  addEventListener: (/** @type {string} */ name, /** @type {any} */ f) => name === "message" && hearing.add(f),
+  addEventListener: (/** @type {string} */ name, /** @type {any} */ f) => {
+    if (name === "message") hearing.add(f);
+    if (name === "pointercancel") letGo = f;
+  },
   removeEventListener: (/** @type {string} */ _, /** @type {any} */ f) => hearing.delete(f),
+  getSelection: () => null,
 };
+/** Anything else made on the page: a ghost's cards (dragout.ts). */
+const element = () => ({
+  style: {},
+  classList: { add() {}, remove() {} },
+  append() {},
+  remove() {},
+  animate() {},
+  getContext: () => null,
+});
+page.DOMRect = class {};
+page.innerWidth = page.innerHeight = 1000;
 /** The site's frame there now, and what its player was told. @type {any} */
 let frame = null;
 /** @type {string[]} */
 let told = [];
 page.document = {
   querySelector: () => null,
-  createElement: () => {
+  elementFromPoint: () => null,
+  body: { appendChild() {}, classList: { add() {}, remove() {} } },
+  createElement: (/** @type {string} */ tag) => {
+    if (tag !== "iframe") return element();
     const made = {
       style: {},
       setAttribute() {},
@@ -206,6 +226,7 @@ const { ownPlayer } = await import("./ownPlayer.svelte.ts");
 const { prefs } = await import("./playerPrefs.svelte.ts");
 const { clips } = await import("./clips.svelte.ts");
 const { ffmpeg } = await import("./ffmpeg.svelte.ts");
+const { snippets } = await import("./selection.svelte.ts");
 const { nav } = await import("./nav.svelte.ts");
 const { default: Player } = await import("./Player.svelte");
 // The rights note before a download isn't what's looked at here.
@@ -708,4 +729,24 @@ test("a video kept as it was watched is a file here for its clips", async () => 
   await player.becomes({ media: true });
   await downloads(shown.id, null);
   assert.equal(clips.fromSite, false);
+});
+
+// Source: Player.svelte `onClipDrag`; the Clip button's title: "Clip the lit-up stretch (or each one selected)".
+test("the Clip button dragged takes each stretch picked, as its click does", async () => {
+  const player = await open(vod(file));
+  snippets.set([
+    { kind: "segment", start: 10, end: 20 },
+    { kind: "segment", start: 30, end: 40 },
+  ]);
+  player.drag({ clientX: 100, clientY: 100 });
+  assert.deepEqual([clips.carried, clips.carrying], [2, null]);
+  letGo();
+  await settle();
+  assert.equal(clips.carryingAny, false);
+  // With none picked, the one at the playhead.
+  snippets.clear();
+  player.drag({ clientX: 100, clientY: 100 });
+  assert.deepEqual([clips.carried, clips.carrying], [0, { start: 0, end: 600 }]);
+  letGo();
+  await settle();
 });
