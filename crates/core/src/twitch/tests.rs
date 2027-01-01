@@ -28,7 +28,11 @@ fn a_clip_comes_from_its_broadcast_while_twitch_keeps_it() {
         "video": { "id": "2896314708" }, "broadcaster": { "id": "719949561" } });
     assert_eq!(
         parse_clip(&c),
-        Clip { source: Some(("2896314708".into(), 1805.0)), duration: 32.0, broadcaster: Some("719949561".into()) }
+        Clip {
+            source: Some(("2896314708".into(), 1805.0)),
+            duration: Some(32.0),
+            broadcaster: Some("719949561".into())
+        }
     );
     let gone = json!({ "durationSeconds": 34, "videoOffsetSeconds": null, "video": null });
     assert_eq!(parse_clip(&gone).source, None);
@@ -86,10 +90,10 @@ fn a_clip_twitch_knows_comes_from_its_broadcast_and_one_it_does_not_is_an_error(
     });
     assert_eq!(
         clip("KitClipFromItsBroadcast").unwrap(),
-        Clip { source: Some(("2896314708".into(), 1805.0)), duration: 32.0, broadcaster: Some("1000".into()) }
+        Clip { source: Some(("2896314708".into(), 1805.0)), duration: Some(32.0), broadcaster: Some("1000".into()) }
     );
     let gone = clip("KitClipWhoseBroadcastIsGone").unwrap();
-    assert_eq!((gone.source, gone.duration), (None, 34.0));
+    assert_eq!((gone.source, gone.duration), (None, Some(34.0)));
     assert_eq!(format!("{:#}", clip("KitClipTwitchDoesNotKnow").unwrap_err()), "Twitch doesn't know this clip.");
 }
 

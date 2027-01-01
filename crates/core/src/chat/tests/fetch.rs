@@ -1506,6 +1506,29 @@ fn a_twitch_clips_chat_is_its_broadcasts_over_the_clip() {
     assert_eq!(kept(&db, id), every(&in_clip));
 }
 
+/// A Twitch clip whose length Twitch leaves out has the chat of the length the library knows; known to neither, the
+/// fetch says so, and no empty chat passes for it (chat.rs `fetch_twitch_from`).
+#[test]
+fn a_twitch_clip_of_unknown_length_has_the_chat_of_the_length_the_library_has() {
+    let fetched_as = |duration: Option<f64>| {
+        let number = own_twitch_number();
+        let slug = format!("AClipOf{number}");
+        let net = Net::new();
+        let clip = json!({ "videoOffsetSeconds": 100.0, "video": { "id": number }, "broadcaster": { "id": "1000" } });
+        let ours = slug.clone();
+        net.replies(TWITCH_GQL, move |request| {
+            (request.json()?["variables"]["slug"] == ours.as_str())
+                .then(|| Reply::json(&json!({ "data": { "clip": clip } })))
+        });
+        net.twitch_chat(&number, &[(99.0, "al", "before"), (105.0, "bo", "o7"), (131.0, "cy", "after")]);
+        let clip = VodInfo { platform_id: slug, ..twitch_vod(&number, duration) };
+        let (db, id) = library_of(&clip);
+        fetched(&clip, &db, id).map(|whole| (whole, kept(&db, id)))
+    };
+    assert_eq!(fetched_as(Some(30.0)).unwrap(), (true, vec![(us(5.0), "o7".to_string())]));
+    assert_eq!(format!("{:#}", fetched_as(None).unwrap_err()), "Twitch didn't say how long this clip is.");
+}
+
 /// A Twitch clip whose broadcast Twitch no longer has has no chat replay (CHANGELOG.md, 0.3.0: "Twitch clips … show
 /// the chat from the broadcast they were cut from, while Twitch still has it."; chat.rs `fetch_twitch_from`: "False
 /// when there's no chat replay: a clip whose broadcast Twitch no longer has").

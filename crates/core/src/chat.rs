@@ -792,7 +792,9 @@ pub fn fetch_twitch_from(
             crate::net::unless_canceled(cancel, move || crate::twitch::clip(&slug))
         })?;
         let Some((video, offset)) = clip.source else { return Ok(false) };
-        (video, Span { start: offset, duration: Some(clip.duration), end: Some(offset + clip.duration) })
+        let duration = clip.duration.or(info.duration.filter(|d| *d > 0.0));
+        let duration = duration.context("Twitch didn't say how long this clip is.")?;
+        (video, Span { start: offset, duration: Some(duration), end: Some(offset + duration) })
     } else {
         let duration = info.duration.filter(|d| *d > 0.0);
         (info.platform_id.trim_start_matches('v').to_string(), Span { start: 0.0, duration, end: None })

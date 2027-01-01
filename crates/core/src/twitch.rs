@@ -24,7 +24,8 @@ pub fn is_clip(platform_id: &str) -> bool {
 pub struct Clip {
     /// The broadcast's VOD and where in it the clip starts, while Twitch keeps it.
     pub source: Option<(String, f64)>,
-    pub duration: f64,
+    /// How long it is, in seconds, if Twitch says.
+    pub duration: Option<f64>,
     /// The channel's id.
     pub broadcaster: Option<String>,
 }
@@ -56,7 +57,7 @@ fn parse_clip(c: &Value) -> Clip {
     let offset = c.get("videoOffsetSeconds").and_then(Value::as_f64);
     Clip {
         source: video.zip(offset),
-        duration: c.get("durationSeconds").and_then(Value::as_f64).unwrap_or(0.0),
+        duration: c.get("durationSeconds").and_then(Value::as_f64).filter(|d| *d > 0.0),
         broadcaster: c.pointer("/broadcaster/id").and_then(Value::as_str).map(str::to_string),
     }
 }
