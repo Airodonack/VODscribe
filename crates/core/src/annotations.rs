@@ -124,7 +124,7 @@ pub struct AnnotatedSegment {
     pub start: f64,
     pub end: f64,
     pub text: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "or_none")]
     pub words: Vec<Word>,
     /// A cast member's `name`.
     #[serde(default)]
@@ -146,17 +146,17 @@ pub struct Highlight {
     pub end: f64,
     pub title: String,
     pub kind: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "or_none")]
     pub why: String,
     /// Who is in it: cast members' names, or their aliases.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, deserialize_with = "or_none", skip_serializing_if = "Vec::is_empty")]
     pub cast: Vec<String>,
 }
 
 #[derive(Deserialize, Serialize, Clone, Debug, PartialEq)]
 pub struct CastMember {
     pub name: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "or_none")]
     pub aliases: Vec<String>,
     pub role: String,
     /// The streamer behind a character, by their public name; one that isn't
@@ -182,6 +182,12 @@ pub fn card_id(id: &str) -> Option<&str> {
     let fits = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-');
     let first = id.bytes().next()?;
     (id.len() <= 64 && (first.is_ascii_lowercase() || first.is_ascii_digit()) && id.bytes().all(fits)).then_some(id)
+}
+
+/// A field given as null is read as one left out: many programs write a
+/// field that has nothing so. The page's `parseAnnotations` does too.
+fn or_none<'de, D: serde::Deserializer<'de>, T: Deserialize<'de> + Default>(d: D) -> Result<T, D::Error> {
+    Ok(Option::deserialize(d)?.unwrap_or_default())
 }
 
 fn streamer<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
@@ -332,7 +338,7 @@ pub fn parse(json: &str) -> Result<Annotations> {
 }
 
 /// As `parse`, from JSON already read.
-pub fn from_value(value: serde_json::Value) -> Result<Annotations> {
+pub fn from_value(mut value: serde_json::Value) -> Result<Annotations> {
     // A field missing or null is said as none, as the page says it.
     let format = value.get("format").filter(|f| !f.is_null());
     match format {
@@ -343,11 +349,13 @@ pub fn from_value(value: serde_json::Value) -> Result<Annotations> {
     let version = value.get("version").filter(|v| !v.is_null());
     match version {
         None => return Err(not_annotations("it has no version")),
-        Some(v) if v.as_u64() != Some(VERSION.into()) => {
+        Some(v) if v.as_f64() != Some(VERSION.into()) => {
             return Err(not_annotations(&format!("version {v} isn't {VERSION}")));
         }
         Some(_) => {}
     }
+    // JSON has one kind of number: 1.0 is version 1 too.
+    value["version"] = VERSION.into();
     within_limits(&value)?;
     serde_json::from_value(value).map_err(|e| not_annotations(&e.to_string()))
 }
@@ -530,14 +538,18 @@ fn site_name(platform: &str) -> &str {
     }
 }
 
+/// The emoji Unicode counts as letters: blood types, parking, the metro and information.
+const LETTER_EMOJI: [char; 6] = ['🅰', '🅱', '🅾', '🅿', 'Ⓜ', 'ℹ'];
+
 /// `icon` as a chapter's icon: one emoji (a single character as the reader
-/// sees it, of no letter or digit and not plain ASCII), trimmed; None for
+/// sees it, of no letter or digit but `LETTER_EMOJI` and not plain ASCII), trimmed; None for
 /// anything else, which an import leaves out rather than refusing the file.
 /// The page's `oneEmoji` (annotations.ts) is the same rule.
 pub fn one_emoji(icon: &str) -> Option<&str> {
     use unicode_segmentation::UnicodeSegmentation;
     let s = icon.trim();
-    let plain = |c: char| c.is_alphanumeric() || c.is_control() || c.is_whitespace();
+    let letter = |c: char| c.is_alphanumeric() && !LETTER_EMOJI.contains(&c);
+    let plain = |c: char| letter(c) || c.is_control() || c.is_whitespace();
     if s.is_empty() || s.is_ascii() || s.chars().any(plain) || s.graphemes(true).count() != 1 {
         return None;
     }
@@ -831,7 +843,7 @@ impl Db {
                         published: source
                             .recorded_at
                             .as_deref()
-                            .and_then(|t| t.get(..10))
+                            .and_then(|t| t.trim().get(..10))
                             .filter(|d| d.len() == 10 && d.as_bytes()[4] == b'-' && d.as_bytes()[7] == b'-')
                             .map(str::to_string),
                         started_at: None,
@@ -854,7 +866,7 @@ impl Db {
             )?;
             // When it was recorded, if nothing better says when it started.
             if let Some(at) = &source.recorded_at {
-                db.set_start_if_unknown(vod_id, at)?;
+                db.set_start_if_unknown(vod_id, at.trim())?;
             }
             let replaced = db.import_transcript(vod_id, annotations)?;
             db.import_marks(vod_id, annotations)?;

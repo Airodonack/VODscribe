@@ -1415,18 +1415,36 @@ fn is_color(c: &str) -> bool {
 }
 
 /// Unix seconds for an RFC 3339 time such as `2026-09-28T21:59:54Z`,
-/// `2026-09-28T21:33:22+00:00` or `2026-09-28T20:15:37.046Z`.
+/// `2026-09-28T21:33:22+00:00` or `2026-09-28T20:15:37.046Z`; None for
+/// anything else, a day or an hour there isn't among it. A leap second
+/// (`23:59:60`) is the second after. The page's `readTime` (annotations.ts)
+/// is the same rule.
 pub(crate) fn parse_time(s: &str) -> Option<f64> {
-    let num = |r: std::ops::Range<usize>| s.get(r)?.parse::<i64>().ok();
+    // Digits alone: `parse` takes a sign too.
+    let number = |t: &str| t.bytes().all(|b| b.is_ascii_digit()).then(|| t.parse::<i64>().ok())?;
+    let num = |r: std::ops::Range<usize>| number(s.get(r)?);
     let (year, month, day) = (num(0..4)?, num(5..7)?, num(8..10)?);
     let (hour, min, sec) = (num(11..13)?, num(14..16)?, num(17..19)?);
-    if s.get(4..5)? != "-" || s.get(10..11)? != "T" || !(1..=12).contains(&month) {
+    let marks = [(4, b'-'), (7, b'-'), (10, b'T'), (13, b':'), (16, b':')];
+    if marks.iter().any(|&(at, mark)| s.as_bytes()[at] != mark) {
+        return None;
+    }
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let last = match month {
+        2 => 28 + i64::from(leap),
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    };
+    if !(1..=12).contains(&month) || !(1..=last).contains(&day) || hour > 23 || min > 59 || sec > 60 {
         return None;
     }
     let mut rest = s.get(19..)?;
     let mut frac = 0.0;
     if let Some(digits) = rest.strip_prefix('.') {
         let n = digits.bytes().take_while(u8::is_ascii_digit).count();
+        if n == 0 {
+            return None;
+        }
         frac = format!("0.{}", &digits[..n]).parse().ok()?;
         rest = &digits[n..];
     }
@@ -1439,9 +1457,12 @@ pub(crate) fn parse_time(s: &str) -> Option<f64> {
                 _ => return None,
             };
             let (h, m) = rest.get(1..)?.split_once(':')?;
-            let (h, m) = (h.parse::<i64>().ok()?, m.parse::<i64>().ok()?);
-            // Within a day, so nothing below can overflow.
-            if !(0..24).contains(&h) || !(0..60).contains(&m) {
+            if h.len() != 2 || m.len() != 2 {
+                return None;
+            }
+            let (h, m) = (number(h)?, number(m)?);
+            // Within a day.
+            if h > 23 || m > 59 {
                 return None;
             }
             sign * (h * 3600 + m * 60)

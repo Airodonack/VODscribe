@@ -567,7 +567,7 @@ fn a_codec_is_named_as_the_page_names_it() {
     let rule = crate::tests::shared_rule::SharedRule::read(include_str!("../../tests/data/rule-codec-name.json"));
     let named: Vec<Value> =
         ClipCodec::ALL.iter().map(|codec| json!({ "codec": codec, "name": codec.name() })).collect();
-    assert_eq!(named, rule.list("cases"));
+    assert_eq!(named, rule.cases());
 }
 
 /// Spec 21: each settings file a release left (tests/e2e/fixtures,

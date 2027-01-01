@@ -4,12 +4,12 @@
 // is this VOD's start (its `started_at`) plus how far into it, less theirs.
 // Pure, so Node tests it (povs.test.mjs).
 
-import type { Account, Pov, Video } from "./annotations";
+import { dateMs, type Account, type Pov, type Video } from "./annotations";
 import { formatTime, linksHaveTime, twitchNumber, twitchTime } from "./platform";
 
 /** `iso` as Unix seconds; null when there's none or it isn't a time. */
 export function unixTime(iso: string | null | undefined): number | null {
-  const ms = iso ? Date.parse(iso) : NaN;
+  const ms = iso ? dateMs(iso) : NaN;
   return Number.isNaN(ms) ? null : ms / 1000;
 }
 

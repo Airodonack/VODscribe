@@ -258,12 +258,18 @@ export function parseAnnotations(value: unknown): Annotations {
   const transcript = v.transcript as Record<string, unknown> | undefined;
   if (!transcript || !Array.isArray(transcript.segments)) bad("no transcript segments");
   for (const key of ["chapters", "highlights", "cast", "activity"]) if (!Array.isArray(v[key])) bad(`no ${key} list`);
-  // A highlight's cast may be left out, but what's there is a list of names (as the app's import reads it).
-  for (const h of v.highlights as { cast?: unknown }[])
-    if (h?.cast !== undefined && !(Array.isArray(h.cast) && h.cast.every((n) => typeof n === "string")))
-      bad("a highlight's cast isn't a list of names");
+  // What a file may leave out, or give as null, is what it should be when it's there (as the app's import reads it).
+  const names = (list: unknown) => Array.isArray(list) && list.every((n) => typeof n === "string");
+  for (const g of transcript!.segments as { words?: unknown }[])
+    if (g?.words != null && !Array.isArray(g.words)) bad("a line's words aren't a list");
+  for (const h of v.highlights as { why?: unknown; cast?: unknown }[]) {
+    if (h?.why != null && typeof h.why !== "string") bad("a highlight's why isn't a text");
+    if (h?.cast != null && !names(h.cast)) bad("a highlight's cast isn't a list of names");
+  }
+  for (const m of v.cast as { aliases?: unknown }[])
+    if (m?.aliases != null && !names(m.aliases)) bad("a cast member's aliases aren't a list of names");
   // What the file may leave out is filled in as crates/core annotations.rs fills it in (its
-  // `#[serde(default)]`s are the rule): a segment's words, a highlight's why and cast, a cast member's aliases.
+  // `#[serde(default)]`s and `or_none` are the rule): a segment's words, a highlight's why and cast, a cast member's aliases.
   const segments = (transcript!.segments as Record<string, unknown>[]).map((g) =>
     typeof g !== "object" || g === null ? g : { ...g, words: g.words ?? [] },
   );
@@ -282,7 +288,7 @@ export function parseAnnotations(value: unknown): Annotations {
   const cast = (v.cast as Record<string, unknown>[]).map((m) => {
     if (typeof m !== "object" || m === null) return m;
     const { player, account, streamer, ...rest } = m;
-    const name = typeof player === "string" ? player.trim() : "";
+    const name = typeof player === "string" ? trimmed(player) : "";
     const tied = readAccount(account);
     const card = cardId(streamer);
     return {
@@ -316,6 +322,19 @@ export function parseAnnotations(value: unknown): Annotations {
   return { ...v, transcript: { ...transcript, segments }, chapters, highlights, cast, povs, contexts } as Annotations;
 }
 
+const WHITE_SPACE = /\p{White_Space}/u;
+
+/**
+ * `s` without the white space around it as crates/core trims it (Unicode's
+ * White_Space): `String.trim` takes a byte order mark too, and leaves U+0085.
+ */
+export function trimmed(s: string): string {
+  let [from, to] = [0, s.length];
+  while (from < to && WHITE_SPACE.test(s[from])) from++;
+  while (to > from && WHITE_SPACE.test(s[to - 1])) to--;
+  return s.slice(from, to);
+}
+
 /**
  * `value` as a streamer card's id or a context's: lowercase letters, digits,
  * `_` and `-`, a letter or digit first, at most 64; trimmed; null for
@@ -324,7 +343,7 @@ export function parseAnnotations(value: unknown): Annotations {
  */
 export function cardId(value: unknown): string | null {
   if (typeof value !== "string") return null;
-  const id = value.trim();
+  const id = trimmed(value);
   return /^[a-z0-9][a-z0-9_-]{0,63}$/.test(id) ? id : null;
 }
 
@@ -338,25 +357,45 @@ export function readPov(value: unknown): Pov | null {
   if (typeof value !== "object" || value === null) return null;
   const { player, account, video, start, duration } = value as Record<string, unknown>;
   const tied = readAccount(account);
-  if (typeof player !== "string" || !player.trim() || !tied) return null;
+  if (typeof player !== "string" || !trimmed(player) || !tied) return null;
   if (typeof video !== "object" || video === null) return null;
   const { platform, id } = video as Record<string, unknown>;
   if (typeof platform !== "string" || typeof id !== "string") return null;
-  const site = platform.trim().toLowerCase();
-  if (!(ACCOUNT_PLATFORMS as readonly string[]).includes(site) || !/^[A-Za-z0-9_-]+$/.test(id.trim())) return null;
-  if (typeof start !== "string" || !RFC3339.test(start.trim()) || Number.isNaN(Date.parse(start.trim()))) return null;
+  const site = trimmed(platform).toLowerCase();
+  if (!(ACCOUNT_PLATFORMS as readonly string[]).includes(site) || !/^[A-Za-z0-9_-]+$/.test(trimmed(id))) return null;
+  if (typeof start !== "string" || readTime(trimmed(start)) === null) return null;
   if (typeof duration !== "number" || !Number.isFinite(duration) || duration <= 0) return null;
   return {
-    player: player.trim(),
+    player: trimmed(player),
     account: tied,
-    video: { platform: site as Account["platform"], id: id.trim() },
-    start: start.trim(),
+    video: { platform: site as Account["platform"], id: trimmed(id) },
+    start: trimmed(start),
     duration,
   };
 }
 
-/** A time as crates/core chat.rs `parse_time` reads one: "2026-10-21T18:57:20Z", with seconds' fraction or an offset. */
-const RFC3339 = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/;
+/** "2026-10-21T18:57:20Z", with seconds' fraction or an offset; a second 60 is a leap second. */
+const RFC3339 =
+  /^(\d{4})-(0[1-9]|1[0-2])-(\d{2})T([01]\d|2[0-3]):[0-5]\d:([0-5]\d|60)(\.\d+)?(Z|[+-]([01]\d|2[0-3]):[0-5]\d)$/;
+
+/** `iso` in Unix milliseconds as `Date.parse` reads it, and a leap second, which it doesn't, as the second after; NaN for no time. */
+export function dateMs(iso: string): number {
+  const before = iso.replace(/(T\d{2}:\d{2}):60/, "$1:59");
+  return Date.parse(before) + (before === iso ? 0 : 1000);
+}
+
+/**
+ * `time` (RFC 3339) in Unix milliseconds; null for anything else, a day or an
+ * hour there isn't among it. crates/core chat.rs `parse_time` is the same rule.
+ */
+export function readTime(time: string): number | null {
+  const [, year, month, day] = RFC3339.exec(time) ?? [];
+  // A day past its month's last is some engines' day of the next month.
+  const last = new Date(Date.UTC(Number(year), Number(month), 0)).getUTCDate();
+  if (!(Number(day) >= 1 && Number(day) <= last)) return null;
+  const ms = dateMs(time);
+  return Number.isNaN(ms) ? null : ms;
+}
 
 /**
  * `value` as crates/core `Db::set_start_if_unknown` keeps a file's time: in
@@ -364,9 +403,8 @@ const RFC3339 = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})
  * zone (no telling when it was) or none at all.
  */
 export function utcSecond(value: string | null | undefined): string | null {
-  const time = value?.trim() ?? "";
-  const ms = RFC3339.test(time) ? Date.parse(time) : NaN;
-  if (Number.isNaN(ms)) return null;
+  const ms = readTime(trimmed(value ?? ""));
+  if (ms === null) return null;
   return new Date(Math.round(ms / 1000) * 1000).toISOString().replace(".000Z", "Z");
 }
 
@@ -381,23 +419,27 @@ export function readAccount(value: unknown): Account | null {
   if (typeof value !== "object" || value === null) return null;
   const { platform, login } = value as Record<string, unknown>;
   if (typeof platform !== "string" || typeof login !== "string") return null;
-  const site = platform.trim().toLowerCase();
-  const name = login.trim();
+  const site = trimmed(platform).toLowerCase();
+  const name = trimmed(login);
   if (!(ACCOUNT_PLATFORMS as readonly string[]).includes(site)) return null;
   if (!(site === "youtube" ? /^@?[A-Za-z0-9_.-]+$/ : /^[A-Za-z0-9_.-]+$/).test(name)) return null;
   if (/^@?\.+$/.test(name)) return null;
   return { platform: site as Account["platform"], login: name };
 }
 
+/** The emoji Unicode counts as letters: blood types, parking, the metro and information. */
+const LETTER_EMOJI = /[🅰🅱🅾🅿Ⓜℹ]/gu;
+
 /**
  * `value` as a chapter's icon: one emoji (a single character as the reader
- * sees it, of no letter or digit and not plain ASCII), trimmed; null for
+ * sees it, of no letter or digit but `LETTER_EMOJI` and not plain ASCII), trimmed; null for
  * anything else. crates/core annotations.rs `one_emoji` is the same rule.
  */
 export function oneEmoji(value: unknown): string | null {
   if (typeof value !== "string") return null;
-  const s = value.trim();
-  if (!s || /^[ -~]*$/.test(s) || /[\p{L}\p{N}\p{Cc}\p{Z}]/u.test(s)) return null;
+  const s = trimmed(value);
+  const plain = /[\p{Alphabetic}\p{N}\p{Cc}\p{Z}]/u;
+  if (!s || /^[ -~]*$/.test(s) || plain.test(s.replace(LETTER_EMOJI, ""))) return null;
   const graphemes = [...new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(s)];
   return graphemes.length === 1 ? s : null;
 }

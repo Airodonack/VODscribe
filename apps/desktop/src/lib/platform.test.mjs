@@ -251,12 +251,7 @@ const twitchIdsOtherwise = (list) =>
 
 /** platform.ts `twitchNumber` ("crates/core annotations.rs `twitch_number` is the same rule") and `isTwitchClip`. */
 test("a Twitch id loses its v only before a number, never a clip's slug's", () => {
-  assert.deepEqual(twitchIdsOtherwise(sharedRule("twitch-id").kept), []);
-});
-
-/** platform.ts `isTwitchClip` ("crates/core twitch.rs `is_clip`"). */
-test.skip("disagreement: the page takes no id for a clip's slug, the app for none", () => {
-  assert.deepEqual(twitchIdsOtherwise(sharedRule("twitch-id").broken), []);
+  assert.deepEqual(twitchIdsOtherwise(sharedRule("twitch-id").cases), []);
 });
 
 test("sizes as the app says them", () => {

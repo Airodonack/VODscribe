@@ -27,10 +27,8 @@
     {"about": "a number", "id": 3, "reads": null},
     {"about": "null", "id": null, "reads": null},
     {"about": "an object", "id": {}, "reads": null},
-    {"about": "a list", "id": ["a"], "reads": null}
-  ],
-  "apart": [
-    {"about": "a byte order mark isn't white space", "wrong": "page", "id": "\ufeffmarlowe", "reads": null},
-    {"about": "a next-line character is white space", "wrong": "page", "id": "\u0085marlowe", "reads": "marlowe"}
+    {"about": "a list", "id": ["a"], "reads": null},
+    {"about": "a byte order mark isn't white space", "id": "\ufeffmarlowe", "reads": null},
+    {"about": "a next-line character is white space", "id": "\u0085marlowe", "reads": "marlowe"}
   ]
 }

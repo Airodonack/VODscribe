@@ -39,6 +39,12 @@ fn a_files_recorded_at_is_when_the_vod_started_only_if_nothing_better_says() {
     odd.source.recorded_at = Some("yesterday".into());
     let (odd, _) = db.import_annotations(&odd, None).unwrap();
     assert_eq!(odd.info.started_at, None);
+    // One with spaces around it reads as without, its day too.
+    let mut spaced = file("youtube", "spacedspace");
+    spaced.source.recorded_at = Some(" 2026-10-01T18:00:00Z ".into());
+    let (spaced, _) = db.import_annotations(&spaced, None).unwrap();
+    assert_eq!(spaced.info.started_at.as_deref(), Some("2026-10-01T18:00:00Z"));
+    assert_eq!(spaced.info.published.as_deref(), Some("2026-10-01"));
 }
 
 /// A line corrected after it was timed comes in with the words its text has, at the times they were heard
@@ -192,6 +198,34 @@ fn an_import_keeps_the_other_points_of_view_and_the_next_replaces_them() {
     assert_eq!(db.vod_annotations(vod.id).unwrap().unwrap().povs, annotations.povs);
     db.import_annotations(&file("twitch", "v123"), None).unwrap();
     assert!(db.vod_annotations(vod.id).unwrap().unwrap().povs.is_empty());
+}
+
+/// Decided for 0.7.4: what a library has isn't refused by what an import refuses since. A point of view kept
+/// with a start that is no time (`Pov::read` took one before) is read back as it was kept.
+#[test]
+fn a_point_of_view_kept_with_a_start_that_is_no_time_is_still_read() {
+    let mut annotations = file("twitch", "v123");
+    annotations.povs = vec![Pov {
+        player: "Burn".into(),
+        account: Account { platform: "twitch".into(), login: "burn".into() },
+        video: Video { platform: "twitch".into(), id: "v2906773722".into() },
+        start: "2026-10-32T17:30:00Z".into(),
+        duration: 7200.0,
+    }];
+    let db = library();
+    let (vod, _) = db.import_annotations(&annotations, None).unwrap();
+    assert_eq!(db.vod_annotations(vod.id).unwrap().unwrap().povs, annotations.povs);
+}
+
+/// CHANGELOG.md, 0.7.4: "VODscriptions' impossible start times are ignored."; db.rs `set_start_if_unknown` ("only a
+/// time that reads as one").
+#[test]
+fn a_file_that_says_a_day_there_is_not_gives_its_vod_no_start() {
+    let mut annotations = file("twitch", "v123");
+    annotations.source.recorded_at = Some("2026-02-30T18:00:00Z".into());
+    let db = library();
+    let (vod, _) = db.import_annotations(&annotations, None).unwrap();
+    assert_eq!(vod.info.started_at, None);
 }
 
 /// CHANGELOG.md, 0.7.0: "Newer annotations keep your own changes." ("They replace what the last ones

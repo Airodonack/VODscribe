@@ -72,8 +72,8 @@ export const twitchNumber = (id: string) => id.replace(/^v(?=\d)/, "");
 /** `vod`'s Twitch id as its address has it (`twitchNumber`). */
 export const twitchId = (vod: Vod) => twitchNumber(vod.platform_id);
 
-/** A Twitch clip goes by its slug, where a VOD's id is a number (crates/core twitch.rs `is_clip`). */
-export const isTwitchClip = (vod: Vod) => vod.platform === "twitch" && !/^v?\d+$/.test(vod.platform_id);
+/** A Twitch clip goes by its slug, where a VOD's id is a number; no id is neither. crates/core twitch.rs `is_clip` is the same rule. */
+export const isTwitchClip = (vod: Vod) => vod.platform === "twitch" && !/^v?\d*$/.test(vod.platform_id);
 
 /** Whether the chat replay a site had none of when it was asked may be there
  *  by now: `vod` was added within two days of its stream. YouTube takes a

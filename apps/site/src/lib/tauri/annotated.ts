@@ -6,7 +6,8 @@
 // (annotated.test.mjs).
 
 import type { ChatLine, Vod } from "desktop/lib/api.ts";
-import { LIMITS, count, hasLongText, utcSecond, type Annotations } from "desktop/lib/annotations.ts";
+import { LIMITS, count, hasLongText, trimmed, utcSecond, type Annotations } from "desktop/lib/annotations.ts";
+import { twitchNumber } from "desktop/lib/platform.ts";
 import { DOWNLOAD_HOST } from "../downloads.ts";
 
 /** A line as the demo's transcripts have it: text, start, each word's start; and here, its end and speaker, and each word's end. */
@@ -189,12 +190,19 @@ export function chatOf(value: unknown): ChatLine[] {
     }));
 }
 
-/** The platform's page for a VOD, as the app keeps it in `Vod.url`. */
+/** The platform's page for a VOD, as the app keeps it in `Vod.url` (crates/core annotations.rs `watch_url`). */
 function pageUrl(platform: string, id: string, channel: string): string {
-  if (platform === "twitch") return `https://www.twitch.tv/videos/${id.replace(/^v/, "")}`;
+  if (platform === "twitch") return `https://www.twitch.tv/videos/${twitchNumber(id)}`;
   if (platform === "youtube") return `https://www.youtube.com/watch?v=${encodeURIComponent(id)}`;
-  if (platform === "kick") return `https://kick.com/${encodeURIComponent(channel)}/videos/${encodeURIComponent(id)}`;
+  if (platform === "kick")
+    return `https://kick.com/${encodeURIComponent(channel.toLowerCase())}/videos/${encodeURIComponent(id)}`;
   return "";
+}
+
+/** The day a file's `recorded_at` says ("2026-10-14"), if it's written as one, as the app's import reads it. */
+function dayOf(recorded_at: string | null | undefined): string | null {
+  const day = trimmed(recorded_at ?? "").slice(0, 10);
+  return day.length === 10 && day[4] === "-" && day[7] === "-" ? day : null;
 }
 
 /** The library's one VOD, transcribed whole, its chat as `chat` says. */
@@ -214,7 +222,7 @@ export function vodOf(annotations: Annotations, id: number, chat: Vod["chat"]): 
     media: false,
     audio_only: false,
     partial: false,
-    published: s.recorded_at?.slice(0, 10) ?? null,
+    published: dayOf(s.recorded_at),
     // The app keeps the file's time as the VOD's start when nothing better says (crates/core `db::MIGRATE_V33`),
     // in UTC, and none for a time without its zone, which would read in the visitor's own here (povs.ts).
     started_at: utcSecond(s.recorded_at),

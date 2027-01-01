@@ -161,21 +161,12 @@ fn is_read(case: &serde_json::Value) -> bool {
 }
 
 /// annotations.ts `parseAnnotations` ("What the file may leave out is filled in as crates/core annotations.rs
-/// fills it in (its `#[serde(default)]`s are the rule): a segment's words, a highlight's why and cast, a cast
-/// member's aliases"). What is there must be what it should be; the lists of the file's own must be there.
+/// fills it in (its `#[serde(default)]`s and `or_none` are the rule): a segment's words, a highlight's why and
+/// cast, a cast member's aliases"), null read as left out (`or_none`). What is there must be what it should be;
+/// the file's own lists must be there.
 #[test]
 fn a_file_may_leave_out_only_what_the_page_lets_it() {
-    for case in shared_rule!("left-out").kept() {
-        assert_eq!(is_read(case), case["reads"], "{}", case["about"]);
-    }
-}
-
-/// annotations.ts `ANNOTATIONS_VERSION` and `annotations.rs` `VERSION` (1): JSON has one kind of number, so a
-/// file whose version is written 1.0 is of version 1, as the page reads it.
-#[test]
-#[ignore = "disagreement: the app refuses a file whose version is written 1.0, which the page reads"]
-fn a_version_written_as_one_point_nought_is_version_one() {
-    for case in shared_rule!("left-out").broken() {
+    for case in shared_rule!("left-out").cases() {
         assert_eq!(is_read(case), case["reads"], "{}", case["about"]);
     }
 }
@@ -242,17 +233,7 @@ fn icon_read(case: &serde_json::Value) -> Option<&str> {
 /// out by the import, not the file refused (the page's `oneEmoji` is the same rule).
 #[test]
 fn a_chapter_icon_is_one_emoji_or_none() {
-    for case in shared_rule!("chapter-icon").kept() {
-        assert_eq!(icon_read(case), case["reads"].as_str(), "{case}");
-    }
-}
-
-/// `annotations.rs` `one_emoji` ("one emoji (a single character as the reader sees it …)"): 🅰️, 🅿️ and Ⓜ️ are
-/// emoji, though Unicode counts them as alphabetic.
-#[test]
-#[ignore = "disagreement: the app leaves out an emoji drawn as a letter in a square or a circle, which the page shows"]
-fn an_emoji_drawn_as_a_letter_is_an_icon() {
-    for case in shared_rule!("chapter-icon").broken() {
+    for case in shared_rule!("chapter-icon").cases() {
         assert_eq!(icon_read(case), case["reads"].as_str(), "{case}");
     }
 }
@@ -262,7 +243,7 @@ fn an_emoji_drawn_as_a_letter_is_an_icon() {
 /// the same rule").
 #[test]
 fn a_card_id_is_lowercase_letters_digits_dashes_and_underscores_a_letter_or_digit_first_at_most_64() {
-    for case in shared_rule!("card-id").kept() {
+    for case in shared_rule!("card-id").cases() {
         assert_eq!(case["id"].as_str().and_then(card_id), case["reads"].as_str(), "{case}");
     }
     // The same rule names a cast member's card and a VOD's contexts in a file.
@@ -277,7 +258,7 @@ fn a_card_id_is_lowercase_letters_digits_dashes_and_underscores_a_letter_or_digi
 /// `readAccount` (annotations.ts) is the same rule").
 #[test]
 fn an_account_is_a_listed_site_and_a_login_else_it_is_left_out() {
-    for case in shared_rule!("account").kept() {
+    for case in shared_rule!("account").cases() {
         let reads: Option<Account> = serde_json::from_value(case["reads"].clone()).unwrap();
         assert_eq!(Account::read(&case["value"]), reads, "{case}");
     }
@@ -299,7 +280,7 @@ fn assert_pov(case: &serde_json::Value) {
 /// trimmed; None for anything else. The page's `readPov` (annotations.ts) is the same rule").
 #[test]
 fn a_point_of_view_is_read_only_whole_else_it_is_left_out() {
-    shared_rule!("point-of-view").kept().for_each(assert_pov);
+    shared_rule!("point-of-view").cases().iter().for_each(assert_pov);
     // In a file, the ones that can't be read are left out and the file is read.
     let pov = |player: &str| {
         serde_json::json!({ "player": player, "account": { "platform": "twitch", "login": "burn" },
@@ -310,25 +291,20 @@ fn a_point_of_view_is_read_only_whole_else_it_is_left_out() {
     assert_eq!(read_with(&["povs"], povs).povs.len(), 1);
 }
 
-/// `annotations.rs` `Pov` ("when it started (RFC 3339)") and `Pov::read` ("a start that reads as a time"):
-/// a day, an hour or a minute there isn't, or a date written otherwise, is no time.
-#[test]
-#[ignore = "disagreement: the app takes a start that is no time (day 32, 25:00, 23:60, 2026-10/01), which the page leaves out"]
-fn a_point_of_view_whose_start_is_no_time_is_left_out() {
-    shared_rule!("point-of-view").broken().for_each(assert_pov);
-}
-
 /// `annotations.rs` `CastMember::player` ("one that isn't a name is left out rather than the file refused").
 #[test]
 fn a_player_that_is_not_a_name_is_left_out_rather_than_the_file_refused() {
-    let member = |player: serde_json::Value| serde_json::json!({ "name": "A", "role": "friend", "player": player });
-    let cast = serde_json::json!([member(" Marlowe Plays ".into()), member("".into()), member("  ".into()),
-                                  member(3.into()), member(serde_json::Value::Null),
-                                  { "name": "B", "role": "friend" }]);
-    let cast = read_with(&["cast"], cast).cast;
-    let players: Vec<_> = cast.iter().map(|m| m.player.as_deref()).collect();
-    assert_eq!(players, [Some("Marlowe Plays"), None, None, None, None, None]);
-    assert_eq!(cast.len(), 6, "every cast member is kept");
+    let rule = shared_rule!("player");
+    let member =
+        |case: &serde_json::Value| serde_json::json!({ "name": "A", "role": "friend", "player": case["player"] });
+    let mut cast: Vec<_> = rule.cases().iter().map(member).collect();
+    cast.push(serde_json::json!({ "name": "B", "role": "friend" }));
+    let cast = read_with(&["cast"], cast.into()).cast;
+    assert_eq!(cast.len(), rule.cases().len() + 1, "every cast member is kept");
+    for (case, member) in rule.cases().iter().zip(&cast) {
+        assert_eq!(member.player.as_deref(), case["reads"].as_str(), "{case}");
+    }
+    assert_eq!(cast.last().unwrap().player, None, "none said");
 }
 
 /// `annotations.rs` `Annotations::contexts` ("one `context_id` can't take is left out").
@@ -393,20 +369,12 @@ fn assert_twitch_id(case: &serde_json::Value) {
 /// (crates/core twitch.rs `is_clip`)"); a Kick link names no time, as the page's don't.
 #[test]
 fn a_twitch_id_loses_its_v_only_before_a_number() {
-    shared_rule!("twitch-id").kept().for_each(assert_twitch_id);
+    shared_rule!("twitch-id").cases().iter().for_each(assert_twitch_id);
     assert_eq!(watch_url("twitch", "v2901646294", None).as_deref(), Some("https://www.twitch.tv/videos/2901646294"));
     assert_eq!(
         watch_url("kick", "01a169a1-9aa8-7653-8a9e-390e694cc11a", Some("Airodonack")).as_deref(),
         Some("https://kick.com/airodonack/videos/01a169a1-9aa8-7653-8a9e-390e694cc11a")
     );
-}
-
-/// `twitch.rs` `is_clip` ("a clip's slug rather than a VOD's number (which yt-dlp may give as `v123`)"): one
-/// "v" is yt-dlp's, no more.
-#[test]
-#[ignore = "disagreement: the app takes an id of several v's and a number for a VOD's, the page for a clip's"]
-fn an_id_of_several_vs_is_no_vods() {
-    shared_rule!("twitch-id").broken().for_each(assert_twitch_id);
 }
 
 /// tests/e2e/fixtures/annotations-minute.json and .chat.json: the file the end-to-end scenarios import is a

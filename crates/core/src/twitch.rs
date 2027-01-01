@@ -13,9 +13,10 @@ use serde_json::{Value, json};
 use crate::chat::{TWITCH_CLIENT_ID, TWITCH_GQL, Transient, api};
 
 /// Whether `platform_id` (a Twitch item's id in the library) is a clip's slug
-/// rather than a VOD's number (which yt-dlp may give as `v123`).
+/// rather than a VOD's number (which yt-dlp may give as `v123`). The page's
+/// `isTwitchClip` (platform.ts) is the same rule.
 pub fn is_clip(platform_id: &str) -> bool {
-    let id = platform_id.trim_start_matches('v');
+    let id = platform_id.strip_prefix('v').unwrap_or(platform_id);
     !id.is_empty() && !id.bytes().all(|b| b.is_ascii_digit())
 }
 

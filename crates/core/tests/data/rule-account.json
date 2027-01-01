@@ -26,8 +26,5 @@
     {"about": "no site", "value": {"login": "marlowe"}, "reads": null},
     {"about": "a site that's a number", "value": {"platform": 1, "login": "x"}, "reads": null},
     {"about": "a login that's a number", "value": {"platform": "twitch", "login": 1}, "reads": null}
-  ],
-  "apart": [
-
   ]
 }

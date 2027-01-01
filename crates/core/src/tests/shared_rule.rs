@@ -2,11 +2,6 @@
 //! for them before it draws, and the website has no core): one table of
 //! cases per rule, in crates/core/tests/data/rule-*.json, read here and by
 //! the page's tests (sharedRule.mjs), so neither copy changes alone.
-//!
-//! A table's `cases` are those both sides answer as it says. Its `apart`
-//! are those one side doesn't (`wrong`: "app" or "page"): the other side's
-//! test reads them with its cases, and an ignored test on the wrong side
-//! holds them till it's fixed; then they move to `cases`.
 
 use serde_json::Value;
 
@@ -19,16 +14,6 @@ impl SharedRule {
         Self(serde_json::from_str(json).unwrap())
     }
 
-    /// The cases the core answers as the table says.
-    pub(crate) fn kept(&self) -> impl Iterator<Item = &Value> {
-        self.list("cases").iter().chain(self.apart().filter(|case| case["wrong"] != "app"))
-    }
-
-    /// The cases the core answers otherwise.
-    pub(crate) fn broken(&self) -> impl Iterator<Item = &Value> {
-        self.apart().filter(|case| case["wrong"] == "app")
-    }
-
     /// The table's `key`.
     pub(crate) fn get(&self, key: &str) -> &Value {
         &self.0[key]
@@ -39,7 +24,8 @@ impl SharedRule {
         self.0[key].as_array().unwrap_or_else(|| panic!("no list {key}"))
     }
 
-    fn apart(&self) -> impl Iterator<Item = &Value> {
-        self.list("apart").iter()
+    /// The cases each side answers as they say.
+    pub(crate) fn cases(&self) -> &[Value] {
+        self.list("cases")
     }
 }

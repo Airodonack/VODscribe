@@ -5,10 +5,9 @@
     {"about": "a VOD's", "id": "2901646294", "number": "2901646294", "clip": false},
     {"about": "a clip's slug keeps its v", "id": "vanityClip-AbCd", "number": "vanityClip-AbCd", "clip": true},
     {"about": "a clip's slug", "id": "CoweringRudeDiamondMikeHogu-somPr5Um-WHGc4ga", "number": "CoweringRudeDiamondMikeHogu-somPr5Um-WHGc4ga", "clip": true},
-    {"about": "only a small v goes", "id": "V2901646294", "number": "V2901646294", "clip": true}
-  ],
-  "apart": [
-    {"about": "only one v is yt-dlp's", "wrong": "app", "id": "vv2901646294", "number": "vv2901646294", "clip": true},
-    {"about": "no id is no clip's", "wrong": "page", "id": "", "number": "", "clip": false}
+    {"about": "only a small v goes", "id": "V2901646294", "number": "V2901646294", "clip": true},
+    {"about": "only one v is yt-dlp's", "id": "vv2901646294", "number": "vv2901646294", "clip": true},
+    {"about": "no id is no clip's", "id": "", "number": "", "clip": false},
+    {"about": "a v alone", "id": "v", "number": "v", "clip": false}
   ]
 }

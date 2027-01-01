@@ -5,6 +5,5 @@
     {"codec": "h265", "name": "MP4 H.265"},
     {"codec": "dnxhr", "name": "MOV DNxHR"},
     {"codec": "prores", "name": "MOV ProRes"}
-  ],
-  "apart": []
+  ]
 }

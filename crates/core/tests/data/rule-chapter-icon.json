@@ -19,11 +19,14 @@
     {"about": "a mark", "icon": "?", "reads": null},
     {"about": "a face of marks", "icon": ":)", "reads": null},
     {"about": "a letter outside ASCII", "icon": "日", "reads": null},
-    {"about": "a digit on a key", "icon": "1️⃣", "reads": null}
-  ],
-  "apart": [
-    {"about": "an emoji drawn as a letter in a square or a circle", "wrong": "app", "icon": "🅰️", "reads": "🅰️"},
-    {"about": "an emoji drawn as a letter in a square or a circle", "wrong": "app", "icon": "🅿️", "reads": "🅿️"},
-    {"about": "an emoji drawn as a letter in a square or a circle", "wrong": "app", "icon": "Ⓜ️", "reads": "Ⓜ️"}
+    {"about": "a digit on a key", "icon": "1️⃣", "reads": null},
+    {"about": "an emoji drawn as a letter in a square or a circle", "icon": "🅰️", "reads": "🅰️"},
+    {"about": "an emoji drawn as a letter in a square or a circle", "icon": "🅿️", "reads": "🅿️"},
+    {"about": "an emoji drawn as a letter in a square or a circle", "icon": "Ⓜ️", "reads": "Ⓜ️"},
+    {"about": "an emoji drawn as a letter in a square or a circle", "icon": "🅱️", "reads": "🅱️"},
+    {"about": "an emoji drawn as a letter in a square or a circle", "icon": "🅾️", "reads": "🅾️"},
+    {"about": "a letter in a circle or a square that is no emoji", "icon": "Ⓐ", "reads": null},
+    {"about": "a letter in a circle or a square that is no emoji", "icon": "🅲", "reads": null},
+    {"about": "the information sign, a letter to Unicode", "icon": "ℹ️", "reads": "ℹ️"}
   ]
 }

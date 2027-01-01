@@ -1593,5 +1593,5 @@ test("a carry begun once a clip was let go on another app keeps its lit place as
 /** core settings.rs `ClipCodec::name` ("Its name as Settings › Encoding shows it (the page's `CODEC_NAMES`)"). */
 test("a codec is named as the app names it", () => {
   const named = Object.entries(CODEC_NAMES).map(([codec, name]) => ({ codec, name }));
-  assert.deepEqual(named, sharedRule("codec-name").kept);
+  assert.deepEqual(named, sharedRule("codec-name").cases);
 });

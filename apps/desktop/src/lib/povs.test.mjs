@@ -41,6 +41,7 @@ test("a time reads as Unix seconds, or not at all", () => {
   assert.equal(unixTime("2026-10-21T18:00:00Z"), 1792605600);
   assert.equal(unixTime("2026-10-21T20:00:00+02:00"), 1792605600);
   assert.equal(unixTime("2026-10-21T18:00:00.5Z"), 1792605600.5);
+  assert.equal(unixTime("2016-12-31T23:59:60Z"), 1483228800, "a leap second, as the second after");
   assert.equal(unixTime(null), null);
   assert.equal(unixTime(undefined), null);
   assert.equal(unixTime(""), null);

@@ -1,0 +1,12 @@
+{
+  "about": "A cast member's player, the streamer behind a character: annotations.rs `player`, annotations.ts parseAnnotations.",
+  "cases": [
+    {"about": "a name, trimmed", "player": " Marlowe Plays ", "reads": "Marlowe Plays"},
+    {"about": "a next-line character is white space", "player": "\u0085Marlowe", "reads": "Marlowe"},
+    {"about": "a byte order mark isn't", "player": "\ufeffMarlowe", "reads": "\ufeffMarlowe"},
+    {"about": "nothing", "player": "", "reads": null},
+    {"about": "blank", "player": "  ", "reads": null},
+    {"about": "a number", "player": 3, "reads": null},
+    {"about": "null", "player": null, "reads": null}
+  ]
+}

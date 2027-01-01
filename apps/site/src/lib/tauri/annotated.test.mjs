@@ -155,7 +155,7 @@ test("the chat file as the chat commands give it", () => {
 
 test("a chat file with more than the app takes is refused as the app refuses it", () => {
   // annotated.ts `chatOf`: "refused as crates/core annotations.rs `chat_within_limits` refuses it".
-  const { messages, parts, text } = sharedRule("limits").table.chat;
+  const { messages, parts, text } = sharedRule("limits").chat;
   const message = { time: 1, author: "Ada", parts: [{ type: "text", text: "hi" }] };
   /** @type {[{ most: number, said: string }, (n: number) => unknown[]][]} */
   const limits = [
@@ -200,6 +200,25 @@ test("the VOD's start is the file's recorded_at only when it says its zone, as t
   assert.equal(at("2026-10-14T18:00:00"), null);
   assert.equal(at("yesterday"), null);
   assert.equal(at(null), null);
+  assert.equal(at(" 2026-10-14T18:00:00Z "), "2026-10-14T18:00:00Z", "spaces around it");
+});
+
+/** crates/core annotations.rs `import_annotations`: "YYYY-MM-DD, from an ISO 8601 time". */
+test("the VOD's day is the file's recorded_at's only when it's written as one, as the app has it", () => {
+  const day = (/** @type {string | null} */ recorded_at) =>
+    vodOf({ ...annotations, source: { ...annotations.source, recorded_at } }, 1001, "pending").published;
+  assert.equal(day(" 2026-10-14T18:00:00Z "), "2026-10-14");
+  assert.equal(day("sometime soon"), null);
+  assert.equal(day("20261-0-01T18:00:00Z"), null);
+  assert.equal(day(null), null);
+});
+
+/** crates/core annotations.rs `watch_url` and `twitch_number` ("a clip's slug keeps its own"). */
+test("a VOD's page is the app's: a v goes only before a number, a Kick channel is in small letters", () => {
+  const url = (/** @type {Partial<typeof annotations.source>} */ source) =>
+    vodOf({ ...annotations, source: { ...annotations.source, ...source } }, 1001, "pending").url;
+  assert.equal(url({ id: "vanityClip-AbCd" }), "https://www.twitch.tv/videos/vanityClip-AbCd");
+  assert.equal(url({ platform: "kick", id: "k1", channel: "Airodonack" }), "https://kick.com/airodonack/videos/k1");
 });
 
 test("the host's index: VODs with a platform and id, newest first, each to its page", () => {

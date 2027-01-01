@@ -827,39 +827,19 @@ fn youtube_messages_say_when_the_vod_started() {
 
 // Times and the VOD's start
 
-/// chat.rs `parse_time` ("Unix seconds for an RFC 3339 time such as `2026-09-28T21:59:54Z`, `2026-09-28T21:33:22+00:00`
-/// or `2026-09-28T20:15:37.046Z`"), the sites' times sent.
+/// chat.rs `parse_time` ("Unix seconds for an RFC 3339 time …; None for anything else, a day or an hour there isn't
+/// among it. A leap second (`23:59:60`) is the second after. The page's `readTime` (annotations.ts) is the same rule").
 #[test]
-fn an_rfc_3339_time_is_its_unix_seconds() {
-    assert_eq!(parse_time("1970-01-01T00:00:00Z"), Some(0.0));
-    assert_eq!(parse_time("2026-09-28T21:59:54Z"), Some(1790632794.0));
-    assert_eq!(parse_time("2026-09-28T21:33:22+00:00"), Some(1790631202.0));
-    assert_eq!(parse_time("2026-09-28T23:33:22+02:00"), Some(1790631202.0));
-    assert_eq!(parse_time("2026-09-28T19:03:22-02:30"), Some(1790631202.0));
-    assert_eq!(parse_time("2026-09-28T20:15:37.046Z"), Some(1790626537.046));
-    assert_eq!(parse_time("2024-02-29T12:00:00Z"), Some(1709208000.0));
-    assert_eq!(parse_time("2026-10-01T18:00:00+23:59"), Some(1790877600.0 - 86340.0));
-}
-
-/// chat.rs `parse_time` (an RFC 3339 time) and a comment in `parse_time` (an offset "Within a day"): anything else is
-/// no time.
-#[test]
-fn what_is_not_an_rfc_3339_time_is_none() {
-    for s in [
-        "2026-13-01T00:00:00Z",
-        "2026-00-01T00:00:00Z",
-        "yesterday",
-        "",
-        "2026-09-28 21:59:54Z",
-        "2026/09/28T21:59:54Z",
-        "2026-09-28T21:59:54",
-        "2026-09-28T21:59:54+0200",
-        "2026-10-01T18:00:00+24:00",
-        "2026-10-01T18:00:00+00:60",
-        "2026-10-01T18:00:00+9999999999999999:00",
-        "2026-10-01T18:00:00-00:9999999999999999999",
-    ] {
-        assert_eq!(parse_time(s), None, "{s:?}");
+fn an_rfc_3339_time_is_its_unix_seconds_and_anything_else_none() {
+    let rule = crate::tests::shared_rule::SharedRule::read(include_str!("../../../tests/data/rule-time.json"));
+    for case in rule.cases() {
+        let read = parse_time(case["time"].as_str().unwrap());
+        // To the microsecond: past it, a fraction's digits are the reader's of the table.
+        let same = match (read, case["seconds"].as_f64()) {
+            (Some(read), Some(seconds)) => (read - seconds).abs() < 1e-6,
+            (read, seconds) => read == seconds,
+        };
+        assert!(same, "{case}: {read:?}");
     }
 }
 

@@ -1,18 +1,20 @@
 {
-  "about": "What a VODscription file may leave out: annotations.rs (its #[serde(default)]s), annotations.ts parseAnnotations.",
+  "about": "What a VODscription file may leave out, or give as null: annotations.rs (its #[serde(default)]s and `or_none`), annotations.ts parseAnnotations.",
   "cases": [
     {"about": "a line with no words", "at": ["transcript", "segments"], "to": [{"start": 1.0, "end": 3.0, "text": "hi"}], "reads": true},
     {"about": "a highlight with no why and no cast", "at": ["highlights"], "to": [{"start": 5.0, "end": 9.0, "title": "A", "kind": "funny"}], "reads": true},
     {"about": "a cast member with no aliases", "at": ["cast"], "to": [{"name": "A", "role": "friend"}], "reads": true},
-    {"about": "a highlight's cast that is null", "at": ["highlights"], "to": [{"start": 5.0, "end": 9.0, "title": "A", "kind": "funny", "cast": null}], "reads": false},
+    {"about": "a highlight's cast that is null", "at": ["highlights"], "to": [{"start": 5.0, "end": 9.0, "title": "A", "kind": "funny", "cast": null}], "reads": true},
     {"about": "a highlight's cast that isn't names", "at": ["highlights"], "to": [{"start": 5.0, "end": 9.0, "title": "A", "kind": "funny", "cast": [1]}], "reads": false},
     {"about": "chapters that are null", "at": ["chapters"], "to": null, "reads": false},
-    {"about": "a cast that is null", "at": ["cast"], "to": null, "reads": false}
-  ],
-  "apart": [
-    {"about": "a line's words that are null", "wrong": "page", "at": ["transcript", "segments"], "to": [{"start": 1.0, "end": 3.0, "text": "hi", "words": null}], "reads": false},
-    {"about": "a highlight's why that is null", "wrong": "page", "at": ["highlights"], "to": [{"start": 5.0, "end": 9.0, "title": "A", "kind": "funny", "why": null}], "reads": false},
-    {"about": "a cast member's aliases that are null", "wrong": "page", "at": ["cast"], "to": [{"name": "A", "role": "friend", "aliases": null}], "reads": false},
-    {"about": "version 1 written as 1.0", "wrong": "app", "at": ["version"], "to": 1.0, "reads": true}
+    {"about": "a cast that is null", "at": ["cast"], "to": null, "reads": false},
+    {"about": "a line's words that are null", "at": ["transcript", "segments"], "to": [{"start": 1.0, "end": 3.0, "text": "hi", "words": null}], "reads": true},
+    {"about": "a highlight's why that is null", "at": ["highlights"], "to": [{"start": 5.0, "end": 9.0, "title": "A", "kind": "funny", "why": null}], "reads": true},
+    {"about": "a cast member's aliases that are null", "at": ["cast"], "to": [{"name": "A", "role": "friend", "aliases": null}], "reads": true},
+    {"about": "version 1 written as 1.0", "at": ["version"], "to": 1.0, "reads": true},
+    {"about": "a version there isn't", "at": ["version"], "to": 1.5, "reads": false},
+    {"about": "a line's words that aren't a list", "at": ["transcript", "segments"], "to": [{"start": 1.0, "end": 3.0, "text": "hi", "words": "hi"}], "reads": false},
+    {"about": "a highlight's why that isn't a text", "at": ["highlights"], "to": [{"start": 5.0, "end": 9.0, "title": "A", "kind": "funny", "why": 1}], "reads": false},
+    {"about": "a cast member's aliases that aren't names", "at": ["cast"], "to": [{"name": "A", "role": "friend", "aliases": [1]}], "reads": false}
   ]
 }

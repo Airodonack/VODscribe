@@ -17,6 +17,7 @@ import {
   parseAnnotations,
   readAccount,
   readPov,
+  readTime,
 } from "./annotations.ts";
 import { sharedRule } from "./sharedRule.mjs";
 
@@ -133,7 +134,7 @@ test("the page refuses a file missing what the app can't read it without, and sa
  * text one past its limit is refused in the app's words, at its limit it is read.
  */
 test("the page refuses what the app refuses by its limits", () => {
-  const { lists, texts } = sharedRule("limits").table;
+  const { lists, texts } = sharedRule("limits");
   for (const { at, most, item, said } of lists) {
     const why = at.join(".");
     assert.equal(refused(fileWith(at, many(most + 1, item))), `This annotations file is too big: ${said}.`, why);
@@ -162,21 +163,16 @@ function isRead(c) {
 
 /**
  * annotations.ts `parseAnnotations` ("What the file may leave out is filled in as crates/core annotations.rs fills it
- * in (its `#[serde(default)]`s are the rule): a segment's words, a highlight's why and cast, a cast member's aliases").
+ * in (its `#[serde(default)]`s and `or_none` are the rule): a segment's words, a highlight's why and cast, a cast member's aliases").
  */
 test("a file may leave out only what the app lets it", () => {
-  assert.deepEqual(otherwise(sharedRule("left-out").kept, isRead), []);
-});
-
-/** The same rule: a field there as null isn't left out, and the app refuses the file. */
-test.skip("disagreement: the page reads a file whose words, why or aliases are null, which the app refuses", () => {
-  assert.deepEqual(otherwise(sharedRule("left-out").broken, isRead), []);
+  assert.deepEqual(otherwise(sharedRule("left-out").cases, isRead), []);
 });
 
 /** annotations.rs `card_id` ("The page's `cardId` (streamers.ts) is the same rule"). */
 test("the pages card id is the apps", () => {
   assert.deepEqual(
-    otherwise(sharedRule("card-id").kept, (c) => cardId(c.id)),
+    otherwise(sharedRule("card-id").cases, (c) => cardId(c.id)),
     [],
   );
   assert.equal(cardId(undefined), null);
@@ -193,18 +189,10 @@ test("the pages card id is the apps", () => {
   assert.deepEqual(parseAnnotations(fileWith(["contexts"], "nopixel")).contexts, []);
 });
 
-/** annotations.rs `card_id` ("trimmed"): of white space, which a byte order mark isn't and a next-line character is. */
-test.skip("disagreement: the page trims a byte order mark off an id but no next-line character, the app the other way round", () => {
-  assert.deepEqual(
-    otherwise(sharedRule("card-id").broken, (c) => cardId(c.id)),
-    [],
-  );
-});
-
 /** annotations.rs `one_emoji` ("The page's `oneEmoji` (annotations.ts) is the same rule"). */
 test("the pages chapter icon is the apps", () => {
   assert.deepEqual(
-    otherwise(sharedRule("chapter-icon").kept, (c) => oneEmoji(c.icon)),
+    otherwise(sharedRule("chapter-icon").cases, (c) => oneEmoji(c.icon)),
     [],
   );
 });
@@ -212,7 +200,7 @@ test("the pages chapter icon is the apps", () => {
 /** annotations.rs `Account::read` ("The page's `readAccount` (annotations.ts) is the same rule"). */
 test("the pages account is the apps", () => {
   assert.deepEqual(
-    otherwise(sharedRule("account").kept, (c) => readAccount(c.value)),
+    otherwise(sharedRule("account").cases, (c) => readAccount(c.value)),
     [],
   );
   // In a file, an account that can't be read is left out and the cast member stays.
@@ -224,10 +212,32 @@ test("the pages account is the apps", () => {
   assert.deepEqual([read2[0].account, read2[1].account?.login], [undefined, "b"]);
 });
 
+/** chat.rs `parse_time` ("The page's `readTime` (annotations.ts) is the same rule"). */
+test("the pages time is the apps", () => {
+  const seconds = (/** @type {string} */ time) => {
+    const ms = readTime(time);
+    return ms === null ? null : ms / 1000;
+  };
+  assert.deepEqual(
+    sharedRule("time").cases.filter((c) => seconds(c.time) !== c.seconds),
+    [],
+  );
+});
+
+/** annotations.rs `CastMember::player` ("one that isn't a name is left out rather than the file refused"). */
+test("the pages player is the apps", () => {
+  const read = (/** @type {unknown} */ player) =>
+    parseAnnotations(fileWith(["cast"], [{ name: "A", role: "friend", player }])).cast[0].player ?? null;
+  assert.deepEqual(
+    otherwise(sharedRule("player").cases, (c) => read(c.player)),
+    [],
+  );
+});
+
 /** annotations.rs `Pov::read` ("The page's `readPov` (annotations.ts) is the same rule"). */
 test("the pages point of view is the apps", () => {
   assert.deepEqual(
-    otherwise(sharedRule("point-of-view").kept, (c) => readPov(c.value)),
+    otherwise(sharedRule("point-of-view").cases, (c) => readPov(c.value)),
     [],
   );
   // In a file, the ones that can't be read are left out and the file is read.
@@ -240,14 +250,6 @@ test("the pages point of view is the apps", () => {
   });
   const povs = [pov("Burn"), pov(""), "Burn"];
   assert.equal(parseAnnotations(fileWith(["povs"], povs)).povs?.length, 1);
-});
-
-/** annotations.rs `Pov` ("when it started (RFC 3339)"), which has a leap second as second 60. */
-test.skip("disagreement: the page leaves out a point of view that started on a leap second, which the app takes", () => {
-  assert.deepEqual(
-    otherwise(sharedRule("point-of-view").broken, (c) => readPov(c.value)),
-    [],
-  );
 });
 
 /**
