@@ -5,6 +5,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
 ## 0.7.5 (unreleased)
 
 - The timeline's thumbnail follows slow pointers. Zoomed in, it shows the exact frame under one that moves slowly, not only once it rests.
+- Edits open under a carried clip. Hold it still over an edit in the library, then drop it on the edit's timeline or clip bar.
 - Search finds words said apart. Typing `eagle landed` finds "the eagle has landed" too, below the exact matches, and quotes still find only the phrase.
 - Everyday phrases are found faster. This is for a big library, and words as common as "you know what".
 - Remove says what stays and goes. Of a file you added, its second button now says it deletes the transcript, as the file always stays.

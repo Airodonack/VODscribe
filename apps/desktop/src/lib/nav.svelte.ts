@@ -44,6 +44,13 @@ export interface Step {
   left: Left;
 }
 
+/** Where the app is, and its steps back and forward. */
+interface Place {
+  here: Step;
+  back: Step[];
+  forward: Step[];
+}
+
 /** The most steps kept each way. */
 const KEEP = 100;
 /** Where the page keeps them over a reload (`keep`, `restore`). */
@@ -63,6 +70,22 @@ const sameSearch = (a: Search, b: Search) =>
 /** Two steps that would bring back the same thing. */
 const samePlace = (a: Step, b: Step) => same(a.doc, b.doc) && sameSearch(a.search, b.search);
 
+/** `place` with `doc` deleted: no steps to it, nor then any to where they'd
+ *  be already; and if it was open there, nothing is. */
+function without({ here, back, forward }: Place, doc: Doc): Place {
+  const now = same(here.doc, doc) ? { ...here, doc: null } : here;
+  const keep = (list: Step[]) => {
+    const out: Step[] = [];
+    for (const s of list) {
+      const step = !same(s.doc, doc) ? s : searching(s.search) && s.search.all ? { ...s, doc: null } : null;
+      if (step && !(out.length && samePlace(step, out.at(-1)!))) out.push(step);
+    }
+    while (out.length && samePlace(out.at(-1)!, now)) out.pop();
+    return out;
+  };
+  return { here: now, back: keep(back), forward: keep(forward) };
+}
+
 class Nav {
   back = $state.raw<Step[]>([]);
   forward = $state.raw<Step[]>([]);
@@ -75,6 +98,8 @@ class Nav {
   #now = new Map<string, Left>();
   /** The view being brought back, and how it was left. */
   #bringing: { key: string; left: Left } | null = null;
+  /** What's been deleted (`forget`), in order. */
+  #gone: Doc[] = [];
   #go: (step: Step) => void = () => {};
 
   /** How a step is taken. */
@@ -135,25 +160,30 @@ class Nav {
     this.#take(step);
   }
 
+  /** The way back to where the app is now, its view as it is, as if nothing
+   *  had been opened since: no step back or forward to what was (an edit a
+   *  carry opened, dragout.ts), nor to what's deleted by then. */
+  wayBack(): () => void {
+    const place = this.#place;
+    const gone = this.#gone.length;
+    return () => {
+      const { here, back, forward } = this.#gone.slice(gone).reduce(without, place);
+      this.back = back;
+      this.forward = forward;
+      this.#take(here);
+    };
+  }
+
   /** Drops the steps to `doc` (it's deleted), and then any to where they'd be already;
    *  open now, it's nowhere, so leaving it is no step back to it. A search's
    *  results over it that looked through every VOD stay, over nothing open
    *  (their rows from it are gone, as the search runs again); those of it alone go. */
   forget(doc: Doc) {
-    if (same(doc, this.#here)) this.#here = null;
-    const here = this.#leaving();
-    const keep = (list: Step[]) => {
-      const out: Step[] = [];
-      for (const s of list) {
-        const step = !same(s.doc, doc) ? s : searching(s.search) && s.search.all ? { ...s, doc: null } : null;
-        if (step && !(out.length && samePlace(step, out.at(-1)!))) out.push(step);
-      }
-      return out;
-    };
-    this.back = keep(this.back);
-    this.forward = keep(this.forward);
-    while (this.back.length && samePlace(this.back.at(-1)!, here)) this.back = this.back.slice(0, -1);
-    while (this.forward.length && samePlace(this.forward.at(-1)!, here)) this.forward = this.forward.slice(0, -1);
+    this.#gone.push(doc);
+    const { here, back, forward } = without(this.#place, doc);
+    this.#here = here.doc;
+    this.back = back;
+    this.forward = forward;
   }
 
   /** Keeps where the app is, and the steps back and forward, for the page
@@ -161,9 +191,8 @@ class Nav {
    *  Reload, in its right-click menu, starts the page afresh while the app
    *  (and its player) carries on. Kept for this window only, not past a quit. */
   keep() {
-    const kept = { here: this.#leaving(), back: this.back, forward: this.forward };
     try {
-      sessionStorage.setItem(KEPT, JSON.stringify(kept));
+      sessionStorage.setItem(KEPT, JSON.stringify(this.#place));
     } catch {
       // Nothing kept: the page starts at the library, as at a start.
     }
@@ -172,7 +201,7 @@ class Nav {
   /** The page loaded again (`keep`): back to where it was, as it was left,
    *  with its steps back and forward. False if nothing was kept. */
   restore(): boolean {
-    let kept: { here: Step; back: Step[]; forward: Step[] } | null = null;
+    let kept: Place | null = null;
     try {
       kept = JSON.parse(sessionStorage.getItem(KEPT) ?? "null");
       sessionStorage.removeItem(KEPT);
@@ -184,6 +213,11 @@ class Nav {
     this.forward = kept.forward ?? [];
     this.#take(kept.here);
     return true;
+  }
+
+  /** Where the app is now, as it is, with its steps. */
+  get #place(): Place {
+    return { here: this.#leaving(), back: this.back, forward: this.forward };
   }
 
   #leaving(): Step {

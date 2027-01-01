@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy, onMount, untrack, type Snippet } from "svelte";
+  import { onDestroy, onMount, tick, untrack, type Snippet } from "svelte";
   import {
     api,
     docKey,
@@ -30,6 +30,7 @@
   import type { PaneTabs } from "./TranscriptHead.svelte";
   import { ownPlayer } from "./ownPlayer.svelte";
   import EditView from "./EditView.svelte";
+  import { opensEdits } from "./dragout";
   import { edits } from "./edits.svelte";
   import { ffmpeg } from "./ffmpeg.svelte";
   import EdgeStrip from "./EdgeStrip.svelte";
@@ -195,6 +196,31 @@
     });
   });
   nav.attach(goTo);
+  // A clip carried onto an edit's row opens the edit (dragout.ts), over a
+  // search's results too, which are set aside; `back` leaves no step to it.
+  opensEdits((id) => {
+    if (editOpen && edits.openId === id) return null;
+    const goBack = nav.wayBack();
+    // What the view alone doesn't say: the VOD in the player (a search's
+    // match played there isn't the VOD picked), and the stretch selected.
+    const played = playing?.vodId;
+    const { doc, selection } = cuts;
+    if (showResults) aside = true;
+    edits.openEdit(id);
+    return {
+      shown: edits.loading.then(() => tick()),
+      async back() {
+        // Why it couldn't be opened, if that's why: still said.
+        const { error } = edits;
+        goBack();
+        // Paused where it was, as the view is (`goTo`).
+        playing = played !== undefined && vodsById.has(played) ? { vodId: played, at: null } : null;
+        if (error) edits.error = error;
+        await tick();
+        if (selection && cuts.isOf(doc)) cuts.selection = selection;
+      },
+    };
+  });
   /** How far the body (the results, or the page with nothing open) is
    *  scrolled, for back and forward; a transcript says it itself (Transcript.svelte). */
   function noteScroll() {

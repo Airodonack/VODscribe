@@ -10,7 +10,8 @@ import { test } from "node:test";
 // each kept on globalThis.fake for the test to read; bulk, where,
 // clipboardText and writes are the .ts files they are.
 const both = {
-  "./api": `export const api = globalThis.fake.api;`,
+  "./api": `export const api = globalThis.fake.api;
+    export const docKey = (doc) => doc.kind + ":" + doc.id;`,
   "./clips.svelte": `export const clips = globalThis.fake.clips;`,
   "./cuts.svelte": `export const cuts = globalThis.fake.cuts;`,
   "./edits.svelte": `export const edits = globalThis.fake.edits;`,

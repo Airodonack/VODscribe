@@ -75,6 +75,7 @@ globalThis.fake = {
     renameEdit: later("renameEdit"),
     getEdit: later("getEdit"),
     retryFootage: async () => {},
+    addToEdit: later("addToEdit"),
     removePiece: later("removePiece"),
     removeStretch: async (/** @type {[number, number, number]} */ ...stretch) => (
       taken.push(stretch),
@@ -376,4 +377,44 @@ test("a piece taken out of an edit leaves it open, as the answer has it", async 
   answer("removePiece", { edit: edit(7, "ready"), pieces: [] });
   assert.equal(await removed, "taken");
   assert.deepEqual([edits.openId, edits.pieces], [7, []]);
+});
+
+test("a clip dropped on an edit as it opens stays, when the edit's pieces from before it come after", async () => {
+  edits.openEdit(6);
+  const loading = edits.loading;
+  const dropped = edits.add(6, 9);
+  answer("addToEdit", { edit: { ...edit(6, "none"), revision: 2 }, pieces: [{ id: 60 }, { id: 61 }] });
+  await dropped;
+  answer("getEdit", { edit: { ...edit(6, "none"), revision: 1 }, pieces: [{ id: 60 }] });
+  await loading;
+  assert.deepEqual(
+    edits.pieces.map((p) => p.id),
+    [60, 61],
+  );
+});
+
+test("pieces asked for after a change was are shown over the change's answer", async () => {
+  edits.openEdit(7);
+  answer("getEdit", { edit: edit(7, "none"), pieces: [{ id: 70 }] });
+  await edits.loading;
+  const dropped = edits.add(7, 9);
+  // Undone meanwhile: the edit is read again.
+  edits.reload(7);
+  answer("addToEdit", { edit: { ...edit(7, "none"), revision: 2 }, pieces: [{ id: 70 }, { id: 71 }] });
+  await dropped;
+  answer("getEdit", { edit: { ...edit(7, "none"), revision: 3 }, pieces: [{ id: 70 }] });
+  await edits.loading;
+  assert.deepEqual(
+    edits.pieces.map((p) => p.id),
+    [70],
+  );
+});
+
+test("a clip deleted while something else is open leaves no step to it", () => {
+  edits.start();
+  edits.openEdit(7);
+  fake.forgot = [];
+  heard.clipRemoved(41);
+  assert.deepEqual(fake.forgot, [{ kind: "edit", id: 41 }]);
+  assert.equal(edits.openId, 7);
 });

@@ -312,17 +312,17 @@ class Edits {
     });
   }
 
-  /** The open edit's reading asked for last (`#load`). */
-  #loading: Promise<void> = Promise.resolve();
+  /** The open edit's reading asked for last (`#load`): settles once it's shown, or couldn't be. */
+  loading: Promise<void> = Promise.resolve();
 
   /** Loads edit `id`; resolves once it's shown, or one asked for since in its place. */
   #load(id: number): Promise<void> {
     const mine = ++this.#seq;
     const since = this.#serial;
-    return (this.#loading = api.getEdit(id).then(
-      (view) => (mine === this.#seq ? this.#show(view, since) : this.#loading),
+    return (this.loading = api.getEdit(id).then(
+      (view) => (mine === this.#seq ? this.#show(view, since) : this.loading),
       (e) => {
-        if (mine !== this.#seq) return this.#loading;
+        if (mine !== this.#seq) return this.loading;
         this.error = String(e);
       },
     ));

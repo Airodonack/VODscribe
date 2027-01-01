@@ -2,8 +2,8 @@
 // (dragout.ts `carrySet`). On a transcribed file with cuts at 1, 2 and 3 s
 // and a clip of each of 1-2 and 2-3 s, an edit holding 0-1 s: the two pills
 // Ctrl-clicked (⌘ on a Mac), 2-3 first, and one dragged onto the edit's row
-// in the library: both go at the end of its timeline, in the order picked.
-// The edit opened: two of its pieces picked on its timeline, one pulled off
+// in the library: the edit opens under them, and both go at the end of its
+// timeline, in the order picked. In the edit: two of its pieces picked on its timeline, one pulled off
 // it (brought back over the timeline, the carry ends there, as one piece's
 // does; pulled off again, it's both again) and let go on its clip bar: a
 // clip of each, in that order. Those two
@@ -18,7 +18,7 @@
 // stretch between them Alt-dragged onto its clip bar goes as itself, not as
 // the whole piece. In the library, one row clicked and another Ctrl-clicked
 // picks both, as in a file manager. One pill of the edit's clip bar, not
-// picked, dragged onto another edit's row goes in there too. Last, what's carried shows the first
+// picked, dragged onto another edit's row goes in there too, that edit opening. Last, what's carried shows the first
 // thing's picture: on an edit of three pieces of a video, one picked and
 // pulled off the timeline looks as a piece carried alone always has (its
 // frame, its waveform, its length and times, nothing more); all three, the
@@ -49,7 +49,7 @@ export default {
     "three-pieces-carried":
       "Near the pointer, a card with a flat red picture, an empty waveform strip and the text 3 stretches under it; two more cards peek out behind it, each a few pixels further right and down, and nothing further behind them.",
     "clips-over-an-edit":
-      "In the library the Edit 1 row is lit, a + in its middle, with a dashed Make new edit box above it; over the row a card with a waveform and the text 2 clips, a second card behind it, follows the pointer; on the clip bar both pills are ringed and numbered 2 and 1.",
+      "Edit 1 is open, with one piece on its timeline; in the library its row is the selected one and lit, a + in its middle, with a dashed Make new edit box above the rows; over the row a card with a waveform and the text 2 clips, a second card behind it, follows the pointer.",
     "stretches-over-the-clip-bar":
       "Edit 1 is open with three pieces, two of them outlined and numbered 2 and 1 on its timeline; the clip bar under the buttons is lit, with Let go to keep them as clips on it, and a card saying 2 stretches, another behind it, is carried over the bar.",
     "clips-over-the-timeline":
@@ -174,6 +174,14 @@ export default {
       () => app.js(`return !!document.querySelector(arguments[0])`, `[data-edit-drop="${edit.id}"].target`),
       10_000,
     );
+    // Held there, the edit opens under them (carry-opens-edit has the rest of it).
+    const bands = (n) =>
+      until(
+        `the edit's timeline, of ${n}`,
+        () => app.js(`return document.querySelectorAll(".drop-in [data-piece]").length === arguments[0]`, n),
+        30_000,
+      );
+    await bands(1);
     await ctx.checkpoint("clips-over-an-edit");
     await letGo();
     await until(
@@ -184,13 +192,8 @@ export default {
     ctx.log("two clips dropped on an edit's row: at the end of its timeline, 2-3 then 1-2");
     await app.key("Escape");
 
-    // The edit opened: on its timeline 0-1 (Start), 1-2 (2-3 s of the VOD), 2-3 (1-2 s).
-    await app.js(`document.querySelector(arguments[0] + " .main").click()`, editRow);
-    await until(
-      "the edit's timeline",
-      () => app.js(`return document.querySelectorAll(".drop-in [data-piece]").length === 3`),
-      30_000,
-    );
+    // The edit is open: on its timeline 0-1 (Start), 1-2 (2-3 s of the VOD), 2-3 (1-2 s).
+    await bands(3);
     // Its pieces at 1-2 and 0-1 picked, in that order; the first pulled off
     // the timeline and let go on the clip bar.
     await pickAt(1.5);
@@ -313,6 +316,18 @@ export default {
       SAVED,
     );
     ctx.log("one pill of an edit's clip bar dropped on another edit's row: in there");
+    // The other opened under it if it was held there long enough: back to the first.
+    await app.js(`document.querySelector(arguments[0] + " .main").click()`, editRow);
+    await until(
+      "the first edit's timeline and clip bar",
+      () =>
+        app.js(
+          `return document.querySelectorAll(".drop-in [data-piece]").length === 3
+             && !!document.querySelector('.chip[data-clip="' + arguments[0] + '"]')`,
+          onBar[0].id,
+        ),
+      30_000,
+    );
     // The click a drag leaves behind isn't taken as one for half a second
     // (ClipStrip.svelte): the next Ctrl-click waits it out.
     await sleep(600);

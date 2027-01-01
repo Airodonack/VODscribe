@@ -385,13 +385,11 @@ class Clips {
   }
 
   /** Waits, while `still()`, for clip `id`'s file: the clip once made, else null.
-   *  A clip of a VOD other than the one shown (`vodId`) is asked for. One that
+   *  One of a clip bar other than the one shown (`bar`) is asked for. One that
    *  fails meanwhile is said, unless it was canceled: that's the user's doing. */
-  async ready(id: number, still: () => boolean, vodId?: number): Promise<Clip | null> {
+  async ready(id: number, still: () => boolean, bar?: Doc | null): Promise<Clip | null> {
     for (;;) {
-      let clip = this.list.find((c) => c.id === id);
-      if (!clip && vodId !== undefined && vodId !== this.vodId)
-        clip = (await api.listClips(vodId).catch(() => [])).find((c) => c.id === id);
+      const clip = bar ? await this.of(bar, id) : this.list.find((c) => c.id === id);
       if (clip?.status === "error" && clip.error !== CANCELED) this.error = notMade(clip);
       if (!clip || clip.status === "error") return null;
       if (clip.status === "ready") return clip;

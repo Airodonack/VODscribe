@@ -13,7 +13,7 @@
 // elsewhere, the whole timeline of what's open, from its start to its end.
 
 import { removeEntries } from "./actions";
-import { api, type Clip, type Doc, type Edit, type Put, type Vod } from "./api";
+import { api, docKey, type Clip, type Doc, type Edit, type Put, type Vod } from "./api";
 import { clips } from "./clips.svelte";
 import { cuts } from "./cuts.svelte";
 import {
@@ -119,20 +119,29 @@ const chosenSaid = (items: Snippet[]) =>
     [chosenClips(items).length, "clip", "clips"],
   ]);
 
-/** Each one picked as a clip whose file can be dragged out of the window, in
- *  the order picked: a clip's own, a stretch's made for the drag (not in the
- *  clip bar). None if one of them can't be made (those made go again, but
- *  for one an earlier drag still hands over: dragout.ts `forgetHidden`). */
-async function chosenFiles(items: Snippet[]): Promise<Clip[]> {
-  const doc = clips.doc;
+/** A clip of stretch `start`..`end` of `doc`, only for a drag. Its clip bar
+ *  gone from the page (an edit opened under the carry), it's asked of the
+ *  app: the store would make it of what's open now. */
+async function fileOf(doc: Doc, start: number, end: number): Promise<Clip | null> {
+  if (clips.doc && docKey(clips.doc) === docKey(doc))
+    return doc.kind === "edit" ? clips.make(start, end, false) : pullStretch(start, end, false);
+  const making =
+    doc.kind === "edit" ? api.addEditClip(doc.id, start, end, false) : api.addPieceClip(doc.id, start, end, false);
+  return making.catch((e) => {
+    clips.error = String(e);
+    return null;
+  });
+}
+
+/** Each of `items`, picked in `doc`, as a clip whose file can be dragged out
+ *  of the window, in the order picked: a clip's own, a stretch's made for the
+ *  drag (not in the clip bar). None if one of them can't be made (those made
+ *  go again, but for one an earlier drag still hands over: dragout.ts
+ *  `forgetHidden`). */
+async function chosenFiles(items: Snippet[], doc: Doc): Promise<Clip[]> {
   const made: Clip[] = [];
   for (const i of items) {
-    const clip =
-      i.kind === "clip"
-        ? (clips.shown.find((c) => c.id === i.id) ?? null)
-        : doc?.kind === "edit"
-          ? await clips.make(i.start, i.end, false)
-          : await pullStretch(i.start, i.end, false);
+    const clip = i.kind === "clip" ? await clips.of(doc, i.id) : await fileOf(doc, i.start, i.end);
     if (!clip) {
       for (const m of made) forgetHidden(m);
       return [];
@@ -178,7 +187,7 @@ export function carrySnippets(list: Snippet[], from: DOMRect, x: number, y: numb
     label: one ? stretchSaid(one.start, one.end ?? one.start) : chosenSaid(list),
     faces,
     stretches: doc.kind === "vod" ? chosenSegments(list).map((s) => ({ start: s.start, end: s.end })) : [],
-    files: inClip ? undefined : () => chosenFiles(list),
+    files: inClip ? undefined : () => chosenFiles(list, doc),
     // Made as the carry begins where the footage is here: a VOD playing from
     // a file here, an edit whose pieces all do. A site's is downloaded only
     // once the carry leaves the window, not for one dropped inside it.

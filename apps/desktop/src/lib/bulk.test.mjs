@@ -8,7 +8,8 @@ import { register } from "node:module";
 import { test } from "node:test";
 
 const fakes = {
-  "./api": `export const api = globalThis.fake.api;`,
+  "./api": `export const api = globalThis.fake.api;
+    export const docKey = (doc) => doc.kind + ":" + doc.id;`,
   "./clips.svelte": `export const clips = globalThis.fake.clips;`,
   "./cuts.svelte": `export const cuts = globalThis.fake.cuts;`,
   "./edits.svelte": `export const edits = globalThis.fake.edits;`,
@@ -83,6 +84,10 @@ const fake = {
   pullFails: false,
   /** Clips made in an edit for a drag: [start, end, shown]. @type {unknown[][]} */
   made: [],
+  /** The clips of the clip bars not shown, by whose they are. @type {Record<string, { id: number }[]>} */
+  elsewhere: {},
+  /** Clips asked of the app itself for a drag: of what, its id, start, end, shown. @type {unknown[][]} */
+  direct: [],
   /** @type {number[]} */
   forgotten: [],
   /** Clips an earlier drag still hands over (dragout.ts `inUse`). @type {number[]} */
@@ -98,6 +103,16 @@ const fake = {
       if (fake.refuses.includes(id)) throw new Error("no room");
       fake.asked.push(["all", id, from, to]);
     },
+    /** @param {number} id @param {number} start @param {number} end @param {boolean} shown */
+    addPieceClip: async (id, start, end, shown) => (
+      fake.direct.push(["vod", id, start, end, shown]),
+      { id: 3000 + start, shown }
+    ),
+    /** @param {number} id @param {number} start @param {number} end @param {boolean} shown */
+    addEditClip: async (id, start, end, shown) => (
+      fake.direct.push(["edit", id, start, end, shown]),
+      { id: 4000 + start, shown }
+    ),
     /** @param {number} id */
     deleteClip: async (id) => void fake.forgotten.push(id),
     /** @param {number} id */
@@ -123,6 +138,11 @@ const fake = {
       return start === 99 ? null : { id: 2000 + start, shown };
     },
     makeAll: async (/** @type {unknown} */ ranges) => void fake.madeAll.push(ranges),
+    /** Clip `id` of `doc`'s clip bar: on the bar shown, or of `elsewhere`. @param {Doc} doc @param {number} id */
+    of: async (doc, id) =>
+      fake.clips.shown.find((c) => c.id === id) ??
+      (fake.elsewhere[`${doc.kind}:${doc.id}`] ?? []).find((c) => c.id === id) ??
+      null,
   },
   cuts: {
     editing: /** @type {unknown} */ (null),
@@ -795,6 +815,31 @@ test("on an edit a stretch's file is made on its clip bar's account, not shown t
   assert.deepEqual(files, [{ id: 2005, shown: false }]);
 });
 
+// bulk.ts `fileOf`: "Its clip bar gone from the page (an edit opened under the carry), it's asked of the app".
+test("with another document opened under the carry, the files are still of what they were picked in", async () => {
+  for (const [doc, id] of /** @type {[Doc, number][]} */ ([
+    [{ kind: "vod", id: 1 }, 3005],
+    [{ kind: "edit", id: 4 }, 4005],
+  ])) {
+    fresh();
+    fake.direct.length = 0;
+    opened(doc);
+    fake.clips.shown = shown([2]);
+    await bulk.carrySnippets([segment(5, 6), clip(2)], box, 0, 0);
+    fake.clips.doc = { kind: "edit", id: 8 };
+    fake.clips.shown = [];
+    fake.elsewhere = { [`${doc.kind}:${doc.id}`]: [{ id: 2 }] };
+    const files = await fake.carried[0].files();
+    fake.elsewhere = {};
+    assert.deepEqual(
+      files.map((/** @type {{ id: number }} */ f) => f.id),
+      [id, 2],
+    );
+    assert.deepEqual(fake.direct, [[doc.kind, doc.id, 5, 6, false]]);
+    assert.deepEqual([fake.made, fake.pulls], [[], []], "made of what's open now");
+  }
+});
+
 // bulk.ts `chosenFiles`: "None if one of them can't be made (those made go again)."
 test("if one file can't be made none are carried, and the ones made for the drag go again", async () => {
   fresh();
@@ -814,7 +859,7 @@ test("if one file can't be made none are carried, and the ones made for the drag
 // bulk.ts `chosenFiles`: "those made go again, but for one an earlier drag still hands over".
 test("a clip an earlier drag still hands over stays when another picked with it can't be made", async () => {
   fresh();
-  fake.clips.doc = { kind: "edit", id: 4 };
+  opened({ kind: "edit", id: 4 });
   // The same stretch dragged out before is the same clip.
   fake.inUse = [2005];
   await bulk.carrySnippets([segment(5, 6), segment(7, 8), segment(99, 100)], box, 0, 0);

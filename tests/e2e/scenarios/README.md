@@ -11,6 +11,7 @@ One file per scenario, each on an empty library. A scenario's `expects` says wha
 - `annotations.mjs`: an annotations file imported for a video file, and how the VOD shows it.
 - `captions-fullscreen.mjs`: captions drawn over the app's own player, seen on the screen, and full screen with F.
 - `captions-strip.mjs`: a site's VOD shows captions in a strip under its player, with room kept from the start.
+- `carry-opens-edit.mjs`: a clip held over an edit's row opens the edit, to drop it on its timeline or clip bar.
 - `cast-chips.mjs`: the streamer's picture beside their name in the heading and the library row.
 - `chat-partial.mjs`: a chat fetch that stops partway keeps what it fetched.
 - `chat-search.mjs`: searching chat by who wrote it, with `from:`.

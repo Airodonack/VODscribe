@@ -7,7 +7,7 @@ import { test } from "node:test";
 import { sharedRule } from "./sharedRule.mjs";
 
 // dragout.ts's imports from the app are the fakes below, each kept on
-// globalThis.fake for the test to read; pressToDrag is the .ts file it is.
+// globalThis.fake for the test to read; pressToDrag and resting are the .ts files they are.
 const fakes = {
   "./api": `export const api = globalThis.fake.api;
     export const events = {
@@ -38,8 +38,8 @@ const fakes = ${JSON.stringify(fakes)};
 export async function resolve(specifier, context, next) {
   if (context.parentURL?.endsWith("/dragout.ts") && fakes[specifier])
     return { url: "data:text/javascript," + encodeURIComponent(fakes[specifier]), shortCircuit: true };
-  if (specifier === "./pressToDrag" && context.parentURL?.endsWith("/dragout.ts"))
-    return next("./pressToDrag.ts", context);
+  if (["./pressToDrag", "./resting"].includes(specifier) && context.parentURL?.endsWith("/dragout.ts"))
+    return next(specifier + ".ts", context);
   if (specifier === "./motion") return next("./motion.ts", context);
   return next(specifier, context);
 }`;
@@ -126,8 +126,12 @@ const fake = {
   deleted: [],
   /** @type {number[]} */
   waited: [],
+  /** The clips asked for of a clip bar not shown: its kind, its id, the clip's. @type {unknown[][]} */
+  askedOf: [],
   /** @type {unknown[][]} */
   added: [],
+  /** The edit "Make new edit" makes, or null if it can't. @type {{ id: number } | null} */
+  created: null,
   /** @type {unknown[]} */
   dragged: [],
   /** The clips made, in order. @type {{ shown: boolean }[]} */
@@ -188,6 +192,11 @@ const fake = {
     /** What's asked for and not answered yet. @type {() => Promise<unknown> | null} */
     coming: () => null,
     failed: () => false,
+    /** Clip `id` of a clip bar not shown, as the app gives it. @param {{ kind: string, id: number }} doc @param {number} id */
+    of: async (doc, id) => (
+      fake.askedOf.push([doc.kind, doc.id, id]),
+      { id, start: 0, end: 5, shown: true, status: "ready", file_path: "/c.mp4" }
+    ),
     /** @param {number} start @param {number} end @param {boolean} shown */
     make: async (start, end, shown) => {
       // The note before a site's first download, if the test asks for it.
@@ -228,7 +237,10 @@ const fake = {
     /** @param {unknown[]} a */
     addRange: (...a) => fake.added.push(["addRange", ...a]),
     /** @param {unknown[]} a */
-    createWith: (...a) => fake.added.push(["createWith", ...a]),
+    createWith: async (...a) => {
+      fake.added.push(["createWith", ...a]);
+      return fake.created;
+    },
     /** Edits rendered again. @type {number[]} */
     rendered: [],
     /** @param {number} id */
@@ -284,6 +296,8 @@ const {
   stretchSaid,
   holdToCarry,
   HOLD_MS,
+  opensEdits,
+  dropsInEdit,
 } = await import("./dragout.ts");
 
 /** @param {number} x @param {number} y @param {number} [buttons] */
@@ -1594,4 +1608,425 @@ test("a carry begun once a clip was let go on another app keeps its lit place as
 test("a codec is named as the app names it", () => {
   const named = Object.entries(CODEC_NAMES).map(([codec, name]) => ({ codec, name }));
   assert.deepEqual(named, sharedRule("codec-name").cases);
+});
+
+// Edits opened under a carry (`opensEdits`): App.svelte's part, faked. An
+// edit asked for is open at once; it's on the page once the test says (`shown`).
+/** @type {{ asked: number[], back: number[], shown: () => void, slow: boolean }} */
+const opens = { asked: [], back: [], shown: () => {}, slow: false };
+opensEdits((id) => {
+  if (fake.edits.openId === id) return null;
+  opens.asked.push(id);
+  const before = { openId: fake.edits.openId, doc: fake.clips.doc, vodId: fake.clips.vodId };
+  Object.assign(fake.edits, { openId: id });
+  Object.assign(fake.clips, { doc: { kind: "edit", id }, vodId: null });
+  return {
+    shown: opens.slow ? new Promise((r) => (opens.shown = r)) : Promise.resolve(),
+    back: async () => {
+      opens.back.push(id);
+      Object.assign(fake.edits, { openId: before.openId });
+      Object.assign(fake.clips, { doc: before.doc, vodId: before.vodId });
+    },
+  };
+});
+function resetOpens() {
+  reset();
+  opens.asked.length = opens.back.length = fake.askedOf.length = 0;
+  opens.slow = false;
+  Object.assign(fake.edits, { openId: null });
+  Object.assign(fake.clips, { doc: { kind: "vod", id: 1 }, vodId: 1 });
+}
+/** What's on the open edit's timeline; a drop there goes before its second piece. */
+const onTimeline = { closest: () => null };
+dropsInEdit(
+  /** @type {HTMLElement} */ (/** @type {unknown} */ ({ contains: (/** @type {unknown} */ el) => el === onTimeline })),
+  () => ({ index: 1, time: 3 }),
+);
+const clipBar = { closest: (/** @type {string} */ s) => (s === ".clip-bar" ? {} : null) };
+/** Long enough for a still pointer to be resting (resting.ts `IDLE`). */
+const rested = () => new Promise((r) => setTimeout(r, 150));
+/** Clip 9's pill of VOD 1, carried from (100, 100). */
+const pill = () =>
+  carry(
+    /** @type {Parameters<typeof carry>[0]} */ (
+      /** @type {unknown} */ ({
+        vod: { id: 1, audio_only: true, thumb: null },
+        start: 0,
+        end: 5,
+        title: "Mine",
+        clip: 9,
+        ownPlayer: false,
+        from: { left: 0, top: 0, width: 10, height: 10 },
+        x: 100,
+        y: 100,
+      })
+    ),
+  );
+/** The pointer rests on edit `id`'s row. @param {number} id */
+async function restOnRow(id) {
+  under = editRow(id);
+  move(200, 200);
+  await rested();
+}
+
+test("resting on an edit's row opens the edit once, and the clip goes in where it's dropped on its timeline", async () => {
+  resetOpens();
+  const done = carried(5);
+  await restOnRow(7);
+  assert.deepEqual(opens.asked, [7]);
+  move(201, 200);
+  await rested();
+  assert.deepEqual(opens.asked, [7], "opened again while resting on it");
+  under = onTimeline;
+  move(500, 500);
+  assert.equal(fake.edits.inserting, 3, "no marker where it would go");
+  up(500, 500);
+  await done;
+  assert.deepEqual(
+    fake.added.map(([how, id, , index]) => [how, id, index]),
+    [["addRange", 7, 1]],
+  );
+  assert.deepEqual(opens.back, [], "the edit dropped into was closed");
+});
+
+test("a carry crossing an edit's row, or let go on it before it rests, opens nothing", async () => {
+  resetOpens();
+  const crossing = carried(5);
+  under = editRow(7);
+  move(200, 200);
+  under = null;
+  move(400, 400);
+  await rested();
+  assert.deepEqual(opens.asked, []);
+  under = editRow(7);
+  move(200, 200);
+  up(200, 200);
+  await crossing;
+  await rested();
+  assert.deepEqual(opens.asked, []);
+  assert.equal(fake.added.length, 1, "not dropped on the row");
+});
+
+test("let go on nothing, or called off with Escape, what was open before the first edit opened is back", async () => {
+  for (const end of [() => up(500, 500), () => send(/** @type {Sent} */ ({ type: "keydown", key: "Escape" }))]) {
+    resetOpens();
+    const done = carried(5);
+    await restOnRow(7);
+    await restOnRow(8);
+    assert.deepEqual(opens.asked, [7, 8]);
+    under = null;
+    move(500, 500);
+    end();
+    await done;
+    assert.deepEqual(opens.back, [7], "not back to what was open before the first");
+    assert.deepEqual(fake.added, []);
+  }
+});
+
+test("let go over an edit still opening: dropped once it's there, on its timeline and not on what was under it before", async () => {
+  resetOpens();
+  opens.slow = true;
+  const done = carried(5);
+  await restOnRow(7);
+  // Its clip bar shows first, where its timeline is about to be.
+  under = clipBar;
+  move(500, 500);
+  assert.equal(fake.clips.overBar, false, "lit while the edit is still coming in");
+  up(500, 500);
+  move(510, 510, 0);
+  await tick();
+  assert.deepEqual([fake.added, opens.back], [[], []], "dropped, or gone back, before the edit was there");
+  under = onTimeline;
+  opens.shown();
+  await done;
+  assert.deepEqual(
+    fake.added.map(([how, id, , index]) => [how, id, index]),
+    [["addRange", 7, 1]],
+  );
+  assert.deepEqual(opens.back, []);
+});
+
+test("let go on the row of an edit still opening goes in at once; Escape after letting go elsewhere calls it off", async () => {
+  resetOpens();
+  opens.slow = true;
+  const onRow = carried(5);
+  await restOnRow(7);
+  up(200, 200);
+  await onRow;
+  assert.equal(fake.added.length, 1);
+  resetOpens();
+  opens.slow = true;
+  const off = carried(5);
+  await restOnRow(7);
+  under = onTimeline;
+  up(500, 500);
+  send(/** @type {Sent} */ ({ type: "keydown", key: "Escape" }));
+  await off;
+  opens.shown();
+  await tick();
+  assert.deepEqual(fake.added, []);
+  assert.deepEqual(opens.back, [7]);
+});
+
+test("a clip's pill dropped on the clip bar of an edit opened under it goes there as the clip, its own cuts kept", async () => {
+  resetOpens();
+  const done = pill();
+  await restOnRow(7);
+  under = clipBar;
+  move(500, 500);
+  up(500, 500);
+  await done;
+  assert.deepEqual(fake.added, [["put", 7, [{ kind: "clip", id: 9 }], true]]);
+});
+
+test("a clip's pill taken out of the window after an edit opened under it is still that clip's file", async () => {
+  resetOpens();
+  const done = pill();
+  await restOnRow(7);
+  under = null;
+  move(0, 300);
+  await tick();
+  assert.deepEqual(fake.askedOf, [["vod", 1, 9]]);
+  assert.deepEqual(fake.dragged, [[9]]);
+  fake.ended?.({ delivered: true, failed: null, finished_only: false, receiver: null });
+  await done;
+  assert.deepEqual(opens.back, [], "the edit closed under the system's drag");
+});
+
+test("the note before a site's first download is still asked at the edge after an edit opened, over the VOD again", async () => {
+  resetOpens();
+  fake.noted = true;
+  const done = carried(5);
+  await restOnRow(7);
+  under = null;
+  move(0, 300);
+  await done;
+  await tick();
+  assert.deepEqual(opens.back, [7]);
+  assert.ok(fake.answer, "the note wasn't shown");
+  assert.deepEqual(fake.dragged, [], "a drag began without it");
+  /** @type {(yes: boolean) => void} */ (fake.answer)(false);
+});
+
+test("a stretch of one edit's timeline goes on the timeline of another opened under it, never on its own", async () => {
+  for (const [into, added] of /** @type {[number, number][]} */ ([
+    [7, 1],
+    [4, 0],
+  ])) {
+    resetOpens();
+    Object.assign(fake.edits, { openId: into === 4 ? 4 : 3 });
+    const span = { kind: "span", clip: 4, from: 0, to: 5 };
+    const done = carrySet(
+      /** @type {Parameters<typeof carrySet>[0]} */ (
+        /** @type {unknown} */ ({
+          items: [span],
+          label: "",
+          stretches: [],
+          files: async () => [],
+          from: { left: 0, top: 0, width: 10, height: 10 },
+          x: 100,
+          y: 100,
+        })
+      ),
+    );
+    if (into === 7) await restOnRow(7);
+    under = onTimeline;
+    move(500, 500);
+    up(500, 500);
+    await done;
+    assert.deepEqual(fake.added, added ? [["put", 7, [span], false, 1]] : [], `into edit ${into}`);
+  }
+});
+
+// dragout.ts `carrySet`: "Of another edit or a VOD, this one opened under the carry, they aren't."
+test("clips made ahead of another edit's stretches go again when those are dropped on the open edit's clip bar", async () => {
+  for (const [clip, forgotten] of /** @type {[number, number[]][]} */ ([
+    [4, [3, 4]],
+    [7, []],
+  ])) {
+    resetOpens();
+    const span = { kind: "span", clip, from: 0, to: 5 };
+    const done = carriedSet(true, async () => pair(), true, [span]);
+    await restOnRow(7);
+    under = clipBar;
+    move(500, 500);
+    up(500, 500);
+    await done;
+    await tick();
+    assert.deepEqual(fake.added, [["put", 7, [span], true]], `of edit ${clip}`);
+    assert.deepEqual(fake.deleted, forgotten, `of edit ${clip}`);
+  }
+});
+
+test("rows of the library carried open nothing", async () => {
+  resetOpens();
+  const done = carrySet(
+    /** @type {Parameters<typeof carrySet>[0]} */ (
+      /** @type {unknown} */ ({
+        items: [{ kind: "vod", id: 1 }],
+        label: "1 VOD",
+        stretches: [],
+        from: { left: 0, top: 0, width: 10, height: 10 },
+        x: 100,
+        y: 100,
+      })
+    ),
+  );
+  await restOnRow(7);
+  up(200, 200);
+  await done;
+  assert.deepEqual(opens.asked, []);
+  assert.equal(fake.added.length, 1);
+});
+
+test("where a piece came from no longer ends its carry once another edit is open", async () => {
+  resetOpens();
+  let home = 0;
+  const done = carry(
+    /** @type {Parameters<typeof carry>[0]} */ (
+      /** @type {unknown} */ ({
+        vod: { id: 1, audio_only: true, thumb: null },
+        start: 0,
+        end: 5,
+        ownPlayer: false,
+        from: { left: 0, top: 0, width: 10, height: 10 },
+        x: 100,
+        y: 100,
+        home: {
+          el: { getBoundingClientRect: () => ({ left: 400, right: 600, top: 400, bottom: 600 }) },
+          back: () => home++,
+        },
+      })
+    ),
+  );
+  await restOnRow(7);
+  under = onTimeline;
+  move(500, 500);
+  assert.equal(home, 0);
+  up(500, 500);
+  await done;
+  assert.equal(fake.added.length, 1);
+});
+
+/** "Make new edit", atop the library's list. */
+const newEdit = { closest: (/** @type {string} */ s) => (s === "[data-new-edit]" ? {} : null) };
+
+test("dropped on another edit's row, or Make new edit, after one opened: the edit it went in is left open", async () => {
+  for (const [
+    on,
+    made,
+    asked,
+    left,
+    back,
+  ] of /** @type {[unknown, { id: number } | null, number[], number | null, number[]][]} */ ([
+    [editRow(8), null, [7, 8], 8, []],
+    [newEdit, { id: 99 }, [7, 99], 99, []],
+    // Couldn't be made: it went nowhere.
+    [newEdit, null, [7], null, [7]],
+  ])) {
+    resetOpens();
+    fake.created = made;
+    const done = carried(5);
+    await restOnRow(7);
+    under = on;
+    move(200, 260);
+    up(200, 260);
+    await done;
+    await tick();
+    assert.equal(fake.added.length, 1);
+    assert.deepEqual([opens.asked, fake.edits.openId, opens.back], [asked, left, back]);
+  }
+});
+
+test("dropped on a row, or Make new edit, with no edit opened under it: the page stays as it was", async () => {
+  for (const on of [editRow(8), newEdit]) {
+    resetOpens();
+    fake.created = { id: 99 };
+    const done = carried(5);
+    under = on;
+    move(200, 260);
+    up(200, 260);
+    await done;
+    await tick();
+    assert.equal(fake.added.length, 1);
+    assert.deepEqual(opens.asked, []);
+  }
+});
+
+test("several dropped on Make new edit after an edit opened under them: the new one is opened", async () => {
+  resetOpens();
+  fake.created = { id: 99 };
+  const items = [
+    { kind: "clip", id: 3 },
+    { kind: "clip", id: 4 },
+  ];
+  const done = carrySet(
+    /** @type {Parameters<typeof carrySet>[0]} */ (
+      /** @type {unknown} */ ({
+        items,
+        label: "2 clips",
+        stretches: [],
+        files: async () => [],
+        from: { left: 0, top: 0, width: 10, height: 10 },
+        x: 100,
+        y: 100,
+      })
+    ),
+  );
+  await restOnRow(7);
+  under = newEdit;
+  move(200, 100);
+  up(200, 100);
+  await done;
+  await tick();
+  assert.deepEqual(fake.added, [["createWith", items]]);
+  assert.equal(fake.edits.openId, 99);
+});
+
+test("another edit opened by hand as the new one is made stays open", async () => {
+  resetOpens();
+  fake.created = { id: 99 };
+  const done = carried(5);
+  await restOnRow(7);
+  under = newEdit;
+  move(200, 100);
+  up(200, 100);
+  Object.assign(fake.edits, { openId: 8 });
+  await done;
+  await tick();
+  assert.deepEqual(opens.asked, [7]);
+});
+
+test("a row that scrolled away as the pointer came to rest opens on the next rest there", async () => {
+  resetOpens();
+  const done = carried(5);
+  under = editRow(7);
+  move(200, 200);
+  under = null;
+  await rested();
+  under = editRow(7);
+  move(201, 200);
+  await rested();
+  assert.deepEqual(opens.asked, [7]);
+  up(201, 200);
+  await done;
+});
+
+test("let go with an edit still opening, and another opened by hand meanwhile: not dropped there, nor taken off it", async () => {
+  for (const escaped of [false, true]) {
+    resetOpens();
+    opens.slow = true;
+    const done = carried(5);
+    await restOnRow(7);
+    under = null;
+    move(500, 500);
+    up(500, 500);
+    Object.assign(fake.edits, { openId: 8 });
+    under = onTimeline;
+    if (escaped) send(/** @type {Sent} */ ({ type: "keydown", key: "Escape" }));
+    opens.shown();
+    await done;
+    await tick();
+    assert.deepEqual([fake.added, opens.back], [[], []]);
+  }
 });

@@ -6,8 +6,13 @@
 // on the clip bar (kept as a clip), on an edit's row in the library's list
 // (a copy of the stretch put at the end of that edit; no clip), or on "Make
 // new edit" atop the list (an edit made with it); dropped anywhere else,
-// nothing happens. Taken past the window's edge, it becomes the system's drag
-// of the clip's file, into a video editor or a folder: a clip without a pill,
+// nothing happens. Resting on an edit's row (resting.ts) opens that edit
+// under it (`opensEdits`), to drop it on its timeline or its clip bar; let go
+// on nothing, or called off (Escape), what was open before is back; dropped
+// in another edit, that one opens. The document it came from is closed by
+// then, so what's made of it is asked of that document, not of the one shown.
+// Taken past the window's edge, it becomes the system's drag of the clip's
+// file, into a video editor or a folder: a clip without a pill,
 // forgotten once the drag's over (the file is the other app's then), seen
 // meanwhile nowhere but in the list of jobs once it's let go on another app.
 // Its file (each one's, for several picked) is made as the carry begins
@@ -38,6 +43,7 @@ import {
   type Clip,
   type ClipEncoding,
   type ClipFormat,
+  type Doc,
   type DragEnded,
   type Edit,
   type Put,
@@ -53,6 +59,7 @@ import { lessMotion } from "./motion";
 import { formatTime, playsFromFile } from "./platform";
 import { toast } from "./toasts.svelte";
 import { DRAG_SLOP, holds } from "./pressToDrag";
+import { resting } from "./resting";
 
 /** How long a press is held before it picks the clip up. */
 export const HOLD_MS = 250;
@@ -409,12 +416,17 @@ async function remade(clip: Clip, vodId?: number): Promise<Clip | null> {
   });
 }
 
+/** The clip bar `clip` is on: VOD `vodId`'s, or an edit's, the one open or
+ *  the one that was as the carry began. */
+const barOf = (clip: Clip, vodId?: number): Doc | null =>
+  vodId !== undefined ? { kind: "vod", id: vodId } : (clip.bar ?? null);
+
 /** Clip `clip` (of VOD `vodId`, or the open edit's clip bar), carried in a
  *  drag, made again as clips are made now once it's made: one still being
  *  made when the drag ended (as it is now, not as it was then) is made in
  *  the format its making began in. */
 async function remadeOnceMade(clip: Clip, vodId?: number): Promise<void> {
-  const made = await clips.ready(clip.id, () => true, vodId);
+  const made = await clips.ready(clip.id, () => true, barOf(clip, vodId));
   if (made) await remade(made, vodId);
 }
 
@@ -422,7 +434,7 @@ async function remadeOnceMade(clip: Clip, vodId?: number): Promise<void> {
  *  made now, once made (again, if it was otherwise), while `still()`. */
 async function inFormat(clip: Clip, vodId: number | undefined, still: () => boolean): Promise<Clip | null> {
   const want = await remade(clip, vodId);
-  return want && (want === clip ? clip : clips.ready(clip.id, still, vodId));
+  return want && (want === clip ? clip : clips.ready(clip.id, still, barOf(clip, vodId)));
 }
 
 /** The stretch between marks that `time` is in, of a VOD `duration` seconds long. */
@@ -619,6 +631,23 @@ export function dropsInEdit(node: HTMLElement, at: (x: number) => Insertion) {
   };
 }
 
+/** An edit opened under a carry (`opensEdits`). */
+export interface Opened {
+  /** Settles once it's on the page, its timeline there to drop on. */
+  shown: Promise<void>;
+  /** Opens what was open before it again, as it was left; settles once that's on the page. */
+  back: () => Promise<void>;
+}
+
+/** Opens edit `id` for a carry resting on its row; null if it's the one shown. */
+type Opener = (id: number) => Opened | null;
+let opener: Opener = () => null;
+
+/** How a carry opens an edit (App.svelte, whose view it changes). */
+export function opensEdits(open: Opener) {
+  opener = open;
+}
+
 /** What's under (`px`, `py`) to drop on: an edit's row, "Make new edit", the open edit's timeline, or the clip bar. */
 type Target = { edit: number | "new" | null; timeline: Insertion | null; bar: boolean };
 
@@ -751,8 +780,9 @@ interface Payload {
   /** Puts it on `target`, a place that takes something of it (`takerAt`); on
    *  the clip bar of the VOD or the edit the clips `made` for a drag out are
    *  of, which is to show them, whether it does in the end (not with the disk
-   *  full, say). Else, or if it doesn't, they're forgotten. */
-  put: (target: Target, made: Promise<Clip[]> | null) => Promise<boolean> | null;
+   *  full, say). Else, or if it doesn't, they're forgotten. `created` is told
+   *  the edit made for it on "Make new edit", if one was. */
+  put: (target: Target, made: Promise<Clip[]> | null, created?: (edit: Edit | null) => void) => Promise<boolean> | null;
   /** Makes the clips whose files go out past the window's edge (not in the
    *  clip bar: only for the drag); with none, the carry ends there. */
   files?: () => Promise<Clip[]>;
@@ -769,11 +799,12 @@ interface Payload {
 }
 
 /** What of `p` the place under the pointer, `target`, takes into an edit:
- *  on the open edit's timeline, not its own stretches (that would copy them
- *  in place), nor an edit into itself. (A VOD's clip bar takes its stretches.) */
+ *  on an edit's timeline, not that timeline's own stretches (that would copy
+ *  them in place), nor an edit into itself. (A VOD's clip bar takes its stretches.) */
 function takes(p: { items: Put[] }, target: Target): Put[] {
   const into = target.edit === "new" ? null : target.timeline ? edits.openId : target.edit;
-  const own = (put: Put) => (put.kind === "clip" && put.id === into) || (!!target.timeline && put.kind === "span");
+  const own = (put: Put) =>
+    (put.kind === "clip" && put.id === into) || (!!target.timeline && put.kind === "span" && put.clip === into);
   if (target.edit !== null || target.timeline) return p.items.filter((put) => !own(put));
   return target.bar && clips.doc?.kind === "edit" ? p.items : [];
 }
@@ -815,6 +846,78 @@ function carryWith(p: Payload): Promise<void> {
   return new Promise((resolve) => {
     let down = true;
     let leaving = false;
+    let over = false;
+    /** Where the pointer last was. */
+    let pointer = { x: p.x, y: p.y };
+    /** Where it came from, till another edit is opened: that timeline is gone then. */
+    let home = p.home;
+    // Resting on an edit's row opens the edit: how to go back from the first
+    // opened to what was open before; the last one opened; its coming onto the
+    // page, till it's there; and whether the note on permission was still to
+    // be asked of the VOD left (`takeOut`).
+    let goBack: (() => Promise<void>) | null = null;
+    let opened: number | null = null;
+    let opening: Promise<void> | null = null;
+    let noteLeft = false;
+    // Let go while an edit was still opening: dropped once it's there.
+    let landing = false;
+    /** What's under the pointer that takes something of `p`. An edit still
+     *  opening has no place in it to drop yet: what's there moves as it comes in. */
+    const under = () => {
+      const target = takerAt(p, pointer.x, pointer.y);
+      return opening && (target.timeline || target.bar) ? NOWHERE : target;
+    };
+    /** Whether making its files asks the note on permission first: its VOD is shown, and from a site. */
+    const asksNote = () =>
+      !!p.files && p.vodId !== undefined && p.vodId === clips.vodId && clips.asksFor(p.stretches, p.footage);
+    // Rows of the library picked aren't clips: opening one would let go of the pick, moving the rows.
+    const rest = resting(() => {
+      const { edit } = under();
+      if (!p.files) return;
+      // (No row there any more, the list having moved: the next rest on one counts.)
+      if (typeof edit !== "number") return rest.leave();
+      const note = asksNote();
+      const opens = opener(edit);
+      if (!opens) return;
+      opened = edit;
+      home = undefined;
+      if (!goBack) {
+        goBack = opens.back;
+        noteLeft = note;
+      }
+      const shown = opens.shown.then(() => {
+        // (Another opened since is the one waited for.)
+        if (opening !== shown) return;
+        opening = null;
+        if (!over && !leaving) showTarget(under());
+      });
+      opening = shown;
+    });
+    /** The row of an edit the pointer's on. */
+    let row: number | null = null;
+    /** Lights up what's under the pointer at time `t` (ms, as an event's
+     *  `timeStamp`), and sees whether it rests on an edit's row. */
+    const look = (t: number) => {
+      const target = under();
+      showTarget(target);
+      const on = typeof target.edit === "number" ? target.edit : null;
+      if (on !== row) rest.leave();
+      row = on;
+      if (row !== null) rest.move(pointer.x, pointer.y, t);
+    };
+    /** Puts it on `target` (`Payload.put`). With an edit opened under the
+     *  carry, one it goes in instead is opened too (a new one, once it's made). */
+    const put = (target: Target, made: Promise<Clip[]> | null) => {
+      if (!goBack) return p.put(target, made);
+      // (Before it goes in, so what the edit then holds is what's shown last.)
+      if (typeof target.edit === "number") opener(target.edit);
+      return p.put(target, made, (edit) => {
+        // (Another opened by hand since stays.)
+        if (edits.openId !== opened) return;
+        if (edit) opener(edit.id);
+        else void goBack?.();
+      });
+    };
     // Made ahead for the system's drag, where its footage is here, rather
     // than once it's out of the window.
     const { files } = p;
@@ -824,6 +927,8 @@ function carryWith(p: Payload): Promise<void> {
       list.forEach(forgetHidden);
     };
     const finish = () => {
+      over = true;
+      rest.leave();
       // Made ahead for a drag out that didn't come: they go.
       void early?.then(forgetAll);
       early = null;
@@ -844,14 +949,21 @@ function carryWith(p: Payload): Promise<void> {
     // nowhere, and no drag out begins.
     const letGo = () => {
       down = false;
-      if (!leaving) finish();
+      if (!leaving) dropNowhere();
+    };
+    /** The carry is over, dropped on nothing: what was open before it is open again. */
+    const dropNowhere = () => {
+      finish();
+      // (Something else opened by hand since, as it was still opening: that stays.)
+      if (edits.openId === opened) void goBack?.();
     };
     const onMove = (e: PointerEvent) => {
+      if (landing) return;
       if (!holds(e)) return letGo();
       if (leaving) return;
-      const box = p.home?.el.getBoundingClientRect();
+      const box = home?.el.getBoundingClientRect();
       if (
-        p.home &&
+        home &&
         box &&
         e.clientX >= box.left &&
         e.clientX <= box.right &&
@@ -859,29 +971,49 @@ function carryWith(p: Payload): Promise<void> {
         e.clientY <= box.bottom
       ) {
         finish();
-        p.home.back(e.clientX, e.clientY);
+        home.back(e.clientX, e.clientY);
         return;
       }
-      place(e.clientX, e.clientY);
-      showTarget(takerAt(p, e.clientX, e.clientY));
+      pointer = { x: e.clientX, y: e.clientY };
+      place(pointer.x, pointer.y);
+      look(e.timeStamp);
       if (atEdge(e)) takeOut();
     };
     const onUp = (e: PointerEvent) => {
+      if (landing) return;
       down = false;
       if (leaving) return;
+      pointer = { x: e.clientX, y: e.clientY };
+      if (opening && under() === NOWHERE) {
+        landing = true;
+        rest.leave();
+        void opening.then(() => {
+          // Called off (Escape) meanwhile, or another edit or a VOD opened by hand: it isn't dropped there.
+          if (over) return;
+          if (edits.openId === opened) land();
+          else finish();
+        });
+      } else land();
+    };
+    /** Drops it where the pointer was let go. */
+    const land = () => {
+      const target = under();
+      if (target === NOWHERE) return dropNowhere();
       // A drop on their clip bar keeps the clips made ahead (the same
       // stretches): waited for, then shown. Anywhere else, or if it can't, they go, as in finish.
       const ahead = early;
       early = null;
       finish();
-      const kept = p.put(takerAt(p, e.clientX, e.clientY), ahead);
+      const kept = put(target, ahead);
       void ahead?.then(async (list) => ((await kept) ? release(list) : forgetAll(list)));
     };
-    const onCancel = () => letGo();
+    const onCancel = () => {
+      if (!landing) letGo();
+    };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape" && !leaving) {
         e.preventDefault();
-        finish();
+        dropNowhere();
       }
     };
     // Past the window's edge: the system's drag of the files (in the format
@@ -893,9 +1025,14 @@ function carryWith(p: Payload): Promise<void> {
       // system's drag (its release lands on the page, and the note goes with
       // it), so none begins. The carry ends here and the note asks now; said
       // yes to, the clips are made in the clip bar, as a drop there makes
-      // them, to drag out once they're made.
-      if (p.files && p.vodId !== undefined && p.vodId === clips.vodId && clips.asksFor(p.stretches, p.footage)) {
+      // them, to drag out once they're made. (With an edit opened meanwhile,
+      // the VOD is opened again first: the note and the clip bar are its.)
+      if (goBack ? noteLeft : asksNote()) {
         finish();
+        if (goBack) {
+          await goBack();
+          if (!asksNote()) return;
+        }
         // Said yes to: where the clips are to be dragged from, once.
         const count = p.stretches.length;
         void clips.nextAnswer().then((yes) => yes && toast.showUnlessUp(downloading(count)));
@@ -903,6 +1040,7 @@ function carryWith(p: Payload): Promise<void> {
         return;
       }
       leaving = true;
+      rest.leave();
       const ahead = early;
       early = null;
       if (!files) return finish();
@@ -921,7 +1059,7 @@ function carryWith(p: Payload): Promise<void> {
         const ready: Clip[] = [];
         for (const clip of made) {
           if (!down) break;
-          const cut = waits ? await clips.ready(clip.id, () => down, p.vodId) : clip;
+          const cut = waits ? await clips.ready(clip.id, () => down, barOf(clip, p.vodId)) : clip;
           const want = (c: Clip) => (waits ? inFormat(c, p.vodId, () => down) : remade(c, p.vodId));
           const done = cut && (await want(cut));
           if (!done) break;
@@ -933,7 +1071,7 @@ function carryWith(p: Payload): Promise<void> {
         // asked for (dragOut), not only here.
         if (made.length && ready.length === made.length && down) {
           const png = await p.image();
-          back = bringsBack(p);
+          back = bringsBack({ ...p, put });
           dragged = await dragOut(ready, png, () => down, p.vodId);
           if (!dragged) back = null;
         }
@@ -974,6 +1112,7 @@ export function carry({
   // as its footage; another's (an edit's piece) directly, as a clip that
   // plays just the piece.
   const make = async (shown: boolean): Promise<Clip | null> => {
+    // (Its clip bar can be gone from the page, an edit opened under the carry: that clip still.)
     if (clip !== undefined) return clips.of({ kind: "vod", id: vod.id }, clip);
     if (vod.id === clips.vodId) return pullStretch(start, end, shown);
     return api.addPieceClip(vod.id, start, end, shown).catch((e) => {
@@ -994,19 +1133,19 @@ export function carry({
       : highlight
         ? edits.put(editId, [putOf(stretch)], false, index)
         : edits.addRange(editId, stretch, index);
+  const items: Put[] = [clip !== undefined ? { kind: "clip", id: clip } : putOf(stretch)];
   return carryWith({
-    items: [clip !== undefined ? { kind: "clip", id: clip } : putOf(stretch)],
+    items,
     stretches: [{ start, end }],
     footage: clip === undefined,
     ghost: { el: front.el, front, behind: [] },
     image: () => image,
     lift: () => (clips.carrying = { start, end }),
-    put({ edit, timeline, bar }, made) {
-      if (edit === "new") edits.createWith(stretch);
+    put({ edit, timeline, bar }, made, created) {
+      if (edit === "new") void edits.createWith(stretch).then(created);
       else if (edit !== null) into(edit);
       else if (timeline && edits.openId !== null) into(edits.openId, timeline.index);
-      else if (bar && clips.doc?.kind === "edit")
-        edits.put(clips.doc.id, [{ kind: "range", vodId: vod.id, start, end, title }], true);
+      else if (bar && clips.doc?.kind === "edit") edits.put(clips.doc.id, items, true);
       else if (bar) return (made ?? Promise.resolve([])).then(() => make(true)).then((kept) => !!kept);
       return null;
     },
@@ -1136,16 +1275,21 @@ export function carrySet(set: CarrySet): Promise<void> {
     ghost,
     image: () => ghost.front.image.then((img) => snapshot(img, ghost.front.wave, set.label)),
     lift: () => (clips.carried = set.items.length),
-    put(target, made) {
+    put(target, made, created) {
       const items = takes(set, target);
-      if (target.edit === "new") edits.createWith(items);
+      if (target.edit === "new") void edits.createWith(items).then(created);
       else if (target.edit !== null) edits.put(target.edit, items, false);
       else if (target.timeline && edits.openId !== null) edits.put(edits.openId, items, false, target.timeline.index);
       else if (target.bar && clips.doc?.kind === "edit") {
         // The clips made for a drag out are of the same stretches of this
         // edit, so they're the ones put on its clip bar (core edits.rs
         // `Db::put`): those made ahead waited for first, so they're not made twice.
+        // (Of another edit or a VOD, this one opened under the carry, they aren't.)
         const id = clips.doc.id;
+        if (!items.some((i) => i.kind === "span" && i.clip === id)) {
+          edits.put(id, items, true);
+          return null;
+        }
         return (made ?? Promise.resolve([])).then(() => edits.put(id, items, true));
       } else if (target.bar) {
         // On a VOD's clip bar, the clips made for a drag out are the ones

@@ -430,3 +430,43 @@ test("nothing kept, a storage that fails, or what's kept unreadable, leaves the 
   assert.equal(w.nav.restore(), false);
   assert.equal(w.taken.length, 0);
 });
+
+// nav.svelte.ts `Nav.wayBack`: "The way back to where the app is now, its view as it is, as if nothing had been opened since".
+test("the way back to a place leaves no step to what was opened since, and its view as it was left", async () => {
+  const w = await window();
+  w.open(vod(1));
+  w.open(vod(2));
+  w.open(vod(3));
+  w.nav.goBack();
+  w.nav.note(vod(2), { time: 12 });
+  const steps = docs(w.nav.back);
+  const goBack = w.nav.wayBack();
+  w.open({ kind: "edit", id: 7 });
+  w.open({ kind: "edit", id: 8 });
+  goBack();
+  assert.equal(w.here().doc.id, 2);
+  assert.equal(w.nav.bringBack(vod(2))?.time, 12);
+  assert.deepEqual(docs(w.nav.back), steps);
+  assert.deepEqual(docs(w.nav.forward), ["vod:3"]);
+});
+
+test("what's deleted meanwhile isn't there on the way back, neither a step nor the view gone back to", async () => {
+  const w = await window();
+  w.nav.forget(vod(3));
+  w.open(vod(1));
+  w.open(vod(3));
+  w.open(vod(2));
+  const toVod = w.nav.wayBack();
+  w.open({ kind: "edit", id: 4 });
+  const toEdit = w.nav.wayBack();
+  w.open({ kind: "edit", id: 7 });
+  w.nav.forget(vod(1));
+  w.nav.forget({ kind: "edit", id: 4 });
+  toVod();
+  assert.equal(w.here().doc.id, 2);
+  // (VOD 3, removed before, is there again since.)
+  assert.ok(docs(w.nav.back).includes("vod:3"));
+  assert.ok(!docs(w.nav.back).includes("vod:1"));
+  toEdit();
+  assert.equal(w.here().doc, null);
+});

@@ -544,3 +544,18 @@ test("a clip canceled while a drag waits for it isn't said to have failed", asyn
   assert.equal(await clips.ready(37, () => true), null);
   assert.equal(clips.error, "Couldn't make the clip “Clip”: No such video.");
 });
+
+test("a clip of a clip bar no longer shown is found, and waited for, on that bar", async () => {
+  clips.open(1, false);
+  await settle();
+  answer("listClips", []);
+  await settle();
+  clips.openEdit(7);
+  await settle();
+  const found = clips.of({ kind: "vod", id: 1 }, 40);
+  answer("listClips", [clip(40, "ready")]);
+  assert.equal((await found)?.id, 40);
+  const made = clips.ready(41, () => true, { kind: "vod", id: 1 });
+  answer("listClips", [clip(41, "ready")]);
+  assert.equal((await made)?.id, 41);
+});
