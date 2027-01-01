@@ -65,7 +65,7 @@ pub(crate) enum ResolveDrop {
 #[derive(Default)]
 pub(crate) struct Watch {
     applies: bool,
-    /// Resolve asked for the files and was refused them.
+    /// The last app that asked for the files is Resolve, and was refused them.
     refused: AtomicBool,
     /// The system doesn't name the apps it goes to.
     unnamed: AtomicBool,
@@ -87,9 +87,9 @@ impl Watch {
     /// `program`, is refused them: Resolve, while this applies.
     pub(crate) fn refuses(&self, class: Option<&str>, program: Option<&Path>) -> bool {
         let refused = self.applies && is_resolve(class, program);
-        if refused {
-            self.refused.store(true, Ordering::SeqCst);
-        }
+        // (Each app asked over: a drag that only crossed Resolve wasn't let
+        // go on it.)
+        self.refused.store(refused, Ordering::SeqCst);
         refused
     }
 

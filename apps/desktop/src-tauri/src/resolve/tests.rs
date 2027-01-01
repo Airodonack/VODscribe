@@ -88,6 +88,19 @@ fn a_watch_that_refused_resolve_the_files_says_so_when_the_drop_ends() {
     assert_eq!(watch.heard(Ending::Back, false), None, "back on the window");
 }
 
+/// A drag that crossed Resolve and was let go on another app, which asked
+/// for the files too, says nothing of Resolve (`Watch`: "The last app that
+/// asked for the files is Resolve, and was refused them").
+#[test]
+fn a_drag_that_only_crossed_resolve_says_nothing_of_it() {
+    let watch = Watch::new(true);
+    assert!(watch.refuses(Some("resolve"), None));
+    assert!(!watch.refuses(Some("kdenlive"), None));
+    assert_eq!(watch.heard(Ending::Elsewhere, false), None);
+    assert!(watch.refuses(Some("resolve"), None));
+    assert_eq!(watch.heard(Ending::Elsewhere, false), Some(ResolveDrop::Refused), "back over Resolve");
+}
+
 /// A drag not watched (not Linux, an MOV, or the note turned off) never
 /// refuses or says anything of Resolve (`Watch::new`: "else one that never
 /// refuses or asks").
