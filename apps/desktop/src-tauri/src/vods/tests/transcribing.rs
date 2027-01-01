@@ -70,6 +70,31 @@ fn a_stretch_asked_for_over_lines_replaces_them_and_the_two_make_one_stretch() {
     assert_eq!(app.stretches(vod), [(120.0, Some(240.0), Status::Done)]);
 }
 
+/// Transcribe pressed again on a selection that cuts through lines, its
+/// transcription on its way, asks for nothing more: it's widened to those whole
+/// lines as it begins, and is the same request still (core stretches.rs
+/// `request`: "Transcribe pressed twice mustn't transcribe it twice").
+#[test]
+fn a_selection_cutting_lines_asked_for_twice_is_transcribed_once() {
+    let app = transcribing();
+    let said = [(98.0, "One two three four five six seven."), (198.0, "Eight nine ten and so on then.")];
+    app.hears(&said);
+    let vod = app.file("Ten minutes.mp4", 10.0);
+    app.ask(vod, 0.0, None).unwrap();
+    app.settled(vod);
+    let gate = Gate::new();
+    app.worker().holds(&gate);
+    let asked = app.asked(vod, 100.0, Some(200.0));
+    gate.reached();
+    assert_eq!(app.asked(vod, 100.0, Some(200.0)), asked, "asked for again as it begins");
+    app.held(vod, &gate);
+    assert_eq!(app.asked(vod, 100.0, Some(200.0)), asked, "and with its first minute written");
+    assert_eq!(app.requests(vod).len(), 1);
+    gate.open();
+    app.settled(vod);
+    assert_eq!(app.lines(vod), lines(&said));
+}
+
 /// vods.rs `transcribe_stretch`: "to be transcribed, after the requests
 /// already made". A stretch of the VOD being transcribed, asked for after
 /// another VOD's, waits for that one.

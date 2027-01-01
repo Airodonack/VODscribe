@@ -15,6 +15,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Renamed clips keep their names. Dragged out or shown in its folder, one still went by its VOD's date, title and range.
   - Long silences no longer shift the sound. In a .ts file whose sound stops for over ten seconds, playback, clips and transcripts were off after it. Transcribe again puts old lines right.
   - Clips of sound alone keep their silence. One that started where a file has none yet began with its first sound instead.
+  - A selection is transcribed only once. T pressed again on one that cut through lines did it a second time.
   - Short stretches of files start sooner. All of a file's sound was read first, minutes for a long one.
   - Quitting leaves no empty files. On a Mac, a clip dropped in a folder and still being made left one if you quit.
   - VODs keep trying for their pictures. One its site refused once, or an older one when you were offline, never got its picture.

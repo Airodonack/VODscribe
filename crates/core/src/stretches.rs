@@ -238,14 +238,23 @@ impl Db {
     /// transcribed: a request at the back of the queue. The same stretch
     /// asked for again while it waits or runs is that request (Transcribe
     /// pressed twice mustn't transcribe it twice), in its place in the line;
-    /// one paused or failed is asked for anew. Its id is no earlier
-    /// request's (`new_id`).
+    /// one widened to whole lines since (`snap_stretch`) is the request still:
+    /// what's asked starts within its first line (written anew once it's
+    /// begun, so maybe not quite where it starts) and ends within its last.
+    /// One paused or failed is asked for anew. Its id is no earlier request's
+    /// (`new_id`).
     pub fn request(&self, vod_id: i64, start: f64, end: Option<f64>) -> Result<Stretch> {
         let waiting: Option<i64> = self
             .conn
             .query_row(
-                "SELECT id FROM stretches WHERE vod_id = ?1 AND start = ?2 AND end IS ?3
-                 AND status IN ('queued', 'downloading', 'ready', 'transcribing') ORDER BY id LIMIT 1",
+                "SELECT id FROM stretches s WHERE vod_id = ?1
+                 AND status IN ('queued', 'downloading', 'ready', 'transcribing')
+                 AND (start = ?2 OR
+                     (SELECT l.start < ?2 AND l.end > ?2 AND (l.start = s.start OR reached IS NOT NULL) FROM segments l
+                      WHERE l.vod_id = ?1 AND l.start >= s.start ORDER BY l.start LIMIT 1))
+                 AND (end IS ?3 OR
+                     EXISTS (SELECT 1 FROM segments l WHERE l.vod_id = ?1 AND l.start < ?3 AND l.end > ?3 AND l.end = s.end))
+                 ORDER BY id LIMIT 1",
                 params![vod_id, start, end],
                 |r| r.get(0),
             )

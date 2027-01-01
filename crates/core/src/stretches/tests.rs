@@ -462,6 +462,26 @@ fn a_request_that_has_begun_or_cuts_no_line_is_not_widened() {
     assert_eq!(range(&db, begun), (10.0, Some(22.0)), "its audio is already cut to it");
 }
 
+/// stretches.rs `Db::request`: "one widened to whole lines since (`snap_stretch`)
+/// is the request still". Another stretch in its range isn't it, nor one it
+/// holds with no line cut there.
+#[test]
+fn a_widened_request_asked_for_again_is_that_request_and_a_part_of_it_is_not() {
+    let (mut db, vod) = vod_of(600.0);
+    db.insert_segments(vod, &[line("a", 8.0, 12.0), line("b", 14.0, 16.0), line("c", 20.0, 25.0)]).unwrap();
+    let asked = db.request(vod, 10.0, Some(22.0)).unwrap().id;
+    db.snap_stretch(asked).unwrap();
+    assert_eq!(db.request(vod, 10.0, Some(22.0)).unwrap().id, asked);
+    db.replace_segments(vod, asked, (8.0, Some(13.0)), &[line("new", 8.1, 12.0)], 13.0).unwrap();
+    assert_eq!(db.request(vod, 10.0, Some(22.0)).unwrap().id, asked, "its first line written anew");
+    assert_ne!(db.request(vod, 15.0, Some(22.0)).unwrap().id, asked, "from a later line");
+    assert_ne!(db.request(vod, 10.0, Some(15.0)).unwrap().id, asked, "to an earlier one");
+    assert_ne!(db.request(vod, 10.0, None).unwrap().id, asked, "to the end");
+    let (bare, whole) = (vod_of(600.0), |(db, vod): &(Db, i64)| db.request(*vod, 0.0, None).unwrap().id);
+    let all = whole(&bare);
+    assert_ne!(bare.0.request(bare.1, 300.0, None).unwrap().id, all, "no line there is cut");
+}
+
 /// stretches.rs `Db::replace_segments`: "Writes `segments`, transcribed for
 /// request `stretch_id`, in place of the lines that start from `from` to
 /// before `to` (None: on to the end), which it has transcribed over, and
