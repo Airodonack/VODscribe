@@ -1,6 +1,6 @@
 //! The specs of `twitch.rs`: its parsers of Twitch's answers (a parser, so
 //! the function is the spec), what's refused before Twitch is asked, and
-//! `clip` and `vod_channel` against Twitch's GraphQL API as the kit's
+//! `clip`, `vod_channel` and `muted` against Twitch's GraphQL API as the kit's
 //! network answers it.
 
 use super::*;
@@ -122,6 +122,59 @@ fn a_vods_channel_is_the_login_twitch_names_for_its_number() {
     assert_eq!(vod_channel("v3100000001", &never).unwrap(), "quill", "with yt-dlp's v");
     let other = vod_channel("3100000002", &never).unwrap_err();
     assert_eq!(format!("{other:#}"), "Twitch answered for another VOD.");
+}
+
+/// What Twitch muted of a VOD comes in order, stretches end to end as one,
+/// and an answer without any is none muted (twitch.rs `muted`: "The
+/// stretches of VOD `id` Twitch has muted (from, to, in seconds), in
+/// order", "None of them for a VOD with no part muted").
+#[test]
+fn a_vods_muted_stretches_come_in_order_those_end_to_end_as_one() {
+    let answer = |mute: Value| json!({ "data": { "video": { "id": "2901646294", "muteInfo": mute } } });
+    let nodes = |nodes: Value| answer(json!({ "mutedSegmentConnection": { "nodes": nodes } }));
+    let muted = nodes(json!([
+        { "offset": 1980, "duration": 180 },
+        { "offset": 0, "duration": 180 },
+        { "offset": 180, "duration": 180 },
+        { "offset": 900, "duration": 0 },
+        { "offset": null, "duration": 180 },
+    ]));
+    assert_eq!(parse_muted(&muted, "2901646294").unwrap(), [(0.0, 360.0), (1980.0, 2160.0)]);
+    for none in [nodes(json!([])), answer(Value::Null), answer(json!({ "mutedSegmentConnection": null }))] {
+        assert!(parse_muted(&none, "2901646294").unwrap().is_empty(), "{none}");
+    }
+}
+
+/// An answer that doesn't say is an error, not "none muted", so what was
+/// known stays (twitch.rs `parse_muted`: "An answer with errors may leave
+/// out what it couldn't say"; `muted`: "the same errors" as `vod_channel`).
+#[test]
+fn an_answer_that_cannot_say_what_is_muted_is_an_error() {
+    let vod = json!({ "id": "2901646294", "muteInfo": null });
+    let refused = json!({ "errors": [{ "message": "service error" }], "data": { "video": vod } });
+    assert!(parse_muted(&refused, "2901646294").is_err(), "with errors");
+    assert!(parse_muted(&json!({ "data": { "video": vod } }), "2901646295").is_err(), "another VOD's");
+    assert!(parse_muted(&json!({ "data": { "video": null } }), "2901646294").is_err(), "none");
+}
+
+/// They're asked of Twitch's API by the VOD's number, with or without
+/// yt-dlp's "v", and never for a clip's slug (twitch.rs `vod_number`).
+#[test]
+fn what_is_muted_is_asked_by_the_vods_number() {
+    let net = Net::new();
+    net.twitch_muted("3100000004", &[(180, 180), (360, 180)]);
+    let never = AtomicBool::new(false);
+    assert_eq!(muted("3100000004", &never).unwrap(), [(180.0, 540.0)]);
+    assert_eq!(muted("v3100000004", &never).unwrap(), [(180.0, 540.0)], "with yt-dlp's v");
+    assert!(muted("CoweringRudeDiamondMikeHogu-somPr5Um-WHGc4ga", &never).is_err());
+}
+
+/// Asks Twitch for real: `VOD=<a VOD with muted parts> cargo test -p vodscribe-core -- --ignored twitch_muted_live`.
+#[test]
+#[ignore = "network"]
+fn twitch_muted_live() {
+    let id = std::env::var("VOD").unwrap_or_else(|_| "2901646294".into());
+    eprintln!("{:?}", muted(&id, &AtomicBool::new(false)).unwrap());
 }
 
 /// Asks Twitch for real: `cargo test -p vodscribe-core -- --ignored twitch_vod_channel_live`.

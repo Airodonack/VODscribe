@@ -3,7 +3,8 @@
 //! where a VOD's is a number. Its chat is the broadcast's over that stretch,
 //! while Twitch still has the broadcast; its video needs a token Twitch
 //! signs for each viewing. A VOD's channel comes from the same API in a
-//! fraction of the time yt-dlp takes (`vod_channel`).
+//! fraction of the time yt-dlp takes (`vod_channel`), and so does which of
+//! it Twitch has muted (`muted`).
 
 use std::sync::atomic::AtomicBool;
 
@@ -68,8 +69,7 @@ fn parse_clip(c: &Value) -> Clip {
 /// error when Twitch doesn't know the VOD or names no channel, or answers
 /// for another VOD.
 pub fn vod_channel(id: &str, cancel: &AtomicBool) -> Result<String> {
-    let number = id.strip_prefix('v').unwrap_or(id);
-    anyhow::ensure!(!number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()), "not a Twitch VOD's id");
+    let number = vod_number(id)?;
     let body = json!({
         "query": "query($id: ID!) { video(id: $id) { id owner { login } } }",
         "variables": { "id": number },
@@ -77,11 +77,63 @@ pub fn vod_channel(id: &str, cancel: &AtomicBool) -> Result<String> {
     parse_vod_channel(&api(TWITCH_GQL, Some(&body), &[("Client-ID", TWITCH_CLIENT_ID)], cancel)?, number)
 }
 
-fn parse_vod_channel(json: &Value, number: &str) -> Result<String> {
+/// VOD `id`'s number, as Twitch's API takes it (yt-dlp may give it with a "v").
+fn vod_number(id: &str) -> Result<&str> {
+    let number = id.strip_prefix('v').unwrap_or(id);
+    anyhow::ensure!(!number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()), "not a Twitch VOD's id");
+    Ok(number)
+}
+
+/// Twitch's answer about VOD `number`: its `video`.
+fn answered<'a>(json: &'a Value, number: &str) -> Result<&'a Value> {
     let video = json.pointer("/data/video").filter(|v| !v.is_null()).context("Twitch doesn't know this VOD.")?;
     anyhow::ensure!(video.get("id").and_then(Value::as_str) == Some(number), "Twitch answered for another VOD.");
+    Ok(video)
+}
+
+fn parse_vod_channel(json: &Value, number: &str) -> Result<String> {
+    let video = answered(json, number)?;
     let login = video.pointer("/owner/login").and_then(Value::as_str).filter(|l| !l.is_empty());
     Ok(login.context("Twitch named no channel for this VOD.")?.to_string())
+}
+
+/// The stretches of VOD `id` Twitch has muted (from, to, in seconds), in
+/// order: music it found claimed, some time after the broadcast. It serves
+/// them as silence, in its player and in every download. None of them for a
+/// VOD with no part muted. `id` as for `vod_channel`, and the same errors.
+pub fn muted(id: &str, cancel: &AtomicBool) -> Result<Vec<(f64, f64)>> {
+    let number = vod_number(id)?;
+    let body = json!({
+        "query": "query($id: ID!) { video(id: $id) { id
+            muteInfo { mutedSegmentConnection { nodes { offset duration } } } } }",
+        "variables": { "id": number },
+    });
+    parse_muted(&api(TWITCH_GQL, Some(&body), &[("Client-ID", TWITCH_CLIENT_ID)], cancel)?, number)
+}
+
+fn parse_muted(json: &Value, number: &str) -> Result<Vec<(f64, f64)>> {
+    // An answer with errors may leave out what it couldn't say: not "none muted".
+    let errors = json.get("errors").and_then(Value::as_array).is_some_and(|e| !e.is_empty());
+    anyhow::ensure!(!errors, "Twitch couldn't say what's muted.");
+    let video = answered(json, number)?;
+    let nodes = video.pointer("/muteInfo/mutedSegmentConnection/nodes").and_then(Value::as_array);
+    let mut found: Vec<(f64, f64)> = nodes
+        .into_iter()
+        .flatten()
+        .filter_map(|n| Some((n.get("offset")?.as_f64()?.max(0.0), n.get("duration")?.as_f64()?)))
+        .filter(|(_, length)| *length > 0.0)
+        .map(|(from, length)| (from, from + length))
+        .collect();
+    found.sort_by(|a, b| a.0.total_cmp(&b.0));
+    // Twitch mutes a few minutes at a time: those end to end are one stretch.
+    let mut merged: Vec<(f64, f64)> = Vec::new();
+    for (from, to) in found {
+        match merged.last_mut() {
+            Some(last) if from <= last.1 => last.1 = last.1.max(to),
+            _ => merged.push((from, to)),
+        }
+    }
+    Ok(merged)
 }
 
 /// A URL that plays clip `slug`'s video (720p at most when offered, plenty for

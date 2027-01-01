@@ -47,6 +47,8 @@ export interface Vod {
   media: boolean;
   /** What plays here is audio alone (by its file type, or with no picture in it): none to show. */
   audio_only: boolean;
+  /** The stretches its site has muted (from, to, in seconds), silent in what's downloaded since (crates/core `Vod::muted`; missing in the demo). */
+  muted?: [number, number][];
   /** Its download, begun and not finished, has a part file here, which Show in folder shows as it is (crates/core `Vod::partial`). */
   partial: boolean;
   published: string | null;

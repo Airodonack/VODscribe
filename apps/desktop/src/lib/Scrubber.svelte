@@ -59,6 +59,7 @@
     edgeShows,
     frameStart,
     inFrame as frameAfter,
+    mutedAt,
     stretches as between,
     tickStep,
   } from "./media";
@@ -67,7 +68,7 @@
   import { carryChosen, carrySnippets } from "./bulk";
   import { carry, stretchAt, type CarryHome } from "./dragout";
   import { DRAG_SLOP, holds } from "./pressToDrag";
-  import { formatFraction, formatTime, os, playsFromFile } from "./platform";
+  import { formatFraction, formatTime, os, playsFromFile, siteName } from "./platform";
   import { waveformGaps } from "./stretches";
   import MarkEditor from "./MarkEditor.svelte";
   import Spinner from "./Spinner.svelte";
@@ -1101,6 +1102,17 @@
     {#each ticks as t (t)}
       <span class="tick" style:left={pct(t)}>{formatTime(t)}</span>
     {/each}
+    {#each vod?.muted ?? [] as [from, to] (from)}
+      {#if to > viewStart && from < viewStart + span}
+        <!-- Muted by its site: silent, so its waveform is flat. The tip says so. -->
+        <div
+          class="muted-by-site"
+          data-muted="{from} {to}"
+          style:left={pct(Math.max(from, viewStart))}
+          style:width={widthPct(Math.max(from, viewStart), Math.min(to, viewStart + span))}
+        ></div>
+      {/if}
+    {/each}
     {#if named && current && current.end > viewStart && current.start < viewStart + span}
       <div
         class="between"
@@ -1304,7 +1316,8 @@
             >{/if}{:else if hoverActivity}<strong>{activityLabel(hoverActivity)}</strong>
           {formatTime(hoverActivity.start)}–{formatTime(hoverActivity.end)}{:else}{formatTime(
             tipTime ?? hoverTime,
-          )}{/if}</span
+          )}{#if vod && mutedAt(vod.muted, tipTime ?? hoverTime)}
+            · Muted by {siteName(vod)}{/if}{/if}</span
       >
     {/if}
   </div>
@@ -1750,6 +1763,19 @@
     background: color-mix(in srgb, var(--accent) 18%, transparent);
     box-shadow: inset 0 0 0 1px var(--accent);
     border-radius: 3px;
+    pointer-events: none;
+  }
+
+  /* Muted by its site: slanted lines, apart from the plain dark of what isn't here yet. */
+  .muted-by-site {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    background: repeating-linear-gradient(
+      -45deg,
+      color-mix(in srgb, var(--muted) 45%, transparent) 0 1.5px,
+      transparent 1.5px 7px
+    );
     pointer-events: none;
   }
 

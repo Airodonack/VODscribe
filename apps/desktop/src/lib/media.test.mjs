@@ -11,6 +11,7 @@ import {
   edgeShows,
   frameIndex,
   isUnplayable,
+  mutedAt,
   unplayable,
   played,
   playedLength,
@@ -436,4 +437,18 @@ test("an unmuting set unmutes the element itself", () => {
   s.setMuted(true);
   s.setMuted(false);
   assert.equal(el.muted, false);
+});
+
+/** media.ts `mutedAt`: a stretch holds its first moment, not the one after its last. */
+test("a moment is in the muted stretch around it, or none", () => {
+  /** @type {[number, number][]} */
+  const muted = [
+    [0, 360],
+    [1980, 2160],
+  ];
+  assert.deepEqual(mutedAt(muted, 0), [0, 360]);
+  assert.deepEqual(mutedAt(muted, 2000), [1980, 2160]);
+  assert.equal(mutedAt(muted, 360), undefined);
+  assert.equal(mutedAt([], 5), undefined);
+  assert.equal(mutedAt(undefined, 5), undefined, "a VOD the demo has");
 });

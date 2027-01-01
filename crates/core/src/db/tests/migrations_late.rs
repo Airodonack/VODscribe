@@ -2027,3 +2027,38 @@ fn the_removed_marks_table_is_added_and_no_other_changed() {
     assert_eq!(sorted(columns.clone()), sorted(marks));
     assert_eq!(sorted(columns), sorted(moved));
 }
+
+/// V51 only adds the VODs' muted stretches (db.rs `MIGRATE_V51`: "Null for
+/// one with none, or never asked … An older version never reads it"): a
+/// library from before has its VODs as they were, none muted, and keeps
+/// what's found from then on.
+#[test]
+fn a_library_from_before_v51_has_its_vods_as_they_were_and_none_muted() {
+    let (_dir, path) = library("v51");
+    let (vod, shown) = {
+        let db = Db::open(&path).unwrap();
+        let vod = db.add_vod(&info("a")).unwrap().0.id;
+        let shown = serde_json::to_value(db.vod(vod).unwrap().unwrap()).unwrap();
+        db.set_muted(vod, &[(0.0, 180.0)]).unwrap();
+        (vod, shown)
+    };
+    back_to(&path, 50);
+    let db = upgraded(&path);
+    assert_eq!(serde_json::to_value(db.vod(vod).unwrap().unwrap()).unwrap(), shown, "read otherwise");
+    assert!(db.set_muted(vod, &[(180.0, 540.0)]).unwrap());
+    assert_eq!(db.vod(vod).unwrap().unwrap().muted, [(180.0, 540.0)]);
+}
+
+/// What's muted is kept as last found, and says whether it's news, so the
+/// page is told only then (db.rs `set_muted`: "Whether that's news").
+#[test]
+fn what_is_muted_is_news_only_when_it_changed() {
+    let (_dir, path) = library("muted");
+    let db = Db::open(&path).unwrap();
+    let vod = db.add_vod(&info("a")).unwrap().0.id;
+    assert!(!db.set_muted(vod, &[]).unwrap(), "none, as before");
+    assert!(db.set_muted(vod, &[(0.0, 360.0), (1980.0, 2160.0)]).unwrap());
+    assert!(!db.set_muted(vod, &[(0.0, 360.0), (1980.0, 2160.0)]).unwrap(), "the same");
+    assert!(db.set_muted(vod, &[]).unwrap(), "no longer muted");
+    assert!(db.vod(vod).unwrap().unwrap().muted.is_empty());
+}

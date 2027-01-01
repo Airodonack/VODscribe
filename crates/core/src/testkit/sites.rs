@@ -5,7 +5,7 @@
 //!
 //! - Twitch's GraphQL API: a VOD's comments, paged as Twitch pages them, and
 //!   its cheermotes (`TwitchChat`, `Net::twitch_comments`), and a clip
-//!   (`Net::twitch_clip`).
+//!   (`Net::twitch_clip`), and what it muted of a VOD (`Net::twitch_muted`).
 //! - Kick's API: a VOD's playback answer, the playlists it names, its
 //!   channel's list of VODs, and that channel's chat history, paged back as
 //!   Kick pages it (`KickVod`, `Net::kick_vod`).
@@ -324,6 +324,19 @@ impl Net {
             let query = body["query"].as_str()?;
             let ours = body.pointer("/variables/slug").and_then(Value::as_str) == Some(slug.as_str());
             (ours && query.contains("durationSeconds")).then(|| Reply::json(&json!({ "data": { "clip": clip } })))
+        })
+    }
+
+    /// Twitch says it muted these of VOD `id`: where each starts and how
+    /// long it is, in whole seconds, as its GraphQL API gives them.
+    pub fn twitch_muted(&self, id: &str, stretches: &[(u32, u32)]) -> &Self {
+        let nodes: Vec<Value> =
+            stretches.iter().map(|(offset, duration)| json!({ "offset": offset, "duration": duration })).collect();
+        let video = json!({ "id": id, "muteInfo": { "mutedSegmentConnection": { "nodes": nodes } } });
+        let id = id.to_string();
+        self.replies(crate::chat::TWITCH_GQL, move |request| {
+            let ours = about(request, &id)?.contains("mutedSegmentConnection");
+            ours.then(|| Reply::json(&json!({ "data": { "video": video } })))
         })
     }
 

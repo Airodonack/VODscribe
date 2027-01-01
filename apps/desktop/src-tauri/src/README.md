@@ -32,6 +32,8 @@ The commands the page calls, the queues that do the work, and the native parts o
 - [`videos`](videos): its tests.
 - `storyboards.rs`: keyframe pictures of the footage on this computer.
 - [`storyboards`](storyboards): their tests.
+- `muted.rs`: which stretches of a VOD Twitch has muted.
+- [`muted`](muted): its tests.
 - `thumbnails.rs`: VOD thumbnails for the page.
 - [`thumbnails`](thumbnails): their tests.
 - `annotations.rs`: importing VODscriptions, asking whether a VOD has one, and fetching streamer cards.

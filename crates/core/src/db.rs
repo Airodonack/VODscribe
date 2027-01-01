@@ -121,6 +121,9 @@ pub struct Vod {
     /// part file on this computer and nothing kept yet: the app shows that
     /// file as it is (`pipeline::mark_partial`). False as read from the library.
     pub partial: bool,
+    /// The stretches its site has muted (from, to, in seconds), as last
+    /// asked (`twitch::muted`): silence in what's downloaded of them since.
+    pub muted: Vec<(f64, f64)>,
 }
 
 /// Whether annotations are published for a VOD, as the app last found out.
@@ -959,6 +962,13 @@ CREATE TABLE removed_marks (
 );
 CREATE INDEX removed_marks_by_clip ON removed_marks (clip_id, at);";
 
+/// Version 51: the stretches of a VOD its site has muted (`twitch::muted`),
+/// as last asked: JSON, `[[from, to], …]` in seconds. Null for one with none,
+/// or never asked (a VOD from before is asked again with Refresh details or
+/// its next download). An older version never reads it.
+const MIGRATE_V51: &str = "
+ALTER TABLE vods ADD COLUMN muted TEXT;";
+
 /// Version 39: no path to a file of the library's own is read from the
 /// library; each is built from its kind and its row's id (`Paths`), and the
 /// row keeps what can't be derived: the extension, which says too that the
@@ -995,7 +1005,7 @@ END;";
 /// Its stretches come as one JSON array (`stretches::from_json` reads it), for its status.
 pub(crate) const VOD_COLUMNS: &str =
     "id, platform, platform_id, url, title, channel, channel_login, channel_url, duration, thumbnail, published, started_at, added_at,
-     note, thumb, source_path, video_ext, received_ext, chat, chat_error, annotations, annotations_version, annotations_imported,
+     note, thumb, source_path, video_ext, received_ext, chat, chat_error, annotations, annotations_version, annotations_imported, muted,
      EXISTS (SELECT 1 FROM segments WHERE segments.vod_id = vods.id) AS has_segments,
      EXISTS (SELECT 1 FROM clips WHERE clips.whole_of = vods.id) AS listed,
      (SELECT json_group_array(json_array(s.id, s.vod_id, s.start, s.end, s.status, s.progress, s.reached, s.error, s.model))
@@ -1064,6 +1074,10 @@ pub(crate) fn vod_from_row(r: &Row, files: &crate::Paths) -> rusqlite::Result<Vo
             _ => false,
         },
         partial: false,
+        muted: r
+            .get::<_, Option<String>>("muted")?
+            .and_then(|muted| serde_json::from_str(&muted).ok())
+            .unwrap_or_default(),
     })
 }
 
@@ -1378,6 +1392,7 @@ pub(crate) const MIGRATIONS: &[&str] = &[
     MIGRATE_V48,
     MIGRATE_V49,
     MIGRATE_V50,
+    MIGRATE_V51,
 ];
 
 /// How many copies of the library from before upgrades are kept.
@@ -3360,6 +3375,15 @@ impl Db {
     pub(crate) fn source_paths(&self) -> Result<Vec<String>> {
         let mut stmt = self.conn.prepare("SELECT source_path FROM vods WHERE source_path IS NOT NULL")?;
         Ok(stmt.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// VOD `id`'s site has muted `stretches` of it (`Vod::muted`). Whether
+    /// that's news.
+    pub fn set_muted(&self, id: i64, stretches: &[(f64, f64)]) -> Result<bool> {
+        let muted = if stretches.is_empty() { None } else { Some(serde_json::to_string(stretches)?) };
+        let changed =
+            self.conn.execute("UPDATE vods SET muted = ?2 WHERE id = ?1 AND muted IS NOT ?2", params![id, muted])?;
+        Ok(changed > 0)
     }
 
     /// VOD `id`'s whole video is asked to download at most `height` tall

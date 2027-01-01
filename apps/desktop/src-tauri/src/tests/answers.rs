@@ -105,6 +105,7 @@ fn full_vod() -> Vod {
         annotations: Availability::Available,
         annotations_newer: true,
         partial: true,
+        muted: vec![(60.0, 90.0)],
     }
 }
 

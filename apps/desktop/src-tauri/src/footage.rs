@@ -924,6 +924,7 @@ pub(crate) fn ensure_as(
         let result = (|| {
             if !fresh {
                 fetch::probe(&yt_dlp, &vod.info.url, &info, stop)?;
+                crate::muted::look_up(app, &vod);
             }
             let report = |p: f64| {
                 guess.store(p.to_bits(), Ordering::Relaxed);

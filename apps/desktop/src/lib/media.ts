@@ -41,6 +41,11 @@ export function columns(levels: Uint8Array, duration: number, columns: number, s
   return out;
 }
 
+/** The stretch (from, to) of `muted`, a VOD's stretches its site has muted
+ *  (api.ts `Vod.muted`), that `time` is in, if it's in one. */
+export const mutedAt = (muted: [number, number][] | undefined, time: number) =>
+  muted?.find(([from, to]) => time >= from && time < to);
+
 /** The number of the frame showing at `time`, at `fps`: its start counts
  *  as it, though a frame's start (k / fps) comes out a hair below. */
 export function frameIndex(time: number, fps: number): number {

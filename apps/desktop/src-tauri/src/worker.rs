@@ -785,6 +785,13 @@ fn download(ctx: &mut Ctx, vod: &Vod, stretch: &Stretch, flag: &AtomicBool, prog
     // Its audio is in. Paused from now, it shows none done, as while it waits
     // for the transcriber: all of a download, it would look transcribed.
     *progress = 0.0;
+    // Silence in what came from Twitch may be its muting.
+    let downloaded = match found {
+        pipeline::Source::Section { downloaded, .. } | pipeline::Source::Whole { downloaded, .. } => downloaded,
+    };
+    if downloaded {
+        crate::muted::look_up(&ctx.app, vod);
+    }
     // The waveform, read while the audio is here: a VOD from a site with its
     // own player doesn't keep it once transcribed. A section's levels go at
     // their place; whole audio just downloaded is read anew over them; a

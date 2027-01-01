@@ -390,6 +390,7 @@ fn download_whole(
     }
     lengthen(&state.db, ffmpeg, id, &file)?;
     record(&state.db, &state.videos, paths, id, &file, stop)?;
+    crate::muted::look_up(app, vod);
     // A player waiting for it plays it now.
     refile_kept(app, id);
     Ok(())

@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 use vodscribe_core::fetch::VodInfo;
 use vodscribe_core::stretches::Transcribed;
-use vodscribe_core::testkit::{Gate, eventually, said};
+use vodscribe_core::testkit::{Gate, Media, eventually, said};
 
 use super::*;
 use crate::testkit::TestApp;
@@ -50,6 +50,27 @@ fn a_stretch_asked_for_has_lines_there_and_nowhere_else() {
     assert_eq!(app.lines(vod), lines(&[(150.0, "Said inside it.")]));
     assert_eq!(app.stretches(vod), [(120.0, Some(180.0), Status::Done)]);
     assert_eq!(done.transcribed, Transcribed::Some);
+}
+
+/// A stretch of a Twitch VOD whose footage is here downloads nothing, so
+/// Twitch isn't asked what it muted of it either (muted.rs: "again as its
+/// video or sound is downloaded"); one that downloads asks.
+#[test]
+fn a_stretch_taken_from_footage_here_asks_twitch_nothing() {
+    let app = transcribing();
+    let vod = app.add_site_vod("twitch", "3100000016", "Day 3", 600.0).id;
+    app.net.twitch_muted("3100000016", &[(180, 180)]);
+    let name = vodscribe_core::footage::section_stem(vod, 0.0, 200.0);
+    let footage = Media { container: "matroska".into(), ..Media::video(200.0) };
+    footage.write(&app.paths().source_footage().join(format!("{name}.mkv")));
+    app.ask(vod, 100.0, Some(130.0)).unwrap();
+    app.settled(vod);
+    app.threads_done();
+    assert_eq!(app.vod(vod).muted, []);
+    app.ask(vod, 400.0, Some(430.0)).unwrap();
+    app.settled(vod);
+    app.threads_done();
+    assert_eq!(app.vod(vod).muted, [(180.0, 360.0)]);
 }
 
 /// vods.rs `transcribe_stretch`: "Its lines replace those there as they

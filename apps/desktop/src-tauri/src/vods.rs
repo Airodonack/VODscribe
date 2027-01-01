@@ -120,6 +120,7 @@ pub(crate) async fn add_vod(app: AppHandle, url: String, ticket: Option<u64>) ->
     if added.created {
         state.chat.push(added.vod.id);
         crate::annotations::look_up_added(&app, &added.vod);
+        crate::muted::look_up(&app, &added.vod);
         thumbnails::ask(&app, added.vod.id);
     }
     Ok(added)
@@ -147,7 +148,8 @@ impl Drop for Refreshing<'_> {
 /// of its channel now (`pipeline::refresh_details`; only that, for now),
 /// then the file host asked again about its VODscription, as when it was
 /// added (`annotations::look_up_refreshed`), which the answer doesn't wait
-/// for: an offer comes when it's found. The page asks again for its
+/// for: an offer comes when it's found; and Twitch what it has muted of the
+/// VOD (`muted::look_up`), not waited for either. The page asks again for its
 /// streamer card itself (streamers.ts `CardCache.fresh`). It runs beside a
 /// download or transcription of the VOD without touching either, and a
 /// failure changes nothing. None when one for the VOD is under way
@@ -164,6 +166,7 @@ pub(crate) async fn refresh_details(app: AppHandle, vod_id: i64) -> CmdResult<Op
         pipeline::mark_partial(&state.paths, &mut vod);
         crate::page::emit(&app, "vod", &vod);
         crate::annotations::look_up_refreshed(&app, &vod);
+        crate::muted::look_up(&app, &vod);
         Ok(Some(vod))
     })
     .await

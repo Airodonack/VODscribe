@@ -309,6 +309,8 @@ impl Drop for TestApp {
         crate::videos::forget_turns(&self.paths());
         // Last: the queues above tell it of their changes.
         state.job_list.close();
+        // The threads those queues started as they ended (muted.rs).
+        self.threads_done();
         // With every thread that reads the state joined, nothing holds a
         // reference into it (what makes `unmanage` unsafe in a running app).
         // The media server's thread is left, idle: no request comes in a

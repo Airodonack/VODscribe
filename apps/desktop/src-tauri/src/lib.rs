@@ -28,6 +28,7 @@ mod last_copy;
 mod leaving;
 mod loopback;
 mod media;
+mod muted;
 mod page;
 mod player;
 mod receive;
