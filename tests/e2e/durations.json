@@ -79,5 +79,6 @@
   "upgrade-0.5.1": 2,
   "upgrade-0.5.2-dev": 2,
   "video-files": 27,
-  "vod-actions": 55
+  "vod-actions": 55,
+  "vod-drag-out": 20
 }
