@@ -713,17 +713,23 @@ pub fn resubs_announced(subs: &[(i64, ChatMessage)]) -> Vec<i64> {
         .collect()
 }
 
-/// Splits Kick's `[emote:<id>:<name>]` codes out of a message.
+/// Splits Kick's `[emote:<id>:<name>]` codes out of a message. What only
+/// begins like one is text, and what comes after it is looked through still.
 fn kick_parts(content: &str) -> Vec<ChatPart> {
+    const OPEN: &str = "[emote:";
     let mut parts = Vec::new();
     let mut rest = content;
-    while let Some(at) = rest.find("[emote:") {
-        let code = &rest[at + 7..];
-        let Some(close) = code.find(']') else { break };
-        let Some((id, name)) = code[..close].split_once(':') else { break };
-        if id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit()) {
-            break;
-        }
+    while let Some(at) = rest.find(OPEN) {
+        let code = &rest[at + OPEN.len()..];
+        let emote = code.find(['[', ']']).filter(|&close| code[close..].starts_with(']')).and_then(|close| {
+            let (id, name) = code[..close].split_once(':')?;
+            (!id.is_empty() && id.bytes().all(|b| b.is_ascii_digit())).then_some((id, name, close))
+        });
+        let Some((id, name, close)) = emote else {
+            push_text(&mut parts, &rest[..at + OPEN.len()]);
+            rest = code;
+            continue;
+        };
         push_text(&mut parts, &rest[..at]);
         parts.push(ChatPart::Emote {
             name: name.to_string(),

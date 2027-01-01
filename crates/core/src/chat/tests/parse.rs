@@ -474,6 +474,20 @@ fn a_kick_code_that_is_not_an_emotes_stays_text() {
     }
 }
 
+/// What only begins like an emote's code is text, and the emotes after it are still emotes (chat.rs `kick_parts`).
+#[test]
+fn a_kick_emote_after_a_code_that_is_not_one_is_still_an_emote() {
+    for odd in ["what does [emote:] do ", "[emote:12] ", "[emote:x:y] ", "[emote:", "[emote:12 ", "[emote:[emote:x "] {
+        let chat = kick_chat(vec![kick_message(1.0, "v", &format!("{odd}[emote:37226:KEKW] lol"))]);
+        let want = [
+            ChatPart::Text { text: odd.into() },
+            ChatPart::Emote { name: "KEKW".into(), url: kick_emote("37226") },
+            ChatPart::Text { text: " lol".into() },
+        ];
+        assert_eq!(chat[0].parts, want, "{odd:?}");
+    }
+}
+
 /// chat.rs `without_tags` ("its Unicode tag characters, which chatters add invisibly to get around
 /// duplicate-message filters"), on Kick and Twitch alike.
 #[test]
