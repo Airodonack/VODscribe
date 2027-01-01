@@ -12,6 +12,8 @@
   import Logo from "./Logo.svelte";
   import { SITE, SUPPORT } from "./links";
   import { theme } from "./theme.svelte";
+  import UpdateBanner from "./UpdateBanner.svelte";
+  import { updates } from "./updates.svelte";
 
   /** `copy`: the library's copy from before the upgrade, by name, if there's one.
    *  `from`: where this copy of VODscribe gets its updates, if not from us (`api.updatesFrom`). */
@@ -31,9 +33,12 @@
     void getCurrentWindow()
       .show()
       .catch(() => {});
+    // The newer version may be offered right here.
+    return updates.start();
   });
 </script>
 
+<UpdateBanner />
 <div class="newer">
   <div class="brand">
     <Logo size={26} tile />

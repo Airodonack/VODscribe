@@ -7,6 +7,7 @@
   import { openLink } from "./openLink";
   import { formatBytes, os } from "./platform";
   import Tip from "./Tip.svelte";
+  import UpdateBanner from "./UpdateBanner.svelte";
 
   let { status, onchange }: { status: SetupStatus; onchange: () => void } = $props();
 
@@ -93,6 +94,7 @@
   }
 </script>
 
+<UpdateBanner />
 <div class="setup">
   <div class="brand">
     <Logo size={26} tile />

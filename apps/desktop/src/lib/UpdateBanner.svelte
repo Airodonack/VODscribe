@@ -1,5 +1,6 @@
 <script lang="ts">
-  // Shown at the top of the library when a newer version is out.
+  // Shown at the top of the library, or of what stands in its place (Setup,
+  // LibraryProblem, NewerLibrary), when a newer version is out.
   import Icon from "./Icon.svelte";
   import { releaseNotes } from "./links";
   import { openLink } from "./openLink";

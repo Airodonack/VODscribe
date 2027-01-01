@@ -19,6 +19,8 @@ const fakes = {
   "./Logo.svelte": `export default function Logo() {}`,
   "./links": `export const SUPPORT = "";`,
   "./theme.svelte": `export const theme = { apply() {} };`,
+  "./UpdateBanner.svelte": `export default function UpdateBanner() {}`,
+  "./updates.svelte": `export const updates = { start() {} };`,
 };
 const hooks = `
 import { readFile } from "node:fs/promises";

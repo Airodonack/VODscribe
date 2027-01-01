@@ -89,3 +89,19 @@ test("a button that does again what failed says Try again", () => {
   assert.deepEqual(saying(/\bRetry\b/), []);
   for (const name of ["VodRow.svelte", "Transcript.svelte"]) assert.ok(saying(/\bTry again\b/).includes(name), name);
 });
+
+// 0.7.4 said a newer version was out only in the library and in Settings, which whoever may need it most never sees:
+// with a library that won't open or needs a newer version, or not set up yet.
+test("a newer version is offered on the screens shown instead of the library", async () => {
+  const banner = "./UpdateBanner.svelte";
+  /** Whether the component `name` shows the banner with `props`. @param {string} name @param {object} props */
+  const offered = async (name, props) => {
+    let shown = false;
+    await textOf(at(name), { ...props }, { [banner]: { default: () => void (shown = true) } });
+    return shown;
+  };
+  assert.ok(await offered("LibraryProblem", { error: "file is not a database", wrong: "library" }));
+  assert.ok(await offered("NewerLibrary", { copy: null, from: null }));
+  const status = { yt_dlp: false, ffmpeg: false, model: false, js_runtime: false, model_bytes: 1, running: false };
+  assert.ok(await offered("Setup", { status, onchange: () => {} }));
+});

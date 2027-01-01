@@ -91,12 +91,17 @@ class Updates {
    *  each kind; empty with none known of. What waits its turn loses nothing, nor does a
    *  removed VOD being erased. */
   async #interrupts(): Promise<string[]> {
-    const [jobs, videos] = await Promise.all([soon(api.listJobs()), soon(api.videoDownloads())]);
+    const [jobs, videos, setup] = await Promise.all([
+      soon(api.listJobs()),
+      soon(api.videoDownloads()),
+      soon(api.setupStatus().then((s) => [s.running])),
+    ]);
     const running = (kind: Job["kind"]) => jobs.filter((j) => j.kind === kind && j.running).length;
     const said = [];
     if (this.busy) said.push("The VOD in progress carries on from where it was after the restart.");
     else if (videos.length || running("addon"))
       said.push("The download in progress carries on from where it was after the restart.");
+    if (setup.includes(true)) said.push("Setting up stops, and Download starts it again.");
     if (running("edit")) said.push("The edit being rendered starts over.");
     if (running("clip")) said.push("The clip being made starts over.");
     // Its drop is over for the app it comes from, so nothing gives it again.

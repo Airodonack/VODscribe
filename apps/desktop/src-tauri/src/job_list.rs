@@ -252,6 +252,11 @@ fn arrange(
 /// The jobs as they are, for the page's first look (then `jobs` news).
 #[tauri::command]
 pub(crate) async fn list_jobs(app: AppHandle) -> CmdResult<Vec<Job>> {
+    // Asked before an update too, which may be the cure on the screen shown
+    // when the library can't be opened: there's none under way then.
+    if app.try_state::<AppState>().is_none() {
+        return Ok(Vec::new());
+    }
     tauri::async_runtime::spawn_blocking(move || listed(&app)).await.map_err(crate::err)
 }
 

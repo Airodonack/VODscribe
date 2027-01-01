@@ -146,6 +146,19 @@ fn starts_saying(folder: Folder, wrong: &str, error: &str) -> TestApp {
     app
 }
 
+/// With no library open, nothing is under way: the page asks for the jobs
+/// before an update, offered here too (job_list.rs `list_jobs`: "there's none
+/// under way then").
+#[test]
+fn with_no_library_open_there_are_no_jobs() {
+    let folder = Folder::new();
+    std::fs::create_dir_all(&folder.paths().root).unwrap();
+    std::fs::write(folder.paths().db(), b"not a database").unwrap();
+    let app = TestApp::on(folder);
+    assert!(problem(&app).is_some());
+    assert_eq!(app.invoke("list_jobs", json!({})), Ok(json!([])));
+}
+
 /// The app started again on what `app` quit on runs on its library, the VOD
 /// in it there.
 #[track_caller]

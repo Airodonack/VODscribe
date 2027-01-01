@@ -81,7 +81,7 @@ globalThis.fake = {
 let copies = 0;
 /**
  * The page's updates on a copy that answers `app`, with version 9.9.9 out.
- * @param {{ self_updatable: boolean, updates_from: string | null, list_jobs?: object[] | Promise<unknown>, video_downloads?: number[] | Promise<unknown> }} app
+ * @param {{ self_updatable: boolean, updates_from: string | null, list_jobs?: object[] | Promise<unknown>, setup_status?: object, video_downloads?: number[] | Promise<unknown> }} app
  * @param {"windows" | "mac" | "linux"} [os]
  * @returns {Promise<typeof import("./updates.svelte.ts").updates>}
  */
@@ -256,6 +256,19 @@ test("Update and restart asks before it interrupts anything, and says what becom
     await asks({ jobs: [job("edit"), job("clip", false)], videos: [3], busy: true }),
     `${restarts}The VOD in progress carries on from where it was after the restart. The edit being rendered starts over.`,
   );
+});
+
+// Source: UpdateBanner.svelte: "Shown at the top of the library, or of what stands in its place (Setup, ...".
+test("Update and restart asks before it stops setup's downloads", async () => {
+  for (const running of [true, false]) {
+    const updates = await on({ self_updatable: true, updates_from: null, setup_status: { running } });
+    await updates.check(false);
+    install = async () => void done.push("installed");
+    await updates.install();
+    const says = "VODscribe restarts to update. Setting up stops, and Download starts it again.";
+    assert.deepEqual(questions, running ? [says] : []);
+    assert.deepEqual(done, ["installed", "restarted"]);
+  }
 });
 
 test("Update and restart goes ahead when nothing it interrupts is under way", async () => {

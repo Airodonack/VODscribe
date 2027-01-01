@@ -20,6 +20,8 @@
   import { SUPPORT } from "./links";
   import { os } from "./platform";
   import { theme } from "./theme.svelte";
+  import UpdateBanner from "./UpdateBanner.svelte";
+  import { updates } from "./updates.svelte";
 
   let { error, wrong }: LibraryProblem = $props();
 
@@ -58,6 +60,8 @@
     void getCurrentWindow()
       .show()
       .catch(() => {});
+    // A newer version may open it.
+    return updates.start();
   });
 
   async function startNew() {
@@ -79,6 +83,7 @@
   };
 </script>
 
+<UpdateBanner />
 <div class="problem">
   <div class="brand">
     <Logo size={26} tile />
