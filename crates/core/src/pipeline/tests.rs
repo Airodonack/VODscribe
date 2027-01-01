@@ -9,6 +9,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use super::*;
+use crate::db::ClipStatus;
 use crate::fetch::VodInfo;
 use crate::playable::Playable;
 use crate::testkit::{Ffmpeg, Gate, Library, Media, TempDir, Theirs, WAIT, real, said, yt_dlp};
@@ -87,6 +88,16 @@ impl Site {
         })
     }
 
+    /// A section of `vod` from `from` to `to`, fetched before for an edit,
+    /// holding `media`: its path.
+    fn footage(&self, vod: &Vod, (from, to): (f64, f64), mut media: Media) -> PathBuf {
+        media.container = "matroska".into();
+        let name = crate::footage::section_stem(vod.id, from, to);
+        let path = self.lib.paths.source_footage().join(format!("{name}.mkv"));
+        media.write(&path);
+        path
+    }
+
     fn work(&self) -> PathBuf {
         self.lib.paths.work()
     }
@@ -115,7 +126,7 @@ fn a_stretch_is_downloaded_as_a_section_of_its_own_its_0_at_its_start() {
     let mut site = Site::new();
     let vod = site.vod("twitch", "2901646294");
     let (found, _) = site.find(&vod, 100.0, Some(130.0), None);
-    let Source::Section { path, start } = found.unwrap() else { panic!("not a section") };
+    let Source::Section { path, start, .. } = found.unwrap() else { panic!("not a section") };
     assert_eq!((start, path.parent()), (100.0, Some(site.work().as_path())));
     let media = Media::read(&path).unwrap();
     assert_eq!(media.cut_from, Some((vod.info.url.clone(), 100.0)));
@@ -139,6 +150,165 @@ fn a_stretch_is_not_read_from_its_site_with_an_ffmpeg_that_checks_no_certificate
     assert_eq!(found.unwrap(), Source::Whole { path: site.lib.paths.source_audio(vod.id, "m4a"), downloaded: true });
 }
 
+/// Footage already here of a stretch gives its sound, and nothing is
+/// downloaded (here, with no video downloader at all): a section fetched for
+/// an edit, its 0 at 40 s, copied from its 60 s on into the stretch's own
+/// file (pipeline.rs `audio_for`: "the sound of footage already here that
+/// has all of the stretch"; `footage_section`: "as the worker hears it (16
+/// kHz, mono), lossless, in Matroska, its 0 at `start`").
+#[test]
+fn a_stretch_whose_footage_is_here_takes_its_sound_from_it() {
+    let mut site = Site::new();
+    let vod = site.vod("twitch", "2901646294");
+    let footage = site.footage(&vod, (40.0, 200.0), Media::video(160.0));
+    let stretch = site.lib.db.request(vod.id, 100.0, Some(130.0)).unwrap();
+    let tools = Tools { yt_dlp: None, ffmpeg: site.ffmpeg.path(), ffmpeg_coming: &|_| {} };
+    let no = AtomicBool::new(false);
+    let mut seen = Vec::new();
+    let found = audio_for(&mut site.lib.db, &vod, &stretch, &tools, &site.lib.paths, None, &no, |_, f| seen.push(f));
+    let path = site.lib.paths.source_section(vod.id, stretch.id, "mka");
+    assert_eq!(found.unwrap(), Source::Section { path: path.clone(), start: 100.0, downloaded: false });
+    let media = Media::read(&path).unwrap();
+    assert_eq!(media.cut_from, Some((footage.to_string_lossy().into_owned(), 60.0)));
+    assert_eq!((media.duration, media.audio.as_deref(), media.video), (30.0, Some("flac"), None));
+    assert_eq!(seen.last(), Some(&1.0));
+    let runs = site.ffmpeg.runs();
+    let made = runs.iter().find(|run| run.contains(&"-ss".to_string())).unwrap().join(" ");
+    assert!(made.contains("-ac 1 -ar 16000"), "{made}");
+    // The stretch's own: the footage tidied away changes nothing, and it
+    // goes as a section downloaded does.
+    fs::remove_file(footage).unwrap();
+    assert!(path.is_file());
+    remove_section(&site.lib.paths, vod.id, stretch.id);
+    assert_eq!(names(&site.work()), Vec::<String>::new());
+}
+
+/// A clip's file is footage of its range, so a stretch within one takes its
+/// sound from there (footage.rs `here`: "each clip's file of it, then each
+/// section").
+#[test]
+fn a_stretch_within_a_clip_takes_its_sound_from_the_clips_file() {
+    let mut site = Site::new();
+    let vod = site.vod("youtube", "noa29qsTc4g");
+    let clip = site.lib.db.add_clip(vod.id, 90.0, 150.0, "c", true).unwrap();
+    let file = site.lib.db.files().clip_file(clip.id, "mp4");
+    Media::video(60.0).write(&file);
+    let shown = file.to_string_lossy().into_owned();
+    site.lib.db.set_clip_file(clip.id, 90.0, 150.0, ClipStatus::Ready, Some(&shown), None).unwrap();
+    let (found, _) = site.find(&vod, 100.0, Some(130.0), None);
+    let Source::Section { path, start, .. } = found.unwrap() else { panic!("not a section") };
+    assert_eq!(start, 100.0);
+    assert_eq!(Media::read(&path).unwrap().cut_from, Some((shown, 10.0)));
+}
+
+/// Footage with only some of a stretch, or none of its sound, or that
+/// ffmpeg can't read to the end, isn't used: the stretch downloads as
+/// before, and nothing half made is left (pipeline.rs `audio_for`: "the
+/// first way that works").
+#[test]
+fn footage_that_cannot_give_all_of_a_stretchs_sound_leaves_it_to_a_download() {
+    let silent = Media { audio: None, ..Media::video(160.0) };
+    let cases = [("ends inside it", (40.0, 120.0), Media::video(80.0)), ("has no sound", (40.0, 200.0), silent)];
+    for (what, range, media) in cases {
+        let mut site = Site::new();
+        let vod = site.vod("twitch", "2901646294");
+        site.footage(&vod, range, media);
+        let (found, _) = site.find(&vod, 100.0, Some(130.0), None);
+        let Source::Section { path, .. } = found.unwrap() else { panic!("{what}: not a section") };
+        assert_eq!(Media::read(&path).unwrap().cut_from, Some((vod.info.url.clone(), 100.0)), "{what}");
+    }
+    let mut site = Site::new();
+    let vod = site.vod("twitch", "2901646294");
+    site.footage(&vod, (40.0, 200.0), Media::video(160.0));
+    site.ffmpeg.fails_at(0.5, "Invalid data found when processing input");
+    let (found, _) = site.find(&vod, 100.0, Some(130.0), None);
+    let Source::Section { path, .. } = found.unwrap() else { panic!("broken off: not a section") };
+    assert_eq!(Media::read(&path).unwrap().cut_from, Some((vod.info.url.clone(), 100.0)));
+    assert!(!site.work_files().iter().any(|n| n.contains("-footage")), "{:?}", site.work_files());
+}
+
+/// Footage can be shorter than its name says (its site gave less). One that
+/// ends inside the stretch, or before it, would leave the rest without lines
+/// and nothing to say so: the stretch downloads instead, and again at the
+/// next try, the footage still there (pipeline.rs `footage_section`: "An
+/// error when the footage ends before `end`, whatever its name says").
+#[test]
+fn footage_shorter_than_its_name_leaves_the_stretch_to_a_download() {
+    // Named 40 s to 200 s, its sound ending 70 s in (1:50) or 30 s in (1:10).
+    for (what, holds) in [("ends inside it", 70.0), ("ends before it", 30.0)] {
+        let mut site = Site::new();
+        let vod = site.vod("twitch", "2901646294");
+        let footage = site.footage(&vod, (40.0, 200.0), Media::video(holds));
+        let stretch = site.lib.db.request(vod.id, 100.0, Some(130.0)).unwrap();
+        for time in ["at first", "tried again"] {
+            let tools = Tools { yt_dlp: Some(&site.yt_dlp), ffmpeg: site.ffmpeg.path(), ffmpeg_coming: &|_| {} };
+            let no = AtomicBool::new(false);
+            let found = audio_for(&mut site.lib.db, &vod, &stretch, &tools, &site.lib.paths, None, &no, |_, _| {});
+            let Source::Section { path, downloaded, .. } = found.unwrap() else { panic!("{what}: not a section") };
+            assert!(downloaded, "{what}, {time}");
+            let media = Media::read(&path).unwrap();
+            assert_eq!(media.cut_from, Some((vod.info.url.clone(), 100.0)), "{what}, {time}");
+            assert_eq!(media.duration, 30.0, "{what}, {time}");
+            assert!(!site.work_files().iter().any(|n| n.contains("-footage")), "{:?}", site.work_files());
+            assert!(footage.is_file(), "the edit's footage stays");
+            remove_section(&site.lib.paths, vod.id, stretch.id);
+        }
+    }
+}
+
+/// Sound a little shorter than its stretch is all of it: a video's sound can
+/// end a moment before its picture (pipeline.rs `SHORT_BY`).
+#[test]
+fn footage_whose_sound_ends_a_moment_early_is_used() {
+    let mut site = Site::new();
+    let vod = site.vod("twitch", "2901646294");
+    let footage = site.footage(&vod, (40.0, 130.0), Media::video(89.5));
+    let (found, _) = site.find(&vod, 100.0, Some(130.0), None);
+    let Source::Section { path, downloaded, .. } = found.unwrap() else { panic!("not a section") };
+    assert!(!downloaded);
+    let cut_from = Media::read(&path).unwrap().cut_from;
+    assert_eq!(cut_from, Some((footage.to_string_lossy().into_owned(), 60.0)));
+}
+
+/// A stretch to its VOD's end downloads though footage here reaches the end
+/// its site gives (pipeline.rs `audio_for`: "its site may have more than
+/// footage here").
+#[test]
+fn a_stretch_to_the_end_does_not_take_its_sound_from_footage() {
+    let mut site = Site::new();
+    let vod = site.vod("twitch", "2901646294");
+    let end = vod.info.duration.unwrap();
+    site.footage(&vod, (end - 200.0, end), Media::video(200.0));
+    let (found, _) = site.find(&vod, end - 100.0, None, None);
+    let Source::Section { downloaded, .. } = found.unwrap() else { panic!("not a section") };
+    assert!(downloaded);
+}
+
+/// A stop while a stretch's sound is copied out of footage stops there:
+/// nothing downloads instead, and nothing half made is left (pipeline.rs
+/// `audio_for`; tools.rs `encode`: "once done, `part` becomes `out`").
+#[test]
+fn a_stop_while_the_sound_is_copied_from_footage_downloads_nothing() {
+    let mut site = Site::new();
+    let vod = site.vod("twitch", "2901646294");
+    site.footage(&vod, (40.0, 200.0), Media::video(160.0));
+    let half = Gate::new();
+    site.ffmpeg.holds_at(0.5, &half);
+    let stretch = site.lib.db.request(vod.id, 100.0, Some(130.0)).unwrap();
+    let cancel = AtomicBool::new(false);
+    let (seen, _heard) = mpsc::channel();
+    let work = site.work();
+    let found = std::thread::scope(|s| {
+        let finding = site.find_on(s, &vod, stretch, &cancel, seen);
+        half.reached();
+        cancel.store(true, Ordering::Relaxed);
+        half.open();
+        finding.join().unwrap()
+    });
+    assert!(found.is_err_and(|e| crate::is_canceled(&e)));
+    assert_eq!(names(&work), Vec::<String>::new());
+}
+
 /// A stretch whose edge cuts through a line downloads from that line's
 /// start, as it's transcribed again whole (pipeline.rs `audio_for`: "Lines
 /// it would cut through are transcribed again whole.").
@@ -148,7 +318,7 @@ fn a_stretch_cutting_through_a_line_downloads_from_the_lines_start() {
     let vod = site.vod("twitch", "2901646294");
     site.lib.says(vod.id, said(98.0, "a line said over the edge")); // 98 to 101
     let (found, _) = site.find(&vod, 100.0, Some(130.0), None);
-    let Source::Section { path, start } = found.unwrap() else { panic!("not a section") };
+    let Source::Section { path, start, .. } = found.unwrap() else { panic!("not a section") };
     assert_eq!(start, 98.0);
     assert_eq!(Media::read(&path).unwrap().cut_from, Some((vod.info.url.clone(), 98.0)));
 }
@@ -163,7 +333,7 @@ fn a_stretch_to_the_end_is_downloaded_as_a_section_to_the_vods_end() {
     let mut site = Site::new();
     let vod = site.vod("youtube", "noa29qsTc4g");
     let (found, _) = site.find(&vod, 300.0, None, None);
-    let Source::Section { path, start } = found.unwrap() else { panic!("not a section") };
+    let Source::Section { path, start, .. } = found.unwrap() else { panic!("not a section") };
     assert_eq!(start, 300.0);
     assert_eq!(Media::read(&path).unwrap().duration, 300.0);
 }
@@ -281,7 +451,7 @@ fn a_stretch_whose_connection_drops_for_a_moment_is_still_a_section() {
     let vod = site.vod("twitch", "2901646294");
     site.fake.shuts_out_ffmpeg(1);
     let (found, _) = site.find(&vod, 100.0, Some(130.0), None);
-    let Source::Section { path, start } = found.unwrap() else { panic!("not a section") };
+    let Source::Section { path, start, .. } = found.unwrap() else { panic!("not a section") };
     assert_eq!((start, Media::read(&path).unwrap().duration), (100.0, 30.0));
 }
 
@@ -322,7 +492,7 @@ fn a_section_of_a_stretch_since_widened_is_downloaded_again() {
     let mut site = Site::new();
     let vod = site.vod("twitch", "2901646294");
     let cut_at = |found: Result<Source>| {
-        let Source::Section { path, start } = found.unwrap() else { panic!("not a section") };
+        let Source::Section { path, start, .. } = found.unwrap() else { panic!("not a section") };
         (start, Media::read(&path).unwrap().cut_from.unwrap().1)
     };
     let (found, _) = site.find(&vod, 100.0, Some(130.0), None);
@@ -660,7 +830,7 @@ fn a_stretch_of_a_site_without_its_own_player_never_downloads_the_video() {
     let mut site = Site::new();
     let vod = site.vod("rumble", "v1");
     let (found, _) = site.find(&vod, 100.0, Some(130.0), Some(&Playable::default()));
-    let Ok(Source::Section { path, start: 100.0 }) = found else { panic!("not its section: {found:?}") };
+    let Ok(Source::Section { path, start: 100.0, .. }) = found else { panic!("not its section: {found:?}") };
     assert!(Media::read(&path).unwrap().video.is_none(), "its sound alone");
     assert_eq!(site.lib.db.media_path(vod.id).unwrap(), None);
     assert_eq!(names(&site.lib.paths.media()), Vec::<String>::new());
@@ -1764,7 +1934,7 @@ fn a_twitch_stretch_downloads_as_a_section_live() {
     let tools = Tools { yt_dlp: Some(&yt_dlp), ffmpeg: &ffmpeg, ffmpeg_coming: &|_| {} };
     let started = Instant::now();
     let found = audio_for(&mut db, &vod, &stretch, &tools, &paths, None, &no, |_, _| {}).unwrap();
-    let Source::Section { path, start } = found else { panic!("not a section: {found:?}") };
+    let Source::Section { path, start, .. } = found else { panic!("not a section: {found:?}") };
     eprintln!("{} in {:?}", path.display(), started.elapsed());
     assert_eq!(start, 30.0);
     let streams = crate::local::codecs(&ffmpeg, &path).unwrap();

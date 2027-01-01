@@ -335,6 +335,16 @@ impl Paths {
         self.work().join(format!("{vod_id}.s{stretch_id}"))
     }
 
+    /// Where request `stretch_id`'s section of VOD `vod_id`'s audio is copied
+    /// from the video fetched of it, before it's known to be whole; `part` is
+    /// it as ffmpeg writes it. Both go with the section
+    /// (`pipeline::remove_section`), and neither is taken for a download's
+    /// part or its finished file (`fetch::part_files`).
+    pub fn source_section_from_footage(&self, vod_id: i64, stretch_id: i64, part: bool) -> PathBuf {
+        let part = if part { "-part" } else { "" };
+        self.work().join(format!("{vod_id}.s{stretch_id}-footage{part}.mka"))
+    }
+
     /// Request `stretch_id`'s section of VOD `vod_id`'s audio.
     pub fn source_section(&self, vod_id: i64, stretch_id: i64, ext: &str) -> PathBuf {
         with_ext(self.source_section_stem(vod_id, stretch_id), ext)

@@ -93,8 +93,9 @@ pub enum Source {
     /// (`downloaded` false), or audio in the work dir, found there from
     /// another request or downloaded now (`downloaded`).
     Whole { path: PathBuf, downloaded: bool },
-    /// A section downloaded for the stretch alone, its 0 at `start`.
-    Section { path: PathBuf, start: f64 },
+    /// A section downloaded for the stretch alone (`downloaded`), or copied
+    /// out of footage already here, its 0 at `start`.
+    Section { path: PathBuf, start: f64, downloaded: bool },
 }
 
 impl Source {
@@ -102,7 +103,7 @@ impl Source {
     pub fn audio(self) -> Audio {
         match self {
             Source::Whole { path, .. } => Audio { path, offset: 0.0 },
-            Source::Section { path, start } => Audio { path, offset: start },
+            Source::Section { path, start, .. } => Audio { path, offset: start },
         }
     }
 }
@@ -118,11 +119,15 @@ pub fn remove_section(paths: &Paths, vod_id: i64, stretch_id: i64) {
 /// 1. a file on this computer, or the VOD's kept video, read in place (the
 ///    worker reads just the stretch of it);
 /// 2. the VOD's whole audio, already in the work dir for another request;
-/// 3. a section of the VOD for the stretch alone (yt-dlp's
+/// 3. the sound of footage already here that has all of the stretch (a
+///    section downloaded for an edit, a clip's file: `footage::find`),
+///    copied out for the stretch alone, so nothing is downloaded and the
+///    footage can be tidied away meanwhile;
+/// 4. a section of the VOD for the stretch alone (yt-dlp's
 ///    `--download-sections`): sites serve audio over https or HLS, which
 ///    ffmpeg fetches only the needed parts of. One to the VOD's end runs to
 ///    where its sound does, which can be past the length its site gives;
-/// 4. the VOD's whole audio, downloaded as for a request for all of it,
+/// 5. the VOD's whole audio, downloaded as for a request for all of it,
 ///    when the section fails for any reason but a stop or a site that can't
 ///    be reached. A request for all of it goes straight here.
 ///
@@ -130,11 +135,7 @@ pub fn remove_section(paths: &Paths, vod_id: i64, stretch_id: i64) {
 /// ffmpeg fetches it, which may be kept off the network where yt-dlp isn't,
 /// and VODscribe's own ffmpeg comes from elsewhere (`ffmpeg_for_links`). So
 /// yt-dlp asks the site, and if it's there the section is tried once more, as
-/// the connection may only have dropped, before 4.
-///
-/// Footage already here (sections downloaded for edits, `footage::find`)
-/// could serve too, ahead of 3; it's left for when the takeover's footage
-/// registers in the same lookup.
+/// the connection may only have dropped, before 5.
 #[allow(clippy::too_many_arguments)]
 pub fn audio_for(
     db: &mut Db,
@@ -173,6 +174,21 @@ pub fn audio_for(
     report(Status::Downloading, 0.0);
     let end = stretch.end.or(vod.info.duration.filter(|_| stretch.start > 0.0));
     if let Some(end) = end.filter(|_| !stretch.is_whole()) {
+        // To the VOD's end, its site may have more than footage here, which
+        // ends by the length it gives.
+        let footage = match stretch.end {
+            Some(end) => footage_section(db, vod, stretch.id, (stretch.start, end), tools, paths, cancel, &mut report),
+            None => Ok(None),
+        };
+        match footage {
+            Ok(Some(path)) => return Ok(Source::Section { path, start: stretch.start, downloaded: false }),
+            Ok(None) => {}
+            Err(e) if crate::is_canceled(&e) => return Err(e),
+            Err(e) => eprintln!(
+                "VOD {}: the footage here of {}-{end} didn't give its sound, so it downloads: {e:#}",
+                vod.id, stretch.start
+            ),
+        }
         let span = (stretch.start, end, stretch.end.is_none());
         let mut section = || download_section(vod, stretch.id, span, tools, paths, cancel, &mut report);
         let mut got = section();
@@ -186,7 +202,7 @@ pub fn audio_for(
             }
         }
         match got {
-            Ok(path) => return Ok(Source::Section { path, start: stretch.start }),
+            Ok(path) => return Ok(Source::Section { path, start: stretch.start, downloaded: true }),
             Err(e) if crate::is_canceled(&e) => return Err(e),
             Err(e) => {
                 eprintln!(
@@ -218,6 +234,60 @@ fn fresh_info(yt_dlp: &YtDlp, vod: &Vod, paths: &Paths, cancel: &AtomicBool) -> 
         fetch::probe(yt_dlp, &vod.info.url, &info, cancel)?;
     }
     Ok(info)
+}
+
+/// How much shorter than its stretch the sound copied out of footage can be
+/// and still be all of it, in seconds: a video's sound can end a moment
+/// before its picture.
+const SHORT_BY: f64 = 1.0;
+
+/// Copies the sound of `start`..`end` seconds of a VOD out of footage
+/// already here (`footage::find`), for request `stretch_id`: as the worker
+/// hears it (16 kHz, mono), lossless, in Matroska, its 0 at `start`.
+/// Returns its path; None when no footage here has all of it. An error when
+/// the footage ends before `end`, whatever its name says (its site gave less
+/// than was asked): the rest would go without lines, and nothing would say so.
+#[allow(clippy::too_many_arguments)]
+fn footage_section(
+    db: &Db,
+    vod: &Vod,
+    stretch_id: i64,
+    (start, end): (f64, f64),
+    tools: &Tools,
+    paths: &Paths,
+    cancel: &AtomicBool,
+    report: &mut impl FnMut(Status, f64),
+) -> Result<Option<PathBuf>> {
+    let Some(footage) = crate::footage::find(db, &paths.source_footage(), vod.id, start, end)? else {
+        return Ok(None);
+    };
+    fs::create_dir_all(paths.work())?;
+    let out = paths.source_section(vod.id, stretch_id, "mka");
+    let [part, copy] = [true, false].map(|part| paths.source_section_from_footage(vod.id, stretch_id, part));
+    let length = end - start;
+    let mut cmd = tools::command(tools.ffmpeg);
+    let seek = (start - footage.offset).max(0.0);
+    cmd.args(["-hide_banner", "-nostdin", "-loglevel", "error", "-ss", &format!("{seek:.6}")]);
+    let decoders = format!("{},{}", tools::FFMPEG_AUDIO, tools::FFMPEG_PICTURE);
+    tools::ffmpeg_allow(&mut cmd, &decoders).arg("-i").arg(&footage.path);
+    cmd.args(["-t", &format!("{length:.6}"), "-map", "0:a:0", "-vn", "-ac", "1"]);
+    cmd.args(["-ar", &crate::audio::SAMPLE_RATE.to_string(), "-c:a", "flac", "-f", "matroska"]);
+    cmd.args(["-progress", "pipe:1", "-y"]).arg(&part);
+    tools::encode(cmd, &part, &copy, length, cancel, |f| report(Status::Downloading, f), "the stretch's sound")?;
+    // In its place only once it's known to be all there. (ffmpeg makes a file
+    // with nothing in it, and no error, of a stretch past the footage's end.)
+    let held = crate::local::media(tools.ffmpeg, &copy).map(|m| m.duration.unwrap_or(0.0));
+    let whole = held.and_then(|held| {
+        if held <= 0.0 || held + SHORT_BY < length {
+            bail!("it has {held:.1} s of the {length:.1} s");
+        }
+        fs::rename(&copy, &out)?;
+        Ok(())
+    });
+    if whole.is_err() {
+        let _ = fs::remove_file(&copy);
+    }
+    whole.map(|()| Some(out))
 }
 
 /// Downloads `start`..`end` seconds of a VOD's audio alone, for request

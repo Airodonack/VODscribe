@@ -793,7 +793,7 @@ fn download(ctx: &mut Ctx, vod: &Vod, stretch: &Stretch, flag: &AtomicBool, prog
     // it). Only a stop fails the stage.
     let peaks = ctx.paths.peaks();
     let (path, at) = match &found {
-        pipeline::Source::Section { path, start } => (path, Some(*start)),
+        pipeline::Source::Section { path, start, .. } => (path, Some(*start)),
         pipeline::Source::Whole { path, downloaded } => {
             let read = *downloaded || stretch.is_whole() && !vodscribe_core::peaks::are_of(&peaks, vod.id, path);
             (path, read.then_some(0.0))
