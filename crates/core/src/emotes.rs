@@ -5,6 +5,7 @@
 
 use std::fs;
 use std::path::Path;
+use std::sync::Mutex;
 use std::sync::atomic::AtomicBool;
 
 use anyhow::{Result, bail};
@@ -50,6 +51,10 @@ pub fn get(url: &str, dir: &Path) -> Result<(Vec<u8>, &'static str)> {
     }
     let bytes = net::get_bytes(url, MAX_BYTES, &AtomicBool::new(false))?;
     let Some(ext) = crate::thumbs::image_ext(&bytes) else { bail!("That emote isn't an image.") };
+    // One at a time: the same emote, in two messages that came together, has
+    // one `part`, and what the other had yet to write was kept as the image.
+    static KEEPING: Mutex<()> = Mutex::new(());
+    let _turn = KEEPING.lock().unwrap_or_else(|e| e.into_inner());
     let part = dir.join(format!("{stem}.part"));
     let kept = fs::create_dir_all(dir)
         .and_then(|()| crate::fresh::write(&part, &bytes))

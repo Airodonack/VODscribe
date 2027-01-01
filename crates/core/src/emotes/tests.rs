@@ -3,7 +3,9 @@
 //! kit's (`testkit::net`); each test's image has a link of its own.
 
 use super::*;
+use crate::testkit::Gate;
 use crate::testkit::net::Net;
+use crate::testkit::tools::{At, hold_at};
 
 /// A PNG's first bytes, which is all `get` looks at to know it's one.
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\n a picture";
@@ -109,6 +111,35 @@ fn an_emote_that_cannot_be_kept_is_shown_all_the_same() {
     fs::create_dir_all(dir.join(&name).join("in it")).unwrap();
     assert_eq!(get(&url, &dir).unwrap(), (PNG.to_vec(), "image/png"));
     assert_eq!(kept(&dir), [name], "left half written");
+}
+
+/// An emote asked for twice at once, as in two messages that come together,
+/// is kept whole: what one had yet to write was kept by the other (emotes.rs
+/// `get`: "One at a time").
+#[test]
+fn an_emote_asked_for_twice_at_once_is_kept_whole() {
+    let (url, net, dir) = (link("twice"), Net::new(), crate::TempDir::new("emotes-twice"));
+    net.serves(&url, PNG);
+    let stem = net::hex(&Sha256::digest(url.as_bytes())[..16]);
+    let (part, copy) = (dir.join(format!("{stem}.part")), dir.join(format!("{stem}.png")));
+    let (first, second) = (Gate::new(), Gate::new());
+    std::thread::scope(|scope| {
+        hold_at(At::FileMade, &part, &first);
+        let one = scope.spawn(|| get(&url, &dir).unwrap());
+        first.reached();
+        hold_at(At::FileMade, &part, &second);
+        let other = scope.spawn(|| get(&url, &dir).unwrap());
+        // (Long enough for it to have made its file, were it let.)
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        first.open();
+        one.join().unwrap();
+        let as_kept = fs::read(&copy);
+        second.open();
+        assert_eq!(as_kept.unwrap(), PNG, "kept before it was written");
+        assert_eq!(other.join().unwrap().0, PNG);
+    });
+    assert_eq!(fs::read(&copy).unwrap(), PNG);
+    assert_eq!(kept(&dir).len(), 1);
 }
 
 /// A copy a power cut left empty, or as zeros, isn't the image: it's fetched

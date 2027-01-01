@@ -36,7 +36,10 @@ pub fn create_fresh(path: &Path) -> io::Result<File> {
 /// Writes `bytes` to a new file at `path`, in place of what's there
 /// (`create_fresh`).
 pub fn write(path: &Path, bytes: impl AsRef<[u8]>) -> io::Result<()> {
-    create_fresh(path)?.write_all(bytes.as_ref())
+    let mut file = create_fresh(path)?;
+    #[cfg(any(test, feature = "testkit"))]
+    crate::testkit::tools::held_at(crate::testkit::tools::At::FileMade, path);
+    file.write_all(bytes.as_ref())
 }
 
 /// Takes away what's at `path` if it's neither a file nor a folder: a link,

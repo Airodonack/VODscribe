@@ -298,6 +298,8 @@ pub enum At {
     Look,
     /// `deps::replace_running`: a program moved aside, its new one not there yet.
     Replacing,
+    /// `fresh::write`: a file made, with nothing in it yet.
+    FileMade,
 }
 
 /// How many times sooner a look held (`At::Look`) is given up on: an edit's
