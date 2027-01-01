@@ -44,6 +44,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Q&A no longer comes as `Q<unk>A`. Signs the speech model can't write are left out; Transcribe again puts old transcripts right.
   - Downloads cut off partway say so. They named a missing file, or the same error hundreds of times.
   - Chat replays aren't cut short. An odd answer or message from Kick or Twitch could end one partway, and it passed for whole.
+  - Every flag shows in chat. England's, Scotland's and Wales's came out as a plain black one.
   - Gifted subs aren't counted twice. Two gift bombs by one Twitch viewer within seconds added up to too many.
   - Kick VODs aren't mistaken for subscriber-only. A network's sign-in page answering in Kick's place made one look so.
   - Quitting leaves no empty files. On a Mac, a clip dropped in a folder and still being made left one if you quit.

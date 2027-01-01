@@ -474,7 +474,7 @@ fn a_kick_code_that_is_not_an_emotes_stays_text() {
     }
 }
 
-/// chat.rs `push_text` ("leaving out Unicode tag characters, which chatters add invisibly to get around
+/// chat.rs `without_tags` ("its Unicode tag characters, which chatters add invisibly to get around
 /// duplicate-message filters"), on Kick and Twitch alike.
 #[test]
 fn unicode_tag_characters_are_left_out_of_a_message() {
@@ -483,6 +483,25 @@ fn unicode_tag_characters_are_left_out_of_a_message() {
     assert!(chat[1].parts.is_empty(), "nothing left");
     let chat = twitch_chat(vec![said(1.0, "v", "oda \u{E0021}\u{E0041}")]);
     assert_eq!(chat[0].parts, [ChatPart::Text { text: "oda ".into() }]);
+}
+
+/// The flags of England, Scotland and Wales, a black flag and tags, show as they were sent, on each site; tags hidden
+/// after one, or after a black flag with no end to them, are left out (chat.rs `without_tags`).
+#[test]
+fn a_flag_made_of_tags_is_kept_whole() {
+    let flag = |of: &str| {
+        let tags = of.chars().map(|c| char::from_u32(0xE0000 + c as u32).unwrap());
+        format!("\u{1F3F4}{}\u{E007F}", tags.collect::<String>())
+    };
+    let flags = ["gbeng", "gbsct", "gbwls"].map(flag).concat();
+    let text = |m: &ChatMessage| m.text();
+    let sent = format!("up {flags}\u{E0021} go \u{1F3F4}\u{E0067}\u{E0062} and \u{1F3F4}\u{E007F}");
+    let want = format!("up {flags} go \u{1F3F4} and \u{1F3F4}");
+    assert_eq!(text(&kick_chat(vec![kick_message(1.0, "v", &sent)])[0]), want);
+    assert_eq!(text(&twitch_chat(vec![said(1.0, "v", &sent)])[0]), want);
+    let line = json!({ "liveChatTextMessageRenderer": {
+        "authorName": { "simpleText": "@viewer" }, "message": { "runs": [{ "emoji": { "emojiId": flag("gbsct") } }] } } });
+    assert_eq!(text(&youtube_chat(vec![yt_dlp::chat_item(1.0, line)])[0]), flag("gbsct"));
 }
 
 /// CHANGELOG.md, 0.2.0 ("Subs, gifts and tips (bits, KICKs, …) are marked in chat"); chat.rs `kick_event` ("Events come

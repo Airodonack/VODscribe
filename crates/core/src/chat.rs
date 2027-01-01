@@ -735,10 +735,35 @@ fn kick_parts(content: &str) -> Vec<ChatPart> {
     parts
 }
 
-/// Appends text to a message, leaving out Unicode tag characters, which
-/// chatters add invisibly to get around duplicate-message filters.
+/// `text` without its Unicode tag characters, which chatters add invisibly to
+/// get around duplicate-message filters, but for those of a flag: England's,
+/// Scotland's and Wales's are a black flag, tags that say whose, and a tag
+/// that ends them.
+fn without_tags(text: &str) -> String {
+    const BLACK_FLAG: char = '\u{1F3F4}';
+    const END_OF_TAGS: char = '\u{E007F}';
+    let tag = |c: &char| ('\u{E0000}'..='\u{E007F}').contains(c);
+    let mut kept = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if tag(&c) {
+            continue;
+        }
+        kept.push(c);
+        if c == BLACK_FLAG {
+            let tags: String = std::iter::from_fn(|| chars.next_if(tag)).collect();
+            if let Some((whose, _)) = tags.split_once(END_OF_TAGS).filter(|(whose, _)| !whose.is_empty()) {
+                kept.push_str(whose);
+                kept.push(END_OF_TAGS);
+            }
+        }
+    }
+    kept
+}
+
+/// Appends text to a message (`without_tags`).
 fn push_text(parts: &mut Vec<ChatPart>, text: &str) {
-    let text: String = text.chars().filter(|c| !('\u{E0000}'..='\u{E007F}').contains(c)).collect();
+    let text = without_tags(text);
     if text.is_empty() {
         return;
     }
