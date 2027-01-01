@@ -799,6 +799,7 @@ static class StandIn {
     if (part != null) {
       if (how == "fail") { Thread.Sleep(${held * 500}); Console.Error.WriteLine("Made to fail by the test."); return 1; }
       if (how == "slow") Thread.Sleep(${held * 1000});
+      for (int i = 0; how == "hold" && i < 3000; i++) { Thread.Sleep(100); try { how = File.ReadAllText(@"${mode}").Trim(); } catch {} }
     }
     var p = Process.Start(new ProcessStartInfo(@"${real}", string.Join(" ", args.Select(Quote))) { UseShellExecute = false });
     p.WaitForExit(); return p.ExitCode;
@@ -962,6 +963,9 @@ async function onWindows(app, ctx) {
     // is up while it's made, the window answers meanwhile, the app says it's
     // being made, the clip's making is listed with the jobs, and the file
     // lands whole once made. The app's own file goes (Explorer has its copy).
+    // Held till the dialog has been seen: on a busy computer one look for it
+    // (a PowerShell) took 28 s, and a copy held for a set time was over by then.
+    encodes("hold");
     await toTime(app, 0);
     await carryOut([["letgo", target.drop.x + 16, target.drop.y + 8]]);
     const dropped = Date.now();
@@ -973,7 +977,7 @@ async function onWindows(app, ctx) {
     const copying = await until(
       "Explorer's copy dialog, while the file is made",
       () => explorer.explorerDialogs().find((d) => /cop/i.test(`${d.title} ${d.texts.join(" ")}`)) ?? false,
-      HELD * 1000,
+      2 * MINUTE,
       { every: 200 },
     );
     const answers = [];
@@ -984,6 +988,7 @@ async function onWindows(app, ctx) {
       await sleep(500);
     }
     if (Math.max(...answers) > 1000) throw new Error(`the window took ${Math.max(...answers)} ms to answer`);
+    encodes("fast");
     const end = await ended();
     if (!end.delivered) throw new Error(`the page heard the drag went nowhere: ${JSON.stringify(end)}`);
     const [first] = await landed("let go before it was made");
