@@ -945,6 +945,9 @@ fn quit(app: &AppHandle) {
         display.flush();
     }
     if let Some(state) = app.try_state::<AppState>() {
+        // However long that takes: whoever has it may be saving what the user
+        // has just changed, on a disk that doesn't answer (`db::TURN` at
+        // most), and that would be lost.
         let db = state.db.lock().unwrap_or_else(|e| e.into_inner());
         trace_exit("library's lock taken");
         let _ = db.stop_writes();

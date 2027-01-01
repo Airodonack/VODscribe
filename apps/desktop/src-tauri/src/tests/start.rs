@@ -47,6 +47,32 @@ fn what_is_changed_while_the_disk_doesnt_answer_is_saved_once_it_does() {
     assert_eq!(app.db().edits(Default::default()).unwrap().len(), 1);
 }
 
+/// What the user changed just before quitting, still waiting for that disk, is
+/// saved too: the quit waits for it, however long the disk takes, rather than
+/// end without it (lib.rs `quit`: "However long that takes").
+#[test]
+fn what_is_changed_just_before_a_quit_is_saved_though_the_disk_doesnt_answer() {
+    let app = TestApp::new();
+    let handle = app.handle().clone();
+    let stalled = Stalled::at(&app.paths());
+    let (locked, changing) = std::sync::mpsc::channel();
+    let adding = std::thread::spawn(move || {
+        let state = handle.state::<crate::AppState>();
+        let db = state.db.lock().unwrap();
+        locked.send(()).unwrap();
+        eventually("the quit begins", || handle.try_state::<crate::Quitting>().is_some());
+        // (For the quit to come to the library.)
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        db.add_edit("Best of").map(|_| ())
+    });
+    changing.recv().unwrap();
+    let answering = std::thread::spawn(move || stalled.answers_after(std::time::Duration::from_secs(30)));
+    let folder = app.quit();
+    answering.join().unwrap();
+    adding.join().unwrap().unwrap();
+    assert_eq!(library_of(&folder).edits(Default::default()).unwrap().len(), 1);
+}
+
 // What a start tidies.
 
 /// A length of 0 an older version kept of a VOD, as a site or ffmpeg may give
