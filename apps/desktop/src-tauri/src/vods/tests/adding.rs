@@ -166,6 +166,24 @@ fn a_vod_added_twice_is_the_one_already_there() {
     assert_eq!(app.db().lines(library[0].id).unwrap().len(), 1, "its transcript as it was");
 }
 
+/// The link of a VOD there already, part of it downloaded, leaves its row as
+/// it was, "Show in folder" among its actions (vods.rs `add_vod`: told "as its row
+/// is shown": `partial` is looked for on the disk, not read from the library).
+#[test]
+fn a_link_added_again_leaves_its_row_as_it_was() {
+    let app = TestApp::new();
+    let link = a_talk(&app, "talk-1", "The talk");
+    let id = add_link(&app, &link).unwrap()["vod"]["id"].as_i64().unwrap();
+    let request = app.db().request(id, 0.0, None).unwrap().id;
+    app.db().set_stretch_status(request, Status::Paused, 0.4, None).unwrap();
+    std::fs::create_dir_all(app.paths().work()).unwrap();
+    std::fs::write(app.paths().work().join(format!("{id}.m4a.part")), b"half of it").unwrap();
+    let listed = app.invoke("list_vods", json!({})).unwrap();
+    assert_eq!(listed[0]["partial"], json!(true), "part of it is here");
+    add_link(&app, &link).unwrap();
+    assert_eq!(app.heard("vod").last().unwrap()["partial"], json!(true), "its row lost what's here of it");
+}
+
 /// A link no site the video downloader knows serves is answered with why,
 /// and nothing is added (e2e add-link-error.mjs: "A link VODscribe can't
 /// use: an error under the box, and nothing added"), on the scenario's own

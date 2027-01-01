@@ -113,7 +113,9 @@ pub(crate) async fn add_vod(app: AppHandle, url: String, ticket: Option<u64>) ->
 
     // Not transcribed: that's asked for (Transcribe), all of it or a stretch.
     let state = app.state::<AppState>();
-    crate::page::emit(&app, "vod", &added.vod);
+    // As its row is shown, read and told with the library held: what it was
+    // here while it was looked up may be old by now.
+    let _ = emit_vod(&app, &state.db.lock().unwrap(), added.vod.id);
     if added.created {
         state.chat.push(added.vod.id);
         crate::annotations::look_up_added(&app, &added.vod);
@@ -204,10 +206,11 @@ pub(crate) async fn add_files(app: AppHandle, paths: Vec<String>, ticket: Option
 
 /// Tells the page of file VOD `vod`, just added (`created`) or found.
 fn announce_file(app: &AppHandle, vod: &Vod, created: bool) {
-    crate::page::emit(app, "vod", vod);
+    let state = app.state::<AppState>();
+    let _ = emit_vod(app, &state.db.lock().unwrap(), vod.id);
     if created {
         // A file has no chat; the queue records that.
-        app.state::<AppState>().chat.push(vod.id);
+        state.chat.push(vod.id);
         thumbnails::ask(app, vod.id);
     }
 }
