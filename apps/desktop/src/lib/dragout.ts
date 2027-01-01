@@ -1180,31 +1180,42 @@ export function stretchCarry(vod: Vod, time: number, length: number, box: HTMLEl
  * A press held still on a player's picture carries what `carryAt()` says
  * (`stretchCarry` on a VOD's; on an edit's, the stretch or piece at the
  * playhead), started at the pointer; a press let go first is a click,
- * which plays or pauses (`toggle`). The picture's pointer handlers; `stop()`
- * when the player goes.
+ * which plays or pauses (`toggle`). One that moves from where it began, or is
+ * let go, off the picture too, carries nothing. The picture's pointer
+ * handlers; `stop()` when the player goes.
  */
 export function holdToCarry(carryAt: () => ((x: number, y: number) => void) | null | undefined, toggle: () => void) {
   let hold: ReturnType<typeof setTimeout> | undefined;
   let held = false;
-  let pointer = { x: 0, y: 0 };
-  const stop = () => clearTimeout(hold);
+  let pressed = { x: 0, y: 0 };
+  let pointer = pressed;
+  const move = (e: PointerEvent) => {
+    if (!holds(e) || Math.hypot(e.clientX - pressed.x, e.clientY - pressed.y) >= DRAG_SLOP) return stop();
+    pointer = { x: e.clientX, y: e.clientY };
+  };
+  const stop = () => {
+    clearTimeout(hold);
+    window.removeEventListener("pointermove", move);
+    window.removeEventListener("pointerup", stop);
+    window.removeEventListener("pointercancel", stop);
+  };
   return {
     down(e: PointerEvent) {
       if (e.button !== 0) return;
       held = false;
-      pointer = { x: e.clientX, y: e.clientY };
+      stop();
+      pressed = pointer = { x: e.clientX, y: e.clientY };
       const start = carryAt();
       if (!start) return;
       hold = setTimeout(() => {
+        stop();
         held = true;
         start(pointer.x, pointer.y);
       }, HOLD_MS);
+      window.addEventListener("pointermove", move);
+      window.addEventListener("pointerup", stop);
+      window.addEventListener("pointercancel", stop);
     },
-    move(e: PointerEvent) {
-      if (Math.hypot(e.clientX - pointer.x, e.clientY - pointer.y) >= DRAG_SLOP) stop();
-      pointer = { x: e.clientX, y: e.clientY };
-    },
-    up: stop,
     click() {
       // A press that picked a clip up isn't a click.
       if (held) held = false;

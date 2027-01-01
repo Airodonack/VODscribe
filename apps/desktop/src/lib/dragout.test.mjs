@@ -276,6 +276,8 @@ const {
   downloading,
   isOutgoing,
   stretchSaid,
+  holdToCarry,
+  HOLD_MS,
 } = await import("./dragout.ts");
 
 /** @param {number} x @param {number} y @param {number} [buttons] */
@@ -1428,6 +1430,39 @@ test("however a drag out ends, files dropped on the window are added again a mom
 });
 
 /** A carried stretch is said as its length, then its times (dragout.ts `stretchSaid`: "0:05  1:00–1:05"). */
+// dragout.ts `holdToCarry`: "One that moves from where it began, or is let go, off the picture too, carries nothing".
+test("a press on the picture that moves away slowly, or ends off it, carries nothing; one held still does", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  reset();
+  /** @type {number[][]} */
+  const carries = [];
+  let clicks = 0;
+  const hold = holdToCarry(
+    () => (x, y) => void carries.push([x, y]),
+    () => void clicks++,
+  );
+  /** @param {() => void} then What comes while it's held. */
+  const press = (then) => {
+    hold.down(/** @type {PointerEvent} */ ({ button: 0, clientX: 100, clientY: 100 }));
+    then();
+    t.mock.timers.tick(HOLD_MS);
+  };
+  press(() => {
+    for (let x = 103; x <= 298; x += 3) move(x, 100);
+  });
+  assert.deepEqual(carries, [], "moved 198 px");
+  press(() => up(100, 100));
+  press(() => send({ type: "pointercancel", buttons: 0 }));
+  press(() => move(100, 100, 0));
+  assert.deepEqual(carries, [], "let go");
+  hold.click();
+  assert.equal(clicks, 1, "a click plays or pauses");
+  press(() => move(102, 101));
+  assert.deepEqual(carries, [[102, 101]]);
+  hold.click();
+  assert.equal(clicks, 1, "its release is no click");
+});
+
 test("a carried stretch is said as its length then its times", () => {
   assert.equal(stretchSaid(60, 65), "0:05  1:00–1:05");
   assert.equal(stretchSaid(3725, 3785), "1:00  1:02:05–1:03:05");

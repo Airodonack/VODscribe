@@ -62,7 +62,11 @@ const edit = {
 const commands = { list_edits: () => [edit], get_edit: () => ({ edit, pieces }) };
 Object.assign(globalThis, {
   shell: { invoke: async (/** @type {string} */ name) => commands[name]?.() ?? [] },
-  window: { addEventListener() {}, matchMedia: () => ({ addEventListener() {}, matches: false }) },
+  window: {
+    addEventListener() {},
+    removeEventListener() {},
+    matchMedia: () => ({ addEventListener() {}, matches: false }),
+  },
 });
 
 const { render } = await import("svelte/server");

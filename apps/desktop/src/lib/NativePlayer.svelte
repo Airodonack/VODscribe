@@ -176,15 +176,7 @@
 
 <div class="player own-player">
   <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-  <div
-    class="picture"
-    bind:this={picture}
-    onclick={press.click}
-    onpointerdown={press.down}
-    onpointermove={press.move}
-    onpointerup={press.up}
-    onpointercancel={press.up}
-  >
+  <div class="picture" bind:this={picture} onclick={press.click} onpointerdown={press.down}>
     <!-- While macOS asks, the screen shows what it waits for (`asking`). -->
     <Screen hidden={!pictured && !asking} />
     {#if !pictured && vod.thumb}<Thumb name={vod.thumb} />{/if}

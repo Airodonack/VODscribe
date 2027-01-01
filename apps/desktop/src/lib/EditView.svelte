@@ -938,15 +938,7 @@
   <div class="stage">
     <!-- A click on the picture plays or pauses, and a press held carries, as on a VOD's player. -->
     <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-    <div
-      class="frame"
-      bind:this={host}
-      onclick={hold.click}
-      onpointerdown={hold.down}
-      onpointermove={hold.move}
-      onpointerup={hold.up}
-      onpointercancel={hold.up}
-    ></div>
+    <div class="frame" bind:this={host} onclick={hold.click} onpointerdown={hold.down}></div>
     {#if empty}
       <p class="hint">{EMPTY}</p>
     {:else if playError}
