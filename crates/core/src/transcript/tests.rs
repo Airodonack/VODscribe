@@ -92,6 +92,16 @@ fn punctuation_goes_with_the_word_before_it() {
     assert_eq!(texts, ["not,", "what?"]);
 }
 
+/// A sign the speech model has no letter for isn't written as the name it gives
+/// it ("Q&A" came as "Q<unk>A"), wherever it stands (transcript.rs
+/// `tokens_to_words`: "What the model has no letter for").
+#[test]
+fn a_sign_the_model_has_no_letter_for_is_left_out() {
+    assert_eq!(worded(" the| Q|<unk>|A| part"), ["the", "QA", "part"]);
+    assert_eq!(worded(" rock| |<unk>| roll"), ["rock", "roll"]);
+    assert_eq!(worded("<unk>|A|sk| now|<unk>"), ["Ask", "now"]);
+}
+
 /// A word is said from its first token's start to its last token's end, but
 /// for punctuation, at the VOD's time its audio began (transcript.rs
 /// `tokens_to_words`: "Merges sub-word tokens into words"; asr.rs `words_of`

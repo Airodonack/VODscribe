@@ -27,7 +27,9 @@ const SILENT: &str = ".,?!:;…¡¿'-";
 /// token for: digits, currency signs, some capitals ("in 20" is " in", " ",
 /// "2", "0", and "M1" is " M", "1"). Punctuation tokens attach to the
 /// preceding word, which ends where its last sound does: the model often
-/// gives a sentence's full stop only once someone speaks again.
+/// gives a sentence's full stop only once someone speaks again. What the model
+/// has no letter for (the "&" of "Q&A") it gives as a token named `<unk>`, as it
+/// names the others that are no text: those are left out.
 pub fn tokens_to_words(tokens: &[String], starts: &[f32], durations: Option<&[f32]>, offset: f64) -> Vec<Word> {
     let mut words: Vec<Word> = Vec::new();
     // When a space given alone came, till the token it's the space of.
@@ -41,6 +43,9 @@ pub fn tokens_to_words(tokens: &[String], starts: &[f32], durations: Option<&[f3
         let text = token.trim_start();
         if text.is_empty() {
             space = space.or(Some(start));
+            continue;
+        }
+        if text.starts_with('<') && text.ends_with('>') {
             continue;
         }
         let starts_word = token.starts_with(' ') || space.is_some() || words.is_empty();
