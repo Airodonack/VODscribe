@@ -25,7 +25,9 @@ class Clips {
   /** What last went wrong, if anything: shown as a toast (toasts.svelte.ts)
    *  wherever the user is, as the VOD's and the edit's errors are, rather than
    *  in one view's bar, where it went unseen from another view or with the
-   *  player collapsed. Put right (set back to null), it goes. */
+   *  player collapsed. Once something else is asked for (set back to null), it
+   *  goes: then, not once that's done, or one of several things that went well
+   *  would take down what was said of another. */
   #error = $state<string | null>(null);
   #errorShown = 0;
   get error() {
@@ -228,6 +230,12 @@ class Clips {
    * VOD), the one made already is one that plays just that stretch (`find`).
    */
   make(start: number, end: number, shown = true, footage = false): Promise<Clip | null> {
+    this.error = null;
+    return this.#one(start, end, shown, footage);
+  }
+
+  /** `make`, one of several: what went wrong with another stays said. */
+  #one(start: number, end: number, shown: boolean, footage: boolean): Promise<Clip | null> {
     const doc = this.doc;
     if (!doc) return Promise.resolve(null);
     const key = (shown: boolean, footage: boolean) => `${docKey(doc)} ${start} ${end} ${shown} ${footage}`;
@@ -272,7 +280,6 @@ class Clips {
       const since = this.#serial;
       const clip = await api.addEditClip(editId, from, to, shown);
       this.#answer(clip, since);
-      this.error = null;
       return clip;
     } catch (e) {
       this.error = String(e);
@@ -297,7 +304,6 @@ class Clips {
       const add = footage ? api.addPieceClip : api.addClip;
       const clip = await add(vodId, made?.start ?? start, made?.end ?? end, shown);
       this.#answer(clip, since);
-      this.error = null;
       return clip;
     } catch (e) {
       this.error = String(e);
@@ -313,6 +319,7 @@ class Clips {
    * of its timeline.
    */
   makeAll(ranges: { start: number; end: number }[], footage = false): Promise<void> {
+    this.error = null;
     return this.#until(this.#makeAll(ranges, footage));
   }
 
@@ -321,7 +328,7 @@ class Clips {
     const vodId = this.vodId;
     if (vodId === null || this.asking) return;
     const fresh = ranges.filter((r) => !this.find(r.start, r.end, footage));
-    for (const r of ranges) if (this.find(r.start, r.end, footage)) await this.make(r.start, r.end, true, footage);
+    for (const r of ranges) if (this.find(r.start, r.end, footage)) await this.#one(r.start, r.end, true, footage);
     if (!fresh.length) return;
     if (this.#fromSite && !noteHidden()) {
       const download = await new Promise<boolean>((answer) => (this.asking = answer));
@@ -335,7 +342,6 @@ class Clips {
         fresh.map((r) => [r.start, r.end]),
       );
       for (const clip of made) this.#answer(clip, since);
-      this.error = null;
     } catch (e) {
       this.error = String(e);
     }
@@ -351,7 +357,6 @@ class Clips {
         ranges.map((r) => [r.start, r.end]),
       );
       for (const clip of made) this.#answer(clip, since);
-      this.error = null;
     } catch (e) {
       this.error = String(e);
     }
@@ -380,10 +385,10 @@ class Clips {
 
   async #run(action: Promise<Clip | void>) {
     const since = this.#serial;
+    this.error = null;
     try {
       const clip = await action;
       if (clip) this.#answer(clip, since);
-      this.error = null;
     } catch (e) {
       this.error = String(e);
     }

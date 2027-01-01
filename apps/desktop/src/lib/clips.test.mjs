@@ -62,6 +62,8 @@ const held = new Map();
 const later = (name) => () => new Promise((resolve) => held.set(name, resolve));
 /** @param {string} name @param {unknown} value */
 const answer = (name, value) => held.get(name)?.(value);
+/** The app refuses what it was asked, saying why. @param {string} name @param {string} why */
+const refuse = (name, why) => held.get(name)?.(Promise.reject(why));
 /** @param {string} name */
 const on = (name) => (/** @type {(value: any) => void} */ cb) => ((heard[name] = cb), Promise.resolve(() => {}));
 // The page's window and document, as far as the store and the carry engine use them.
@@ -113,6 +115,8 @@ globalThis.fake = {
   api: {
     addClip: (/** @type {unknown[]} */ ...asked) => (added.push(asked), later("addClip")()),
     addPieceClip: (/** @type {unknown[]} */ ...asked) => (added.push(["piece", ...asked]), later("addPieceClip")()),
+    addClips: later("addClips"),
+    setClipRange: later("setClipRange"),
     addEditClip: later("addEditClip"),
     editClips: later("editClips"),
     addPieceClips: (/** @type {unknown[]} */ ...asked) => (added.push(["pieces", ...asked]), later("addPieceClips")()),
@@ -467,4 +471,32 @@ test("a stretch picked up as C makes it a clip is that clip, asked for once", as
   const pulled = clips.make(10, 20, false);
   answer("addClip", { ...clip(32, "waiting"), vod_id: 10, start: 10, end: 20 });
   assert.deepEqual([(await pressed)?.id, (await pulled)?.id, added.length], [32, 32, 1]);
+});
+
+// clips.svelte.ts `error`: "one of several things that went well would take down what was said of another".
+test("one of several that can't be made, or moved, stays said as the others go well", async () => {
+  clips.open(11, false);
+  await settle();
+  const failed = { ...clip(33, "error"), vod_id: 11, start: 10, end: 20, error: "No such video." };
+  answer("listClips", [failed]);
+  await settle();
+  // C over two stretches: one with a clip that failed, and can't be made again; one with none.
+  const made = clips.makeAll([
+    { start: 10, end: 20 },
+    { start: 30, end: 40 },
+  ]);
+  refuse("addClip", "The disk is full.");
+  await settle();
+  answer("addClips", [{ ...clip(34, "waiting"), vod_id: 11, start: 30, end: 40 }]);
+  await made;
+  assert.equal(clips.error, "The disk is full.");
+  // Two made again as MOV at once (dragout.ts `remade`): the second's answer comes last.
+  const first = clips.move(33, 10, 20);
+  refuse("setClipRange", "That clip is gone.");
+  const second = clips.move(34, 30, 40);
+  assert.equal(clips.error, null, "said still as something else is asked for");
+  await first;
+  answer("setClipRange", { ...clip(34, "waiting"), vod_id: 11, start: 30, end: 40 });
+  await second;
+  assert.equal(clips.error, "That clip is gone.");
 });
