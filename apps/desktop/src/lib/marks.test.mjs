@@ -54,9 +54,9 @@ globalThis.fake = {
   invoke(cmd, args) {
     if (args?.vodId !== undefined) asked.push(`${cmd} ${args.vodId}`);
     if (cmd === "get_timeline") return { layers: saved, events: ["sub"], marks: {} };
-    if (cmd === "chat_matches") return matches(args.vodId, args.layers);
+    if (cmd === "chat_matches") return matches(args.vodId, args.terms);
     if (cmd === "get_settings") return { emote_providers: [{ id: "7tv", on: true }] };
-    if (cmd === "chat_word_emotes") return WORDS[args.vodId];
+    if (cmd === "chat_word_emotes") return WORDS[args.vodId] ?? [];
     if (cmd === "chat_emotes") return [];
     return {};
   },
@@ -189,5 +189,30 @@ test("a VOD's own emotes stay while its chat comes in, and another's go at once"
   assert.ok(await atOnce([vodOf(3, { platform: "youtube" })]), "its chat all in");
   assert.ok(!(await atOnce([vodOf(4, { platform: "youtube" })])), "another VOD's");
   globalThis.fake.invoke = emotes;
+  end();
+});
+
+/** marks.svelte.ts `MATCH_EVERY` ("While chat arrives, the same layers' searches run at most this often"). */
+test("while chat comes in, a layer hidden or shown is so at once, and more chat waits its turn", async () => {
+  const [a, b] = [layer("a", "gg"), layer("b", "lol")];
+  layers.list = /** @type {any} */ ([a, b]);
+  matches = (_, asked) => asked.map((/** @type {string[]} */ _, /** @type {number} */ i) => [[i, i]]);
+  const { marks, put, end } = await changing({ vods: [vodOf(5, { chat: "pending" })] });
+  const shown = () => marks.layerMatches.map((/** @type {any} */ m) => m.id);
+  assert.deepEqual(shown(), ["a", "b"]);
+  asked.length = 0;
+  await put({ chatCount: 20 });
+  assert.equal(asked.join(), "", "a batch more");
+  layers.list = /** @type {any} */ ([a, { ...b, visible: false }]);
+  await settle();
+  assert.deepEqual(shown(), ["a"]);
+  layers.list = /** @type {any} */ ([a, b]);
+  await settle();
+  assert.deepEqual(shown(), ["a", "b"]);
+  // Gone before the chat is searched again, too.
+  matches = () => new Promise(() => {});
+  layers.list = /** @type {any} */ ([{ ...a, visible: false }, b]);
+  await settle();
+  assert.deepEqual(shown(), ["b"]);
   end();
 });

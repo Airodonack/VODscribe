@@ -36,7 +36,7 @@ interface Match {
   ids: Set<number>;
 }
 
-// While chat arrives, the layers' searches run at most this often, not on every batch.
+// While chat arrives, the same layers' searches run at most this often, not on every batch.
 const MATCH_EVERY = 5000;
 
 export class Marks {
@@ -145,21 +145,28 @@ export class Marks {
     const arriving = $derived(this.#of.vods.some((v) => v.chat === "pending"));
     let seq = 0;
     let matchedAt = 0;
+    let matchedOf = "";
     $effect(() => {
       void chats;
-      void search;
+      const key = search;
       const { chatCount, toTimeline } = this.#of;
       // Asked again with the counts, which an edit's change asks for again:
       // where its matches play moves with its pieces.
       void this.#of.overview;
       const asked = untrack(() => shown);
-      const mine = ++seq;
       if (asked.length === 0 || chatCount === 0) {
+        seq++;
         this.layerMatches = [];
         return;
       }
+      // A layer no longer shown goes at once.
+      const still = new Set(asked.flatMap((a) => a.layers.map((l) => l.id)));
+      const had = untrack(() => this.layerMatches);
+      if (had.some((m) => !still.has(m.id))) this.layerMatches = had.filter((m) => still.has(m.id));
       const run = () => {
+        const mine = ++seq;
         matchedAt = Date.now();
+        matchedOf = key;
         Promise.all(
           asked.map((a) =>
             api.chatMatches(
@@ -189,7 +196,8 @@ export class Marks {
           () => mine === seq && (this.layerMatches = []),
         );
       };
-      const wait = arriving ? Math.max(0, MATCH_EVERY - (Date.now() - matchedAt)) : 0;
+      // More of the chat waits its turn; a layer shown, hidden or changed doesn't.
+      const wait = arriving && key === matchedOf ? Math.max(0, MATCH_EVERY - (Date.now() - matchedAt)) : 0;
       if (wait === 0) return void run();
       const timer = setTimeout(run, wait);
       return () => clearTimeout(timer);
