@@ -206,6 +206,7 @@ const { ownPlayer } = await import("./ownPlayer.svelte.ts");
 const { prefs } = await import("./playerPrefs.svelte.ts");
 const { clips } = await import("./clips.svelte.ts");
 const { ffmpeg } = await import("./ffmpeg.svelte.ts");
+const { nav } = await import("./nav.svelte.ts");
 const { default: Player } = await import("./Player.svelte");
 // The rights note before a download isn't what's looked at here.
 hideNote();
@@ -281,6 +282,27 @@ async function open(shown, at = null) {
     becomes: async (change) => (props.set("vod", { ...props.get("vod"), ...change }), await settle()),
   };
 }
+
+// Source: Player.svelte `go`: "No further than its end".
+test("a jump past the end of a site's VOD goes to its end, and the time stays there", async () => {
+  const player = await open(vod(youtube));
+  await player.play();
+  await says({ event: "onReady" });
+  await says({ event: "infoDelivery", info: { currentTime: 595, playerState: 2 } });
+  told = [];
+  await player.key("l");
+  assert.deepEqual(told, ["seekTo 600", "pauseVideo"]);
+  await says({ event: "infoDelivery", info: { currentTime: 600, playerState: 0 } });
+  await player.key("l");
+  assert.equal(player.seen().at, 600);
+  assert.equal(nav.lastSeen({ kind: "vod", id: vods })?.time, 600, "where it opens next");
+});
+
+test("a downloaded video is played past the length its site gave, to its own end", async () => {
+  const player = await open(vod({ media: true, duration: 599 }));
+  await player.click(599.8);
+  assert.equal(player.seen().at, 599.8);
+});
 
 // Source: Player.svelte `activate`. A site without a player: what's asked before its video is here waits for Play.
 test("a line clicked on a VOD whose site has no player is where Play starts it, as it downloads", async () => {

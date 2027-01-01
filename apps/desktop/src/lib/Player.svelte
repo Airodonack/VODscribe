@@ -248,6 +248,11 @@
   /** Moves the playhead, playing there if `play`, else as it was, starting
    *  the player if it isn't yet. */
   function go(time: number, play: boolean) {
+    // No further than its end: a site's player stops there, which its clock
+    // would take for a report from before the jump (playerClock.ts). (A
+    // downloaded video can go on a moment past the length its site gave.)
+    const end = Math.max(vod.duration ?? 0, playerDuration);
+    if (end > 0) time = Math.min(time, end);
     reading.at(time);
     if (player) {
       player.seek(time, play);
