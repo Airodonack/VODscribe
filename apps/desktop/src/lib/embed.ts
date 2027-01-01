@@ -422,8 +422,9 @@ async function twitch(
   // On a Mac it's opened paused, and played once it has loaded: played
   // sooner, it freezes the window (heldPlay.ts).
   const held = new HeldPlay(
-    () => {
+    (late) => {
       starting.ask(true);
+      if (late) start.told();
       command(TWITCH_PLAY);
     },
     os === "mac" && !ours,

@@ -6,7 +6,7 @@
 // it then, which the page asks for (Player.svelte).
 
 /** How long a player asked to play may stay ready before that's a refusal.
- *  Counted from when it said it was ready (or from the ask, if later), not
+ *  Counted from when it said it was ready (or from when it was told to play, if later), not
  *  from the ask alone: how long its frame takes to load is the network's
  *  and the machine's. The test VOD on Twitch (Linux, 2026-11-07, nine
  *  starts) played 3.0-4.3 s after Play, ready 0.1-0.9 s of that before it
@@ -32,6 +32,12 @@ export class StartWatch {
    *  Play on the bar doesn't start the wait over). */
   play() {
     if (this.#state !== "Playing") this.#asked ??= this.#now();
+  }
+
+  /** The Play asked for had waited, and is told to the player only now
+   *  (heldPlay.ts): what it waited isn't the player's. */
+  told() {
+    if (this.#asked !== null) this.#asked = this.#now();
   }
 
   /** Asked to pause: nothing to wait for. */

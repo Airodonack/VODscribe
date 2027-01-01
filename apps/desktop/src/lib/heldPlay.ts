@@ -14,10 +14,10 @@ export class HeldPlay {
   #waits: boolean;
   #held = false;
   #timer: ReturnType<typeof setTimeout> | undefined;
-  #send: () => void;
+  #send: (late: boolean) => void;
 
-  /** `send` tells the player to play; `waits`: whether it has yet to load. */
-  constructor(send: () => void, waits: boolean) {
+  /** `send` tells the player to play, `late` if that had waited; `waits`: whether it has yet to load. */
+  constructor(send: (late: boolean) => void, waits: boolean) {
     this.#send = send;
     this.#waits = waits;
   }
@@ -30,7 +30,7 @@ export class HeldPlay {
   /** Asked to play: at once, or once it has loaded. */
   play() {
     if (this.#waits) this.#held = true;
-    else this.#send();
+    else this.#send(false);
   }
 
   /** Asked to pause: nothing to play once it has loaded. */
@@ -65,6 +65,6 @@ export class HeldPlay {
     const held = this.#held;
     this.stop();
     this.#waits = false;
-    if (held) this.#send();
+    if (held) this.#send(true);
   }
 }

@@ -158,3 +158,20 @@ test("buffering after loading isn't a refusal, however long", () => {
   clock.now = 10 * WAIT_MS;
   assert.equal(start.refused(), false);
 });
+
+/** startWatch.ts `told`: "what it waited isn't the player's". */
+test("a Play told late is waited on from then, and one not asked isn't", () => {
+  let now = 0;
+  const start = new StartWatch(() => now);
+  start.heard("Ready");
+  start.told();
+  now += WAIT_MS;
+  assert.equal(start.refused(), false, "nothing was asked");
+  start.play();
+  now += 4000;
+  start.told();
+  now += WAIT_MS - 1;
+  assert.equal(start.refused(), false, "what it waited was counted");
+  now += 1;
+  assert.equal(start.refused(), true);
+});

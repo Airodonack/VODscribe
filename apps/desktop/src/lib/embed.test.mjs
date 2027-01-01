@@ -572,23 +572,26 @@ test("Twitch on a Mac, paused while it loads, isn't played; played again, it is"
 });
 
 /** startWatch.ts: Twitch "says it's ready (or, paused before, idle) and stays so, never playing". */
-for (const [where, create, at] of /** @type {[string, typeof createPlayer, number][]} */ ([
-  ["on a Mac", createOnMac, 0.01],
-  ["on a Mac, its place never said", createOnMac, 0],
-  ["elsewhere", createPlayer, 0.01],
+for (const [where, create, at, told] of /** @type {[string, typeof createPlayer, number, number][]} */ ([
+  ["on a Mac", createOnMac, 0.01, 900],
+  // (heldPlay.ts `LOADS_MS`: the Play goes then.)
+  ["on a Mac, its place never said", createOnMac, 0, 4000],
+  ["elsewhere", createPlayer, 0.01, 0],
 ]))
   test(`Twitch refusing to start ${where}: the bar says Play as soon as the page asks for a press on its own`, async (t) => {
     t.mock.timers.enable({ apis: ["setTimeout"] });
     let now = 1000;
     t.mock.method(performance, "now", () => now);
-    const pass = (/** @type {number} */ ms) => ((now += ms), t.mock.timers.tick(ms));
+    const pass = (/** @type {number} */ ms) => {
+      for (let i = 0; i < ms; i += 100) ((now += 100), t.mock.timers.tick(100));
+    };
     const { made, says } = await twitch(0, true, create);
     says("ready");
     says("Ready");
     const player = await made;
     pass(900);
     says("Ready", at);
-    pass(4000);
+    pass(told + 4900 - 900);
     assert.deepEqual([player.refused?.(), player.playing()], [false, true], "it may still start");
     pass(200);
     assert.deepEqual([player.refused?.(), player.playing()], [true, false]);

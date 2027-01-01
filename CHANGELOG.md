@@ -31,6 +31,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Dragging names a clip that failed. With one among those picked, nothing went out and nothing said why.
   - Quick trims are no longer dropped. An edge grabbed right after another piece was trimmed in the editor was let go of by itself.
   - Dragging a stretch again keeps it. Picked up while another app was still getting its clip, or made a clip with C meanwhile, it could be lost.
+  - Slow Macs give Twitch its time. VODscribe could say to press Play in its player while that was still loading.
   - Edits open when you switch fast. Back at one still opening, its player could stay shut and say it was closed.
   - An edit opens during a search. The window stood still until a long one was done.
   - Renamed clips keep their names. Dragged out or shown in its folder, one still went by its VOD's date, title and range.
