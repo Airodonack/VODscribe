@@ -30,7 +30,7 @@
   import { holds, pressToDrag, type Pressed } from "./pressToDrag";
   import Icon from "./Icon.svelte";
   import { keyOf } from "./keymap";
-  import { formatTime, os } from "./platform";
+  import { formatSpan, formatTime, os } from "./platform";
   import Spinner from "./Spinner.svelte";
   import { edits } from "./edits.svelte";
   import { ffmpeg } from "./ffmpeg.svelte";
@@ -189,8 +189,6 @@
   // copies, so the pills are the bar's own, and deleting one changes no edit.
   const linked = $derived(vod ? edits.forVod(vod.id) : []);
 
-  const span = (start: number, end: number) => `${formatTime(start)}–${formatTime(end)}`;
-
   /** Why a clip couldn't be made (`error`), and what to do. One whose video is
    *  gone says what itself, and clipping the stretch again isn't it (src-tauri
    *  edits.rs `refusal`). */
@@ -257,7 +255,7 @@
       role="option"
       aria-selected={picked}
       data-clip={clip.id}
-      title="{vod ? span(clip.start, clip.end) : formatTime(clip.length ?? 0)} · {describe(clip)}{clip.status !==
+      title="{vod ? formatSpan(clip.start, clip.end) : formatTime(clip.length ?? 0)} · {describe(clip)}{clip.status !==
       'error'
         ? ' · drag it into a video editor or a folder'
         : ''} · double-click to open it in the editor"
