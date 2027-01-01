@@ -790,6 +790,7 @@ fn commands() -> impl Fn(tauri::ipc::Invoke<Rt>) -> bool + Send + Sync + 'static
         footage::vod_frame,
         footage::footage_bytes,
         footage::clear_footage,
+        footage::look_ahead,
         history::set_view,
         history::undo,
         history::redo,

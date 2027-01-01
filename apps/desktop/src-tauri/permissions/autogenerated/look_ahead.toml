@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-look-ahead"
+description = "Enables the look_ahead command without any pre-configured scope."
+commands.allow = ["look_ahead"]
+
+[[permission]]
+identifier = "deny-look-ahead"
+description = "Denies the look_ahead command without any pre-configured scope."
+commands.deny = ["look_ahead"]

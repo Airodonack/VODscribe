@@ -9,7 +9,7 @@ use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{Context, Result, bail};
 use serde::Serialize;
@@ -20,7 +20,7 @@ pub(crate) use vodscribe_core::footage::lost;
 use vodscribe_core::footage::{self, Growing, Source};
 use vodscribe_core::looks::{self, Seen};
 use vodscribe_core::settings::Settings;
-use vodscribe_core::{clips, fetch, gone, mkv, tools};
+use vodscribe_core::{Paths, clips, fetch, gone, mkv, tools};
 use vodscribe_player::timeline::Timeline;
 
 use crate::AppHandle;
@@ -103,6 +103,9 @@ pub(crate) struct Footage {
     /// The VODs whose sections something reads outside the clips' queue
     /// (`using`), once for each: `tidy` leaves theirs.
     using: Mutex<Vec<i64>>,
+    /// The VODs whose sites are being asked about them ahead of a download
+    /// (`look_ahead`), and what stops each.
+    looking: Mutex<Vec<(i64, Arc<AtomicBool>)>>,
     /// Ended (`close`): its threads stop; the tidying waits on `ended`.
     closed: Mutex<bool>,
     ended: Condvar,
@@ -569,6 +572,9 @@ impl Footage {
             if let Some((_, stop)) = &*self.current.lock().unwrap() {
                 stop.store(true, Ordering::Relaxed);
             }
+            for (_, stop) in &*self.looking.lock().unwrap() {
+                stop.store(true, Ordering::Relaxed);
+            }
             waiting.clear();
             self.wake.notify_all();
         }
@@ -582,10 +588,16 @@ impl Footage {
 
     /// Stops fetching VOD `vod_id`'s footage (it's being removed): what's
     /// waiting, and the download under way. A stretch with some of `used` in
-    /// it (seconds of the VOD that other clips still play) carries on. The
-    /// edits with none left to come and one that failed before: their places
+    /// it (seconds of the VOD that other clips still play) carries on; with
+    /// none, its site being asked ahead of a download (`look_ahead`) stops too.
+    /// The edits with none left to come and one that failed before: their places
     /// go, as when their last is over (`over`).
     pub(crate) fn stop_vod(&self, vod_id: i64, used: &[(f64, f64)]) -> Vec<i64> {
+        if used.is_empty() {
+            for (_, stop) in self.looking.lock().unwrap().iter().filter(|(id, _)| *id == vod_id) {
+                stop.store(true, Ordering::Relaxed);
+            }
+        }
         let stopped =
             self.stop(|&(v, from, to)| v == vod_id && !used.iter().any(|&(start, end)| start < to && end > from));
         self.done_with(&self.askers.lock().unwrap(), stopped)
@@ -769,6 +781,111 @@ fn look_up(app: &AppHandle, vod_id: i64, stop: &AtomicBool) -> Result<()> {
     Ok(())
 }
 
+/// Whether what the site said of a VOD, kept at `info`, still serves for
+/// its sections: a file there, not a link, which is never the app's.
+fn is_fresh(info: &std::path::Path) -> bool {
+    let young = |at: SystemTime| at.elapsed().is_ok_and(|age| age < INFO_FOR);
+    std::fs::symlink_metadata(info).is_ok_and(|m| m.is_file() && m.modified().is_ok_and(young))
+}
+
+/// Whether what VOD `id`'s site said of it still serves for its sections: as
+/// kept for them, or else as said when it was added or its sound was
+/// downloaded (`Paths::source_info`), which is kept for them too from then,
+/// as old as it is.
+fn known(paths: &Paths, id: i64) -> bool {
+    let (info, added) = (paths.source_footage_info(id), paths.source_info(id));
+    let keep = || -> std::io::Result<()> {
+        let said = std::fs::metadata(&added)?.modified()?;
+        let part = beside(paths);
+        vodscribe_core::fresh::copy(&added, &part)?;
+        std::fs::File::options().write(true).open(&part)?.set_modified(said)?;
+        std::fs::rename(&part, &info)
+    };
+    is_fresh(&info) || (is_fresh(&added) && keep().is_ok())
+}
+
+/// Where what a site said is written before it's put in its place, so a
+/// download never reads half of it.
+fn beside(paths: &Paths) -> PathBuf {
+    let nanos = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_nanos();
+    paths.temp_probe(nanos)
+}
+
+/// Asks VOD `id`'s site about it (yt-dlp takes seconds) once Play is
+/// pressed, while the note on whose videos to download is still being read,
+/// so its video begins to come in as soon as that's answered: `ensure_as`
+/// finds the answer, or waits for the one under way. For a VOD from a site
+/// without its own player, whose video isn't here or coming; nothing for any
+/// other, or when what its site said is known already (`known`). A failure
+/// is kept quiet, as the download asks again and says why.
+#[tauri::command]
+pub(crate) async fn look_ahead(app: AppHandle, id: i64) {
+    let _ = tauri::async_runtime::spawn_blocking(move || {
+        if let Err(e) = look(&app, id)
+            && cfg!(debug_assertions)
+            && !vodscribe_core::is_canceled(&e)
+        {
+            eprintln!("VOD {id}: its site asked ahead: {e:#}");
+        }
+    })
+    .await;
+}
+
+/// `look_ahead`'s place (`Footage::looking`), left when it ends, however it
+/// ends.
+struct Looking<'a>(&'a Footage, Arc<AtomicBool>);
+
+impl<'a> Looking<'a> {
+    /// None when VOD `id`'s site is being asked already. Another's goes on
+    /// beside it: a download may be waiting for that.
+    fn claim(footage: &'a Footage, id: i64) -> Option<Self> {
+        let mut looking = footage.looking.lock().unwrap();
+        if looking.iter().any(|(other, _)| *other == id) {
+            return None;
+        }
+        let stop = Arc::new(AtomicBool::new(false));
+        looking.push((id, stop.clone()));
+        Some(Looking(footage, stop))
+    }
+}
+
+impl Drop for Looking<'_> {
+    fn drop(&mut self) {
+        self.0.looking.lock().unwrap().retain(|(_, stop)| !Arc::ptr_eq(stop, &self.1));
+    }
+}
+
+fn look(app: &AppHandle, id: i64) -> Result<()> {
+    let state = app.state::<AppState>();
+    let paths = &state.paths;
+    let vod = {
+        let db = state.db.lock().unwrap();
+        let Some(vod) = db.vod(id)?.filter(|v| {
+            v.listed && !v.media && v.source_path.is_none() && vodscribe_core::pipeline::keeps_video(&v.info.platform)
+        }) else {
+            return Ok(());
+        };
+        if state.videos.wanted(id) || known(paths, id) {
+            return Ok(());
+        }
+        vod
+    };
+    let Some(looking) = Looking::claim(&state.footage, id) else { return Ok(()) };
+    let yt_dlp = tools::find_yt_dlp(&paths.bin()).context(fetch::NO_YT_DLP)?;
+    std::fs::create_dir_all(paths.work())?;
+    let part = beside(paths);
+    let asked = fetch::probe(&yt_dlp, &vod.info.url, &part, &looking.1).and_then(|_| {
+        // Into place only while the VOD's still there: its removal deletes it.
+        let db = state.db.lock().unwrap();
+        if db.vod(id)?.is_some_and(|v| v.listed) {
+            std::fs::rename(&part, paths.source_footage_info(id))?;
+        }
+        Ok(())
+    });
+    let _ = std::fs::remove_file(&part);
+    asked
+}
+
 /// Makes sure the footage of `start`..`end` of VOD `vod_id` is here,
 /// downloading a section (`footage::section`) of it if not, telling
 /// `progress` how far the download is (0 to 1).
@@ -826,21 +943,25 @@ pub(crate) fn ensure_as(
     if footage::find(&state.db.lock().unwrap(), &dir(app), vod_id, start, end)?.is_some() {
         return Ok(false);
     }
-    // Behind another download (the queue's, for an edit playing), stoppable.
+    // After its site has answered, if it's being asked about already
+    // (`look_ahead`): waited for here, as others download meanwhile. Then
+    // behind another download (the queue's, for an edit playing). Stoppable.
+    let asked = || state.footage.looking.lock().unwrap().iter().any(|(id, _)| *id == vod_id);
     let _one = loop {
-        match state.footage.fetching.try_lock() {
-            Ok(one) => break one,
-            Err(std::sync::TryLockError::Poisoned(e)) => break e.into_inner(),
-            Err(std::sync::TryLockError::WouldBlock) if stop.load(Ordering::Relaxed) => {
-                return Err(vodscribe_core::Canceled.into());
+        if !asked() {
+            match state.footage.fetching.try_lock() {
+                Ok(one) => break one,
+                Err(std::sync::TryLockError::Poisoned(e)) => break e.into_inner(),
+                Err(std::sync::TryLockError::WouldBlock) => {}
             }
-            Err(std::sync::TryLockError::WouldBlock)
-                if once_in && state.footage.coming(vod_id, start, end).is_some() =>
-            {
+            if once_in && state.footage.coming(vod_id, start, end).is_some() {
                 return Ok(false);
             }
-            Err(std::sync::TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(100)),
         }
+        if stop.load(Ordering::Relaxed) {
+            return Err(vodscribe_core::Canceled.into());
+        }
+        std::thread::sleep(Duration::from_millis(100));
     };
     let vod = {
         let db = state.db.lock().unwrap();
@@ -862,15 +983,12 @@ pub(crate) fn ensure_as(
     std::fs::create_dir_all(&work)?;
     let prefix = format!("footage-{name}");
     // What the site says of the VOD, asked once for a while rather than for
-    // each section (a VOD playing asks for one every two minutes): kept
-    // beside, outside this section's files. A download it no longer
-    // serves asks again (`download_or_reprobe`), and so does a link there,
-    // which is never the app's.
+    // each section (an edit can need many): kept beside, outside this
+    // section's files. A download it no longer serves asks again
+    // (`download_or_reprobe`), and so does a link there, which is never the
+    // app's (`is_fresh`).
     let info = paths.source_footage_info(vod_id);
-    let fresh = std::fs::symlink_metadata(&info).is_ok_and(|m| {
-        let young = |at: std::time::SystemTime| at.elapsed().is_ok_and(|age| age < INFO_FOR);
-        m.is_file() && m.modified().is_ok_and(young)
-    });
+    let fresh = known(paths, vod_id);
     let selector =
         selector.map_or_else(|| clips::selector(Settings::load(&paths.settings()).video_height()), str::to_string);
     let wanted = fetch::Wanted::Section {
@@ -979,6 +1097,7 @@ pub(crate) fn ensure_as(
     // Failed (not stopped), the next asks the site afresh.
     if result.as_ref().is_err_and(|e| !vodscribe_core::is_canceled(e)) {
         let _ = std::fs::remove_file(&info);
+        let _ = std::fs::remove_file(paths.source_info(vod_id));
     }
     // Whatever was downloaded goes, done or not; unless the app is
     // quitting, which stopped it: left as after a crash, for the next start

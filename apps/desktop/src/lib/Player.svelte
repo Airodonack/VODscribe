@@ -91,8 +91,11 @@
   let askingDownload = $state(false);
   function playByDownloading() {
     if (downloading !== undefined) return;
-    if (noteHidden()) startDownload();
-    else askingDownload = true;
+    if (noteHidden()) return void startDownload();
+    askingDownload = true;
+    // Its site is asked about it while the note is read, which takes seconds,
+    // so the video begins to come in once it's answered. Nothing is downloaded.
+    if (!DEMO) void api.lookAhead(vod.id).catch(() => {});
   }
   function answerDownload(yes: boolean, hide: boolean) {
     askingDownload = false;

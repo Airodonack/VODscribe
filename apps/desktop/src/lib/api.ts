@@ -930,6 +930,8 @@ export const api = {
   footageBytes: () => invoke<number>("footage_bytes"),
   /** Deletes the video fetched from sites, but what edits use. */
   clearFootage: () => invoke<void>("clear_footage"),
+  /** Asks VOD `id`'s site about it before its download is agreed to, so its video comes sooner (footage.rs `look_ahead`). */
+  lookAhead: (id: number) => invoke<void>("look_ahead", { id }),
   playerPlay: () => invoke<PlayerStatus>("player_play"),
   playerPause: () => invoke<PlayerStatus>("player_pause"),
   playerSeek: (time: number, play: boolean) => invoke<PlayerStatus>("player_seek", { time, play }),

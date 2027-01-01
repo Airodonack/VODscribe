@@ -89,6 +89,7 @@ permissions = [
   "allow-vod-frame",
   "allow-footage-bytes",
   "allow-clear-footage",
+  "allow-look-ahead",
   "allow-set-view",
   "allow-undo",
   "allow-redo",

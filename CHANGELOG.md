@@ -5,6 +5,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
 ## 0.7.5 (unreleased)
 
 - Sound-only VODs play in VODscribe's player. A podcast from a site without its own player plays as it comes in, and in the same player once kept.
+- Other sites' videos start sooner. What the site said when you added the VOD is used again, or it's asked while you read the note about downloading.
 - Twitch's muted parts are marked. The timeline draws slanted lines over them, as what's downloaded once they're muted is silent there.
 - The timeline's thumbnail follows slow pointers. Zoomed in, it shows the exact frame under one that moves slowly, not only once it rests.
 - Clips resize by their edges. Drag an edge of a clip's pill, or of a clip in an edit's timeline, without opening it.

@@ -3,7 +3,8 @@
 //! takes and deletes at once (`footage_bytes`, `clear_footage`), the
 //! queue's word to the page on each fetch, a fetch stopped by a removal, a
 //! clip waiting behind one, what the start fetches again, a VOD's frame
-//! from its footage (`vod_frame`), and a video on a drive that doesn't answer.
+//! from its footage (`vod_frame`), a video on a drive that doesn't answer,
+//! and a site asked about a VOD ahead of its download (`look_ahead`).
 //!
 //! A section's last use is the file's own date, which the app's tidying
 //! reads against the system clock (core footage.rs `tidy`), so a test sets
@@ -36,7 +37,7 @@ use serde_json::{Value, json};
 use vodscribe_core::db::{ClipStatus, Vod};
 use vodscribe_core::testkit::library::beside;
 use vodscribe_core::testkit::tools::{At, hold_at};
-use vodscribe_core::testkit::{Gate, Media, Reply, Theirs, eventually};
+use vodscribe_core::testkit::{Gate, Media, Reply, Theirs, eventually, yt_dlp};
 
 use crate::testkit::{Folder, TestApp};
 
@@ -1355,4 +1356,185 @@ fn a_stretch_let_go_of_isnt_asked_for_partway() {
     assert!(footage.ask(&db, vec![stretch], 7), "asked for anew");
     assert_eq!(footage.waiting.lock().unwrap().len(), 1);
     assert_eq!(footage.askers.lock().unwrap().len(), 1);
+}
+
+/// Ten minutes of a VOD from a site without its own player.
+fn a_talk(app: &TestApp, id: &str) -> Vod {
+    app.add_site_vod("peertube", id, "A talk", 600.0)
+}
+
+/// Play pressed on VOD `id`, the note before its download still open, on a
+/// thread of its own: its site asked ahead.
+fn asks_ahead(app: &TestApp, id: i64) -> std::thread::JoinHandle<()> {
+    let handle = app.handle().clone();
+    std::thread::spawn(move || tauri::async_runtime::block_on(look_ahead(handle, id)))
+}
+
+/// Waits till VOD `id`'s video is kept.
+fn kept(app: &TestApp, id: i64) {
+    eventually("its video kept", || app.db().vod(id).unwrap().unwrap().media);
+}
+
+/// What VOD `vod`'s site said of it as it was added, `age` ago
+/// (`Paths::source_info`).
+fn said_when_added(app: &TestApp, vod: &Vod, age: Duration) {
+    let info = app.paths().source_info(vod.id);
+    let said = yt_dlp::details("peertube", &vod.info.platform_id, &vod.info.url, "A talk", 600.0);
+    std::fs::create_dir_all(app.paths().work()).unwrap();
+    std::fs::write(&info, said.to_string()).unwrap();
+    std::fs::File::options().write(true).open(&info).unwrap().set_modified(SystemTime::now() - age).unwrap();
+}
+
+/// A VOD just added, played: its download begins with what its site said
+/// when it was added, asking nothing again (footage.rs `known`: "or else as
+/// said when it was added"). Here any look-up would never be answered.
+#[test]
+fn a_vod_just_added_downloads_without_asking_its_site_again() {
+    let app = TestApp::new();
+    let vod = a_talk(&app, "talk-1");
+    said_when_added(&app, &vod, Duration::from_secs(60));
+    app.yt_dlp.holds_details(&Gate::new());
+    app.invoke("look_ahead", json!({ "id": vod.id })).unwrap();
+    app.invoke("keep_video", json!({ "id": vod.id })).unwrap();
+    kept(&app, vod.id);
+}
+
+/// What its site said when it was added serves for as long as it would kept
+/// for its sections, from when it was said, not from when it's first used
+/// (footage.rs `known`: "as old as it is"; `INFO_FOR`: twenty minutes).
+#[test]
+fn what_a_site_said_when_a_vod_was_added_gets_old() {
+    let app = TestApp::new();
+    let (recent, old) = (a_talk(&app, "talk-1"), a_talk(&app, "talk-2"));
+    said_when_added(&app, &recent, Duration::from_secs(15 * 60));
+    said_when_added(&app, &old, Duration::from_secs(25 * 60));
+    let age = |vod: &Vod| {
+        app.invoke("look_ahead", json!({ "id": vod.id })).unwrap();
+        let info = app.paths().source_footage_info(vod.id);
+        std::fs::metadata(info).unwrap().modified().unwrap().elapsed().unwrap_or_default()
+    };
+    assert!(age(&recent) >= Duration::from_secs(14 * 60), "as old as when it was said");
+    assert!(age(&old) < Duration::from_secs(10 * 60), "asked anew");
+}
+
+/// A download its site refuses drops what it said, so the next asks afresh:
+/// what it said when the VOD was added too, or it would be used again
+/// (footage.rs `ensure_as`: "Failed (not stopped), the next asks the site
+/// afresh").
+#[test]
+fn a_download_that_fails_drops_what_the_site_said_when_the_vod_was_added() {
+    let app = TestApp::new();
+    let vod = a_talk(&app, "talk-1");
+    said_when_added(&app, &vod, Duration::from_secs(60));
+    app.yt_dlp.refuses(&vod.info.url);
+    let no = AtomicBool::new(false);
+    ensure(app.handle(), vod.id, 0.0, 10.0, &no, &|_| {}).unwrap_err();
+    assert!(!app.paths().source_info(vod.id).exists());
+    assert!(!app.paths().source_footage_info(vod.id).exists());
+}
+
+/// Play pressed on a VOD from a site without its own player asks its site
+/// about it while the note before the download is read, so once that's
+/// answered the download begins at once, asking nothing again (footage.rs
+/// `look_ahead`: "`ensure_as` finds the answer"): here any look-up after the
+/// first would never be answered.
+#[test]
+fn a_site_asked_while_the_note_is_read_is_not_asked_again_by_the_download() {
+    let app = TestApp::new();
+    let vod = a_talk(&app, "talk-1");
+    app.invoke("look_ahead", json!({ "id": vod.id })).unwrap();
+    assert!(app.paths().source_footage_info(vod.id).is_file());
+    app.yt_dlp.holds_details(&Gate::new());
+    app.invoke("keep_video", json!({ "id": vod.id })).unwrap();
+    kept(&app, vod.id);
+}
+
+/// The note answered while the site is still being asked: the download waits
+/// for that answer rather than asking a second time (footage.rs
+/// `look_ahead`: "or waits for the one under way"), and other footage
+/// downloads meanwhile (`ensure_as`: "waited for here, as others download
+/// meanwhile").
+#[test]
+fn a_download_waits_for_a_look_up_under_way_and_holds_up_no_other() {
+    let app = TestApp::new();
+    let (vod, other) = (a_talk(&app, "talk-1"), a_site_vod(&app));
+    let asking = Gate::new();
+    app.yt_dlp.holds_details(&asking);
+    let asked = asks_ahead(&app, vod.id);
+    asking.reached();
+    app.yt_dlp.holds_details(&Gate::opened());
+    app.invoke("keep_video", json!({ "id": vod.id })).unwrap();
+    let no = AtomicBool::new(false);
+    ensure(app.handle(), other.id, 0.0, 10.0, &no, &|_| {}).unwrap();
+    assert!(!app.db().vod(vod.id).unwrap().unwrap().media, "it waits");
+    // Any look-up from here on would never be answered.
+    app.yt_dlp.holds_details(&Gate::new());
+    asking.open();
+    asked.join().unwrap();
+    kept(&app, vod.id);
+}
+
+/// Another VOD's site asked meanwhile stops no look-up under way: a download
+/// may be waiting for it (footage.rs `Looking::claim`).
+#[test]
+fn another_vods_look_up_leaves_the_one_under_way_to_its_download() {
+    let app = TestApp::new();
+    let (first, second) = (a_talk(&app, "talk-1"), a_talk(&app, "talk-2"));
+    let asking = Gate::new();
+    app.yt_dlp.holds_details(&asking);
+    let asked = asks_ahead(&app, first.id);
+    asking.reached();
+    app.invoke("keep_video", json!({ "id": first.id })).unwrap();
+    app.yt_dlp.holds_details(&Gate::opened());
+    app.invoke("look_ahead", json!({ "id": second.id })).unwrap();
+    assert!(app.paths().source_footage_info(second.id).is_file());
+    // A second look-up for the first would never be answered.
+    app.yt_dlp.holds_details(&Gate::new());
+    asking.open();
+    asked.join().unwrap();
+    kept(&app, first.id);
+}
+
+/// A VOD removed while its site is asked stops that, and nothing of it is
+/// left (footage.rs `Footage::stop_vod`: "its site being asked ahead of a
+/// download (`look_ahead`) stops too").
+#[test]
+fn a_vod_removed_while_its_site_is_asked_leaves_nothing_of_it() {
+    let app = TestApp::new();
+    let vod = a_talk(&app, "talk-1");
+    let asking = Gate::new();
+    app.yt_dlp.holds_details(&asking);
+    let asked = asks_ahead(&app, vod.id);
+    asking.reached();
+    app.state().footage.stop_vod(vod.id, &[]);
+    asked.join().unwrap();
+    assert!(!app.paths().source_footage_info(vod.id).exists());
+    let left = std::fs::read_dir(app.paths().work()).unwrap().flatten();
+    assert_eq!(left.filter(|e| e.file_name().to_string_lossy().starts_with("probe-")).count(), 0);
+}
+
+/// A VOD that plays in its site's own player isn't asked about, nor one
+/// whose video is here or on its way (footage.rs `look_ahead`: "For a VOD
+/// from a site without its own player, whose video isn't here or coming;
+/// nothing for any other").
+#[test]
+fn only_a_vod_to_play_by_downloading_has_its_site_asked() {
+    let app = TestApp::new();
+    let embedded = a_site_vod(&app);
+    let here = a_talk(&app, "talk-1");
+    app.invoke("keep_video", json!({ "id": here.id })).unwrap();
+    kept(&app, here.id);
+    let coming = a_talk(&app, "talk-2");
+    let halfway = Gate::new();
+    app.yt_dlp.holds(&halfway);
+    app.invoke("keep_video", json!({ "id": coming.id })).unwrap();
+    halfway.reached();
+    for vod in [embedded.id, here.id, coming.id] {
+        let info = app.paths().source_footage_info(vod);
+        let _ = std::fs::remove_file(&info);
+        app.invoke("look_ahead", json!({ "id": vod })).unwrap();
+        assert!(!info.exists());
+    }
+    halfway.open();
+    kept(&app, coming.id);
 }
