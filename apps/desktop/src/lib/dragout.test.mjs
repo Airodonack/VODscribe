@@ -972,6 +972,34 @@ test("the same clips pulled out again but let go before that drag began: the fir
   assert.deepEqual(fake.deleted, [3, 4]);
 });
 
+// dragout.ts `inUse`: "The clips carried, from when they're made for it".
+test("the same clips picked up again, still inside the window as the first drag ends: kept for the second", async () => {
+  const ended = { delivered: true, failed: null, finished_only: false, receiver: null };
+  // Theirs in before the first drag ends, or asked for and given just after it.
+  for (const late of [false, true]) {
+    reset();
+    const first = carriedSet(true, async () => pair());
+    move(120, 120);
+    move(0, 300);
+    await first;
+    /** @type {(list: unknown[]) => void} */
+    let given = () => {};
+    const second = carriedSet(true, () => (late ? new Promise((r) => (given = r)) : Promise.resolve(pair())));
+    move(120, 120);
+    await tick();
+    fake.ended(ended, fake.numbers[0]);
+    given(pair());
+    await tick();
+    assert.deepEqual(fake.deleted, [], "forgotten as the first ended, while the second carries them");
+    move(0, 300);
+    await second;
+    assert.deepEqual(fake.dragged.at(-1), [3, 4]);
+    fake.ended(ended, fake.numbers[1]);
+    await tick();
+    assert.deepEqual(fake.deleted, [3, 4], "not forgotten once the last was over");
+  }
+});
+
 test("a clip kept in the clip bar while its drag out is still being handed over stays", async () => {
   reset();
   const done = carriedSet(true, async () => pair());

@@ -70,10 +70,35 @@ let out = false;
  *  given any drag out (an edit's too), so each hears its own end. */
 let drags = 0;
 let numbered = 0;
-// The clips in drags out whose end is still to come, each with how many: the
-// same stretch pulled out again meanwhile is the same clip, forgotten only
-// once the last of them is over.
-const handing = new Map<number, number>();
+// The clips carried, from when they're made for it, and those in drags out
+// whose end is still to come, each with how many have it: the same stretch
+// picked up again meanwhile is the same clip, forgotten only once the last of
+// them is over.
+const inUse = new Map<number, number>();
+/** What carries wait for: clips one of them has (`inUse`) once they're in. */
+const coming = new Set<Promise<Clip[]>>();
+
+/** The clips `files` makes for a carry, held for it from when they're in
+ *  till it lets go of them (`release`). */
+function heldOnceIn(files: () => Promise<Clip[]>): Promise<Clip[]> {
+  const made = files().then((list) => {
+    for (const c of list) inUse.set(c.id, (inUse.get(c.id) ?? 0) + 1);
+    return list;
+  });
+  coming.add(made);
+  const over = () => coming.delete(made);
+  made.then(over, over);
+  return made;
+}
+
+/** A carry, or the drag out it became, is over: its clips `list` are no longer held for it. */
+function release(list: Clip[]) {
+  for (const c of list) {
+    const left = (inUse.get(c.id) ?? 1) - 1;
+    if (left > 0) inUse.set(c.id, left);
+    else inUse.delete(c.id);
+  }
+}
 export const draggingOut = () => out;
 
 /** Whether `paths` are just the clips being dragged out: their files, or
@@ -102,13 +127,14 @@ const beforeMade = () => api.dragBeforeMade().catch(() => false);
  *  bar): its making stopped, and its file deleted unless it was handed out. */
 export function forgetHidden(clip: Clip | null | undefined) {
   if (!clip) return;
-  // One asked for meanwhile (C, say) may be this one, its answer to come.
-  const coming = clips.coming();
-  if (coming) return void coming.then(() => forgetHidden(clip));
+  // One asked for meanwhile (C, or its stretch picked up again) may be this
+  // one, its answer to come.
+  const asked = clips.coming();
+  if (asked || coming.size) return void Promise.allSettled([asked, ...coming]).then(() => forgetHidden(clip));
   // As it is now: kept in the clip bar meanwhile (C, or a drop there), or
-  // in a drag out still being handed over (`handing`), it stays.
+  // carried or still being handed over (`inUse`), it stays.
   const now = clips.list.find((c) => c.id === clip.id) ?? clip;
-  if (!now.shown && !handing.has(now.id)) api.deleteClip(now.id).catch((e) => console.error("forget dragged clip", e));
+  if (!now.shown && !inUse.has(now.id)) api.deleteClip(now.id).catch((e) => console.error("forget dragged clip", e));
 }
 
 /** Puts `clip`, made only to be dragged out, in its clip bar (a pill), to be
@@ -144,15 +170,15 @@ export function making(count: number): string {
 /**
  * Starts the system drag of the files of clips `list` (one, or several in
  * one drag), made or (`beforeMade`) being made, showing `image` (a PNG) if
- * given; while `held()`, the button is still down. True if the drag was
- * asked for (then its end, "drag-ended", forgets a clip made only for it);
- * false if the button was let go first, when nothing is asked and the clips
+ * given; while `down()`, the button is still down. True if the drag was
+ * asked for (then its end, "drag-ended", lets go of the clips (`release`) and
+ * forgets one made only for it); false if the button was let go first, when nothing is asked and the clips
  * are the caller's to forget.
  */
 async function dragOut(
   list: Clip[],
   image?: Uint8Array,
-  held: () => boolean = () => true,
+  down: () => boolean = () => true,
   vodId?: number,
 ): Promise<boolean> {
   if (!list.length || list.some((c) => c.status === "error")) return false;
@@ -177,11 +203,7 @@ async function dragOut(
   const over = (end?: DragEnded) => {
     if ((end && end.drag !== mine) || ended) return;
     ended = true;
-    for (const c of list) {
-      const left = (handing.get(c.id) ?? 1) - 1;
-      if (left > 0) handing.set(c.id, left);
-      else handing.delete(c.id);
-    }
+    release(list);
     stop?.();
     stopLetGo?.();
     stopMaking?.();
@@ -224,7 +246,7 @@ async function dragOut(
   // Let go while that was set up (the release was already on its way when
   // the edge was crossed): a drag begun now, with no button down, would
   // never end. Nothing begun; undone as if never asked.
-  if (!held()) {
+  if (!down()) {
     stop?.();
     stopLetGo?.();
     stopMaking?.();
@@ -232,7 +254,6 @@ async function dragOut(
     if (mine === drags) out = false;
     return false;
   }
-  for (const c of list) handing.set(c.id, (handing.get(c.id) ?? 0) + 1);
   performance.mark("drag-start");
   const began = await api
     .dragClips(
@@ -786,11 +807,15 @@ function carryWith(p: Payload): Promise<void> {
     let leaving = false;
     // Made ahead for the system's drag, where its footage is here, rather
     // than once it's out of the window.
-    let early = p.early && p.files ? p.files() : null;
-    const forgetAll = (made: Promise<Clip[]> | null) => made?.then((list) => list.forEach(forgetHidden));
+    const { files } = p;
+    let early = p.early && files ? heldOnceIn(files) : null;
+    const forgetAll = (list: Clip[]) => {
+      release(list);
+      list.forEach(forgetHidden);
+    };
     const finish = () => {
       // Made ahead for a drag out that didn't come: they go.
-      forgetAll(early);
+      void early?.then(forgetAll);
       early = null;
       window.removeEventListener("pointermove", onMove, true);
       window.removeEventListener("pointerup", onUp, true);
@@ -839,7 +864,8 @@ function carryWith(p: Payload): Promise<void> {
       const ahead = early;
       early = null;
       finish();
-      if (!p.put(takerAt(p, e.clientX, e.clientY), ahead)) forgetAll(ahead);
+      const kept = p.put(takerAt(p, e.clientX, e.clientY), ahead);
+      void ahead?.then(kept ? release : forgetAll);
     };
     const onCancel = () => letGo();
     const onKey = (e: KeyboardEvent) => {
@@ -869,7 +895,7 @@ function carryWith(p: Payload): Promise<void> {
       leaving = true;
       const ahead = early;
       early = null;
-      if (!p.files) return finish();
+      if (!files) return finish();
       // From here to "drag-start" is what's waited at the edge (tests time it).
       performance.mark("carry-out");
       clips.overBar = false;
@@ -878,7 +904,7 @@ function carryWith(p: Payload): Promise<void> {
       let dragged = false;
       const promised = beforeMade();
       try {
-        made = await (ahead ?? p.files());
+        made = await (ahead ?? heldOnceIn(files));
         const waits = !(await promised);
         const ready: Clip[] = [];
         for (const clip of made) {
@@ -903,7 +929,7 @@ function carryWith(p: Payload): Promise<void> {
         finish();
         // Let go before their files were ready, or before the drag began:
         // the clips made only for the drag go (dragOut forgets them, after one).
-        if (!dragged) made.forEach(forgetHidden);
+        if (!dragged) forgetAll(made);
       }
     };
     window.addEventListener("pointermove", onMove, true);
