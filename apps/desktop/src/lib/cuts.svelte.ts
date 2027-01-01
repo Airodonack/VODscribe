@@ -280,7 +280,7 @@ class Cuts {
     if (!this.all.some((m) => m.id === mark.id)) this.all = this.#sorted([...this.all, mark]);
   }
 
-  /** The cuts asked for and not made yet, by document and frame. */
+  /** The marks asked for and not made yet, by document, kind and frame. */
   #adding = new Set<string>();
 
   /** Puts a mark on the frame showing at `time` (selected, if `select`), or takes away the one there. */
@@ -293,7 +293,7 @@ class Cuts {
     const start = this.#placed(time, fps);
     // B pressed again before the cut it asked for is made: that one cut, not
     // a second on the same frame (nothing in the app's store keeps them apart).
-    const key = `${docKey(doc)}@${start}`;
+    const key = `${docKey(doc)} cut@${start}`;
     if (this.#adding.has(key)) return;
     this.#adding.add(key);
     try {
@@ -317,6 +317,10 @@ class Cuts {
     const start = this.#placed(time, fps);
     // One of its kind on that frame already: that one's title instead.
     const there = this.all.find((m) => m.kind === kind && Math.abs(m.start - start) < 0.5 / fps);
+    // Pressed again before the one it asked for is made: that one (`toggle`).
+    const key = `${docKey(doc)} ${kind}@${start}`;
+    if (this.#adding.has(key)) return;
+    this.#adding.add(key);
     try {
       const mark = there ?? (await this.#addTo(doc, start, kind));
       if (!this.#showing(doc)) return;
@@ -330,6 +334,8 @@ class Cuts {
       this.error = null;
     } catch (e) {
       this.error = String(e);
+    } finally {
+      this.#adding.delete(key);
     }
   }
 

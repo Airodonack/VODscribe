@@ -9,6 +9,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - A VOD you add is selected. It opened, but Ctrl+click (⌘-click) on others could leave it out of what Remove takes.
   - The frame counter runs while stepping. It stood still until you let go of , or . held down.
   - Stepping goes on from the playhead. With a chapter or highlight clicked and played on from, , and . jumped back to it and moved it.
+  - Pressing M twice makes one highlight. Pressed quickly, M or N made two on the same frame.
   - The piece you click is picked. On an edit's timeline, Ctrl+X (⌘X) still asked you to select something, and Delete could take the piece before it.
   - Links to removed VODs turn gray. In an edit, clicking one closed the edit, and one VOD could have several.
   - No wrong picture as VODs open. On a slow computer, the very first frame could flash before the one where you left off.

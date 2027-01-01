@@ -147,6 +147,23 @@ test("B pressed again before the first cut is made makes one cut, not two on one
   assert.equal(cuts.list.length, 1);
 });
 
+// cuts.svelte.ts `#adding`.
+test("M or N pressed again before the mark is made makes one of each, its title open", async () => {
+  await fresh("vod");
+  hold();
+  const pressed = [cuts.add("highlight", 3, 30), cuts.add("highlight", 3, 30), cuts.add("chapter", 3, 30)];
+  release();
+  await Promise.all(pressed);
+  assert.deepEqual(cuts.all.map((m) => m.kind).sort(), ["chapter", "highlight"]);
+  // The frame is free again: with its highlight gone, M makes another.
+  const highlight = cuts.highlights[0];
+  cuts.remove(highlight.id);
+  await cuts.add("highlight", 3, 30);
+  assert.equal(cuts.highlights.length, 1);
+  assert.equal(cuts.editing, cuts.highlights[0].id);
+  cuts.dropText();
+});
+
 test("a piece's edge dragged is the selection, that edge selected, and nothing else", async () => {
   await fresh("edit");
   cuts.selected = 9;
