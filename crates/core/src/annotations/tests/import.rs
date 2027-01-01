@@ -268,6 +268,22 @@ fn an_imported_mark_the_user_changed_is_not_imported_again() {
     assert_eq!(find("Middle").detail.source, SOURCE);
 }
 
+/// A published VODscription and its version come in together or not at all (annotations.rs `import_published`: "kept
+/// in the same transaction"): with the version not kept, nothing is imported.
+#[test]
+fn a_published_vodscription_comes_in_with_its_version_or_not_at_all() {
+    let db = library();
+    let (vod, _) = db.add_vod(&crate::edits::tests::info("abcdefghijk")).unwrap();
+    let stop = "CREATE TRIGGER stop BEFORE UPDATE OF annotations_imported ON vods BEGIN SELECT RAISE(ABORT, 'no'); END";
+    db.conn.execute_batch(stop).unwrap();
+    db.import_published(&file("youtube", "abcdefghijk"), Some("\"v1\"")).unwrap_err();
+    assert_eq!((marks_of(&db, vod.id).len(), db.lines(vod.id).unwrap().len()), (0, 0));
+    db.conn.execute_batch("DROP TRIGGER stop").unwrap();
+    db.import_published(&file("youtube", "abcdefghijk"), Some("\"v1\"")).unwrap();
+    assert_eq!(marks_of(&db, vod.id).len(), 3);
+    assert_eq!(db.annotations_candidates().unwrap()[0].imported.as_deref(), Some("\"v1\""));
+}
+
 /// VOD `vod_id`'s highlight, moved to `to`: its start and end then.
 fn highlight_moved(db: &Db, vod_id: i64, to: f64) -> (f64, Option<f64>) {
     let highlight = || db.marks(vod_id).unwrap().into_iter().find(|m| m.kind == "highlight").unwrap();

@@ -38,15 +38,16 @@ pub(crate) async fn import_annotations_file(app: AppHandle, path: String) -> Cmd
     import(app, annotations, chat, None).await
 }
 
-/// Imports `annotations` (see `import_annotations`); with `onto`, only while
-/// that VOD is still in the library, checked under the same lock as the
-/// import: one taken out while its file was on its way stays out. Without,
-/// one removed is added back as by its link (`vods::add_with`).
+/// Imports `annotations` (see `import_annotations`); with `onto`, those the
+/// file host publishes for that VOD, and their version, only while the VOD is
+/// still in the library, checked under the same lock as the import: one taken
+/// out while its file was on its way stays out. Without, one removed is added
+/// back as by its link (`vods::add_with`).
 async fn import(
     app: AppHandle,
     annotations: annotations::Annotations,
     chat: Option<Vec<ChatMessage>>,
-    onto: Option<i64>,
+    onto: Option<(i64, Option<String>)>,
 ) -> CmdResult<Imported> {
     let task_app = app.clone();
     let brings_chat = chat.is_some();
@@ -66,12 +67,12 @@ async fn import(
                     Ok(forget_marks(db.import_annotations(&annotations, chat.as_deref())?))
                 })?
             }
-            Some(id) => {
+            Some((id, version)) => {
                 let db = state.db.lock().unwrap();
                 if !db.vod(id)?.is_some_and(|vod| vod.listed) {
                     anyhow::bail!("That VOD is gone.");
                 }
-                forget_marks(db.import_annotations(&annotations, chat.as_deref())?)
+                forget_marks(db.import_published(&annotations, version.as_deref())?)
             }
         };
         // A transcription that failed kept its audio for Retry, which the
@@ -334,12 +335,7 @@ pub(crate) async fn fetch_annotations(app: AppHandle, vod_id: i64) -> CmdResult<
     .await
     .map_err(err)?
     .map_err(err)?;
-    let imported = import(app.clone(), annotations, None, Some(vod_id)).await?;
-    let state = app.state::<AppState>();
-    let db = state.db.lock().unwrap();
-    db.set_annotations_imported(vod_id, version.as_deref()).map_err(err)?;
-    emit_vod(&app, &db, vod_id)?;
-    Ok(imported)
+    import(app, annotations, None, Some((vod_id, version))).await
 }
 
 /// The server the page asks for the cast's pictures when the app is pointed

@@ -372,6 +372,25 @@ fn a_vodscription_fetched_is_the_latest_the_vod_has() {
     assert_eq!(offer(&app)["available"], "available");
 }
 
+/// core annotations.rs `import_published` ("an app stopped between the two would offer what the VOD has already"): what
+/// Use brings in is in the library together with its version, so the VOD has the latest from the moment it's there.
+#[test]
+fn a_vodscription_comes_in_together_with_its_version() {
+    let app = TestApp::new();
+    let vod = app.add_site_vod("youtube", "a1latest002", "A stream", 60.0);
+    published(&app, &vodscription("a1latest002", "Middle"), "\"v1\"");
+    let other = Db::open(&app.paths().db()).unwrap();
+    // The import goes no further than its marks.
+    let state = app.state();
+    let history = state.history.held();
+    let using = use_of(&app, vod.id);
+    eventually("the imported marks are in", || other.marks(vod.id).unwrap().len() == 2);
+    let offer = other.annotations_offer(vod.id);
+    drop(history);
+    using.join().unwrap();
+    assert!(offer.unwrap().up_to_date, "stopped here, the app would offer it again");
+}
+
 /// app annotations.rs `fetch_annotations` ("Taken down from the file host since they were found, they're
 /// offered no more"): Use says it isn't there, and the VOD's gift goes; a file host that fails leaves it.
 #[test]

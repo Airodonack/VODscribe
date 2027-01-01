@@ -757,6 +757,24 @@ impl Db {
     /// is added first). Returns the VOD, and whether it's new to the library,
     /// as `add_vod` says it: one removed with its video and added back is.
     pub fn import_annotations(&self, annotations: &Annotations, chat: Option<&[ChatMessage]>) -> Result<(Vod, bool)> {
+        self.import_with(annotations, chat, |_, _| Ok(()))
+    }
+
+    /// `import_annotations`, of those the file host publishes, in `version`,
+    /// which is kept in the same transaction (`set_annotations_imported`): an
+    /// app stopped between the two would offer what the VOD has already.
+    pub fn import_published(&self, annotations: &Annotations, version: Option<&str>) -> Result<(Vod, bool)> {
+        self.import_with(annotations, None, |db, vod_id| db.set_annotations_imported(vod_id, version))
+    }
+
+    /// `import_annotations`, with what `also` keeps of the VOD (its id) in the
+    /// same transaction.
+    fn import_with(
+        &self,
+        annotations: &Annotations,
+        chat: Option<&[ChatMessage]>,
+        also: impl FnOnce(&Db, i64) -> Result<()>,
+    ) -> Result<(Vod, bool)> {
         let source = &annotations.source;
         if !(source.duration.is_finite() && source.duration > 0.0) {
             bail!("The annotations file gives no length for its VOD.");
@@ -850,6 +868,7 @@ impl Db {
                 crate::db::insert_chat(&db.conn, vod_id, chat)?;
                 db.finish_chat(vod_id)?;
             }
+            also(db, vod_id)?;
             Ok((vod_id, created, replaced))
         })?;
         // The replaced lines' and messages' words, out of the search indexes. It's
