@@ -920,6 +920,9 @@ pub(crate) async fn delete_all_videos(app: AppHandle, state: State<'_, AppState>
     let deletable = keep_used(&app, deletable).await?;
     let mut left = Left { stopping: 0, coming: 0, unkept: 0 };
     let mut gone = Vec::new();
+    // What ended it partway (the library refused a change). The files of those
+    // forgotten by then are deleted all the same: nothing says they're there.
+    let mut failed = Ok(());
     {
         let db = state.db.lock().unwrap();
         for vod in db.vods().map_err(err)?.into_iter().filter(|v| !vodscribe_core::footage::is_kept(v)) {
@@ -935,15 +938,23 @@ pub(crate) async fn delete_all_videos(app: AppHandle, state: State<'_, AppState>
                 }
                 continue;
             }
-            if vod.media {
-                crate::vods::forget_video(&db, vod.id).map_err(err)?;
-                crate::emit_vod(&app, &db, vod.id)?;
+            if vod.media
+                && let Err(e) = crate::vods::forget_video(&db, vod.id)
+            {
+                failed = Err(err(e));
+                break;
             }
             // Its turn taken with the library held, so transcribing all of
             // it, asked since, waits till its files are gone; on a site whose
             // VODs' transcriptions download them.
             let turn = pipeline::keeps_video(&vod.info.platform).then(|| turn_to_delete(&app, vod.id));
             gone.push((vod.id, turn));
+            if vod.media {
+                failed = crate::emit_vod(&app, &db, vod.id);
+                if failed.is_err() {
+                    break;
+                }
+            }
         }
     }
     // Deleted with the library let go: many big files can take a while.
@@ -962,7 +973,7 @@ pub(crate) async fn delete_all_videos(app: AppHandle, state: State<'_, AppState>
             crate::footage::moved(&app, id);
         }
     }
-    Ok(left)
+    failed.map(|()| left)
 }
 
 /// Opens the folder of downloaded videos in the system file manager. It

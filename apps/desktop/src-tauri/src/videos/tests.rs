@@ -777,6 +777,32 @@ fn delete_all_videos_deletes_every_kept_video_keeping_the_transcripts() {
     }
 }
 
+/// A library that refuses a change partway through Delete all videos ends it
+/// there, and says why; the files of those it has let go of go all the same
+/// (videos.rs `delete_all_videos`: "nothing says they're there").
+#[test]
+fn delete_all_videos_ended_partway_leaves_no_file_of_those_done() {
+    let app = TestApp::new();
+    let vods = [a_youtube_vod(&app), a_rumble_vod(&app, "r1")];
+    for vod in &vods {
+        keep(&app, vod.id).unwrap();
+        kept(&app, vod.id);
+    }
+    let files = vods.each_ref().map(|vod| PathBuf::from(app.db().media_path(vod.id).unwrap().unwrap()));
+    // The one it comes to second.
+    let second = app.db().vods().unwrap()[1].id;
+    let full = library::refuses(&app.paths().db(), &format!("UPDATE OF video_ext ON vods WHEN old.id = {second}"));
+    let refused = app.invoke("delete_all_videos", json!({})).unwrap_err();
+    assert!(refused.as_str().unwrap().contains("disk is full"), "{refused}");
+    for (vod, file) in vods.iter().zip(&files) {
+        let media = app.db().vod(vod.id).unwrap().unwrap().media;
+        assert_eq!((media, file.is_file()), (vod.id == second, vod.id == second), "VOD {}", vod.id);
+    }
+    full.takes();
+    app.invoke("delete_all_videos", json!({})).unwrap();
+    assert!(!files.iter().any(|file| file.is_file()));
+}
+
 /// Delete video, and Delete all videos, delete one that can't be deleted at
 /// once a moment later, not only at the next start: on Windows one open in
 /// the player can't be, till the page, told, closes it (vods.rs
