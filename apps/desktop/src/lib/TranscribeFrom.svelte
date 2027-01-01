@@ -45,7 +45,9 @@
 
   const choices = $derived(transcribeChoices(from, vod.duration));
   const LAST = "vodscribe.transcribeFor";
-  let last = $state(load(LAST));
+  // Read as the menu opens: there's one in the player's bar and one in the
+  // transcript, and a choice made in either is the last.
+  const last = $derived(open ? load(LAST) : null);
 
   const stretchOf = (choice: Choice) => transcribeStretchOf(choice, from, vod.duration);
 
@@ -56,7 +58,6 @@
   }
 
   function pick(choice: Choice) {
-    last = choice.key;
     save(LAST, choice.key);
     open = false;
     const { start, end } = stretchOf(choice);
