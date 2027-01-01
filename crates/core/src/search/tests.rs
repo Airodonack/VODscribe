@@ -14,6 +14,8 @@ thread_local! {
     /// The exclusions looked for in each window afresh, as they were till
     /// 0.7.2: what `Stream::look_through` must agree with.
     pub(super) static EACH_WINDOW: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// `COMMON`, for a small library to look phrases up whole, or a large one not to.
+    pub(super) static COMMON_FROM: std::cell::Cell<i64> = const { std::cell::Cell::new(COMMON) };
 }
 
 /// An empty library in memory, for the search specs here and in
@@ -193,6 +195,103 @@ fn numbers(mut seed: u64) -> impl FnMut(usize) -> usize {
         seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
         (seed >> 33) as usize % n
     }
+}
+
+/// A search's hits as all of them that's shown, and whether there were more.
+fn shown(r: &SearchResults) -> (Vec<String>, bool) {
+    let hits = r.hits.iter().map(|h| format!("{} {} {} {} {:?}", h.vod_id, h.time, h.end, h.lines, marked_parts(h)));
+    (hits.collect(), r.truncated)
+}
+
+/// Phrases of common words looked up whole (`phrase_ends`) find what reading
+/// around their rarest word does, line for line and however few are asked
+/// for: over lines of a word or none, a word repeated in the phrase, the last
+/// one being typed, a minus, a time, and in an imported transcript, whose
+/// lines' text needn't be their words (search.rs, the module doc: "each
+/// phrase contiguous in the stream (across any number of lines)").
+#[test]
+fn common_phrases_looked_up_whole_find_what_their_rarest_word_does() {
+    const WORDS: [&str; 6] = ["ah", "be", "cee", "dee", "eh", "eff"];
+    let mut next = numbers(23);
+    let mut db = library();
+    for v in 0..4 {
+        let id = vod(&db, &format!("v{v}"), if v == 1 { "streamer" } else { "other" });
+        let mut t = 0.0;
+        for _ in 0..300 {
+            // Mostly the first words, so that phrases of them are found often.
+            let few = 2 + next(5);
+            let text = match next(8) {
+                0 => "…".to_string(),
+                _ => (0..1 + next(5)).map(|_| WORDS[next(few)]).collect::<Vec<_>>().join(" "),
+            };
+            if v == 2 && next(4) == 0 {
+                // As a file can have it: said otherwise than its text.
+                let mut line = crate::testkit::library::line(crate::testkit::library::spoken(t, &text, 0.3, 0.25));
+                line.text = format!("Um, {} be", line.text);
+                db.insert_segments(id, &[line]).unwrap();
+            } else {
+                say(&mut db, id, t, &text);
+            }
+            t += 0.5 + next(12) as f64 * 0.5 + text.split(' ').count() as f64 * 0.3;
+        }
+        if v == 2 {
+            db.conn
+                .execute(
+                    "INSERT INTO vod_annotations (vod_id, cast_members, activity, imported_at) VALUES (?1, '[]', '[]', 0)",
+                    [id],
+                )
+                .unwrap();
+        }
+    }
+    let mut found = 0;
+    for _ in 0..400 {
+        let few = 2 + next(5);
+        let phrase = (0..2 + next(5)).map(|_| WORDS[next(few)]).collect::<Vec<_>>().join(" ");
+        let mut q = match next(3) {
+            0 => format!("\"{phrase}\""),
+            _ => phrase,
+        };
+        match next(6) {
+            0 => q += &format!(" -{}", WORDS[next(WORDS.len())]),
+            1 => q += " after:3:00 before:15:00",
+            2 => q += " from:streamer",
+            _ => {}
+        }
+        if next(2) == 0 {
+            q += &format!(" within:{}", 1 + next(20));
+        }
+        for limit in [1, 4, 30, 10_000] {
+            COMMON_FROM.set(0);
+            let whole = db.search(&q, &SearchFilter::default(), limit).unwrap();
+            COMMON_FROM.set(i64::MAX);
+            let around = db.search(&q, &SearchFilter::default(), limit).unwrap();
+            COMMON_FROM.set(COMMON);
+            assert_eq!(whole.query.error, None, "{q}");
+            assert_eq!(shown(&whole), shown(&around), "{q}, the first {limit}");
+            found += around.hits.len();
+        }
+    }
+    assert!(found > 1000, "the queries find things: {found}");
+}
+
+/// Only a phrase alone, its rarest word in many lines, is looked up whole
+/// (search.rs, the doc comments of `COMMON` and `MOST_ENDS`). The function
+/// is the spec, as for `the_rarest_word_is_looked_up`.
+#[test]
+fn a_phrase_is_looked_up_whole_when_all_its_words_are_common() {
+    let pieces = |q: &str| crate::query::parse(q).unwrap().conjunctions().unwrap().remove(0).pieces;
+    let whole = |q: &str, lines: i64| {
+        let pieces = pieces(q);
+        let anchor = Anchor { term: pieces[0].terms[0].clone(), prefix: false, lines };
+        common_phrase(&pieces, &anchor).map(phrase_ends)
+    };
+    let ends = "\"you know what\"* OR ^\"know what\"* OR ^\"what\"*";
+    assert_eq!(whole("you know what", COMMON + 1).as_deref(), Some(ends));
+    assert_eq!(whole("\"you know\"", COMMON + 1).as_deref(), Some("\"you know\" OR ^\"know\""));
+    assert_eq!(whole("you know what", COMMON), None, "a rare enough word");
+    assert_eq!(whole("\"you\"", COMMON + 1), None, "a word alone");
+    assert_eq!(whole("\"you know\" \"what\"", COMMON + 1), None, "two pieces");
+    assert_eq!(whole("a b c d e f g h i j k", COMMON + 1), None, "a long one");
 }
 
 /// Names alone with a minus list each line without the word in the window

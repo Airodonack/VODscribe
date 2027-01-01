@@ -7,8 +7,10 @@
 //! window: the last matched word's end minus the first's start at most
 //! `within:`. To find candidates, the rarest word of the pieces (by the
 //! index's own counts) is looked up alone: any match holds it, so the lines
-//! around each line it's in are read, and matched here. A chat message is a
-//! unit of its own: all the pieces in one message, no window.
+//! around each line it's in are read, and matched here. A phrase of common
+//! words alone is looked up whole instead, by the lines it can end in
+//! (`phrase_ends`). A chat message is a unit of its own: all the pieces in
+//! one message, no window.
 //!
 //! The website's demo searches its fixtures the same way in TypeScript
 //! (apps/site/src/lib/tauri/search.ts `searchLibrary`), and its
@@ -38,6 +40,16 @@ const MOST_SUGGESTIONS: usize = 8;
 /// where pieces could share words: past it, the tightest set found so far.
 const MOST_TRIES: usize = 10_000;
 
+/// A phrase whose rarest word is in more lines than this is looked up whole
+/// (`common_phrase`): reading around that word would read most of the library.
+/// In fewer, reading around each takes a few milliseconds, less than going
+/// through a far more common word that ends the phrase.
+const COMMON: i64 = 1000;
+
+/// The most words of a phrase looked up whole: each is another phrase to look
+/// up, and one this long hardly ever has only common words.
+const MOST_ENDS: usize = 10;
+
 /// A name `from:` can take, as the box suggests it.
 #[derive(Serialize, Clone, Debug, PartialEq)]
 pub struct AuthorSuggestion {
@@ -46,6 +58,22 @@ pub struct AuthorSuggestion {
     pub streamer: bool,
     /// Chat messages under the name.
     pub messages: i64,
+}
+
+/// A line the index gives a search to look in.
+#[derive(Clone, Copy)]
+struct SpokenAt {
+    id: i64,
+    vod_id: i64,
+    start: f64,
+    end: f64,
+}
+
+impl SpokenAt {
+    /// From a row that has these four first, in this order.
+    fn read(r: &rusqlite::Row) -> rusqlite::Result<SpokenAt> {
+        Ok(SpokenAt { id: r.get(0)?, vod_id: r.get(1)?, start: r.get(2)?, end: r.get(3)? })
+    }
 }
 
 /// A hit before it's shown: the lines it covers and which of their words
@@ -255,21 +283,80 @@ impl Db {
             return self.list_speech(c, &vods, within, limit);
         }
         let Some(anchor) = self.anchor(&c.pieces)? else { return Ok(Vec::new()) };
-        let positions: HashMap<i64, i64> = vods.into_iter().collect();
-        // Terms are alphanumeric only, so quoting one can't inject FTS syntax.
-        let fts = format!("\"{}\"{}", anchor.term, if anchor.prefix { "*" } else { "" });
+        let positions: HashMap<i64, i64> = vods.iter().copied().collect();
         let (lo, hi) = self.id_range("segments", vod_id)?;
-        let mut stmt = self.conn.prepare(
-            "SELECT s.id, s.vod_id, s.start, s.end FROM segments_fts f
-             JOIN segments s ON s.id = f.rowid
-             JOIN vod_order v ON v.vod_id = s.vod_id
-             WHERE segments_fts MATCH ?1 AND f.rowid BETWEEN ?2 AND ?3 AND (?4 IS NULL OR s.vod_id = ?4)
-             ORDER BY v.position, v.vod_id DESC, s.start, s.id",
-        )?;
-        let rows = stmt.query_map(params![fts, lo, hi, vod_id], |r| {
-            Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, f64>(2)?, r.get::<_, f64>(3)?))
-        })?;
-        let lines_with = self.lines_with(&c.pieces, &anchor, (lo, hi))?;
+        let phrase = common_phrase(&c.pieces, &anchor);
+        // An import's lines needn't have the same words in their text, which
+        // the index has, as in their words, which are matched: there only the
+        // anchor finds what it always did.
+        let imported = if phrase.is_some() { self.imported(&vods)? } else { HashSet::new() };
+        // The lines `fts` finds, in the library's order, then by time.
+        let sql = |columns: &str, whose: &str| {
+            format!(
+                "SELECT s.id, s.vod_id, s.start, s.end{columns} FROM segments_fts f
+                 JOIN segments s ON s.id = f.rowid
+                 JOIN vod_order v ON v.vod_id = s.vod_id
+                 WHERE segments_fts MATCH ?1 AND f.rowid BETWEEN ?2 AND ?3 AND (?4 IS NULL OR s.vod_id = ?4){whose}
+                 ORDER BY v.position, v.vod_id DESC, s.start, s.id"
+            )
+        };
+        let mut whole;
+        let by_phrase: Box<dyn Iterator<Item = Result<SpokenAt>> + '_> = match phrase {
+            Some(p) if imported.len() < vods.len() => {
+                whole =
+                    self.conn.prepare(&sql(", s.text", " AND s.vod_id NOT IN (SELECT vod_id FROM vod_annotations)"))?;
+                let rows = whole.query_map(params![phrase_ends(p), lo, hi, vod_id], |r| {
+                    Ok((SpokenAt::read(r)?, r.get::<_, String>(4)?))
+                })?;
+                let positions = &positions;
+                // The last line given: the next occurrence can share lines with
+                // the one before, but doesn't begin before it, so only the
+                // lines past this one are new.
+                let mut last: Option<SpokenAt> = None;
+                Box::new(rows.flat_map(move |row| {
+                    let lines = row.map_err(anyhow::Error::from).and_then(|(line, text)| {
+                        if positions.contains_key(&line.vod_id) {
+                            self.ending_in(p, line, &text)
+                        } else {
+                            Ok(Vec::new())
+                        }
+                    });
+                    match lines {
+                        Ok(mut lines) => {
+                            lines.retain(|l| {
+                                last.is_none_or(|s| s.vod_id != l.vod_id || (s.start, s.id) < (l.start, l.id))
+                            });
+                            last = lines.last().copied().or(last);
+                            lines.into_iter().map(Ok).collect::<Vec<_>>()
+                        }
+                        Err(e) => vec![Err(e)],
+                    }
+                }))
+            }
+            _ => Box::new(std::iter::empty()),
+        };
+        let mut around;
+        let by_anchor: Box<dyn Iterator<Item = Result<SpokenAt>> + '_> = if phrase.is_none() || !imported.is_empty() {
+            let whose = if phrase.is_some() { " AND +s.vod_id IN (SELECT vod_id FROM vod_annotations)" } else { "" };
+            // (The + keeps SQLite from going by VOD, a look in the text index for each line.)
+            around = self.conn.prepare(&sql("", whose))?;
+            // Terms are alphanumeric only, so quoting one can't inject FTS syntax.
+            let fts = format!("\"{}\"{}", anchor.term, if anchor.prefix { "*" } else { "" });
+            Box::new(
+                around.query_map(params![fts, lo, hi, vod_id], SpokenAt::read)?.map(|r| r.map_err(anyhow::Error::from)),
+            )
+        } else {
+            Box::new(std::iter::empty())
+        };
+        // Each VOD's lines come from one of the two: taken in the library's order.
+        let order: HashMap<i64, usize> = vods.iter().enumerate().map(|(i, &(vod, _))| (vod, i)).collect();
+        let rows = in_order(by_phrase, by_anchor, &order);
+        // The lines the phrase was found in have all its words.
+        let lines_with = if phrase.is_some() && imported.is_empty() {
+            LinesWith::new()
+        } else {
+            self.lines_with(&c.pieces, &anchor, (lo, hi))?
+        };
         let (after, before) = (c.after.unwrap_or(EARLIEST), c.before.unwrap_or(LATEST));
         let mut out: Vec<Found> = Vec::new();
         // The VOD under way: its lines read so far, matches not yet kept, and
@@ -281,7 +368,7 @@ impl Db {
         // which come first are read (those up to a window past), then no more.
         let mut stop_after: Option<f64> = None;
         for row in rows {
-            let (line_id, vod, start, end) = row?;
+            let SpokenAt { id: line_id, vod_id: vod, start, end } = row?;
             let Some(&position) = positions.get(&vod) else { continue };
             let new_vod = stream.as_ref().is_none_or(|s| s.vod_id != vod);
             if new_vod || stop_after.is_some_and(|t| start > t) {
@@ -316,6 +403,57 @@ impl Db {
         }
         keep(&mut pending, &mut kept, &mut out);
         Ok(out)
+    }
+
+    /// Which of `vods` have an imported transcript.
+    fn imported(&self, vods: &[(i64, i64)]) -> Result<HashSet<i64>> {
+        let mut stmt = self.conn.prepare("SELECT vod_id FROM vod_annotations")?;
+        let all = stmt.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<HashSet<i64>>>()?;
+        Ok(vods.iter().map(|&(vod, _)| vod).filter(|vod| all.contains(vod)).collect())
+    }
+
+    /// The lines of the occurrences of phrase `p` that end in `line`, whose
+    /// text is `text`, first to last: it and those before it they begin in.
+    /// None if none ends there: `phrase_ends` finds each line one could.
+    fn ending_in(&self, p: &Piece, line: SpokenAt, text: &str) -> Result<Vec<SpokenAt>> {
+        let said = folded(text);
+        let whole = (0..said.len()).any(|i| begins(&said[i..], &p.terms, p.prefix));
+        // How many of the phrase's words come before the line, each way it can begin with the rest.
+        let mut left: Vec<usize> = (1..p.terms.len()).filter(|&n| begins(&said, &p.terms[n..], p.prefix)).collect();
+        // The lines before it, the nearest first; how many of them an
+        // occurrence is in, and how many words they have.
+        let mut before: Vec<SpokenAt> = Vec::new();
+        let (mut reach, mut words) = (0, 0);
+        if !left.is_empty() {
+            let mut stmt = self.conn.prepare_cached(
+                "SELECT id, vod_id, start, end, text FROM segments
+                 WHERE vod_id = ?1 AND (start, id) < (?2, ?3) ORDER BY start DESC, id DESC",
+            )?;
+            let mut rows = stmt.query(params![line.vod_id, line.start, line.id])?;
+            while !left.is_empty() {
+                let Some(r) = rows.next()? else { break };
+                let said = folded(&r.get::<_, String>(4)?);
+                before.push(SpokenAt::read(r)?);
+                // Those whose words before what's read so far end this line.
+                left.retain(|&n| {
+                    let rest = &p.terms[..n - words];
+                    let shared = rest.len().min(said.len());
+                    rest[rest.len() - shared..] == said[said.len() - shared..]
+                });
+                words += said.len();
+                if left.iter().any(|&n| n <= words) {
+                    reach = before.len();
+                }
+                left.retain(|&n| n > words);
+            }
+        }
+        if reach == 0 && !whole {
+            return Ok(Vec::new());
+        }
+        before.truncate(reach);
+        before.reverse();
+        before.push(line);
+        Ok(before)
     }
 
     /// Speech with no pieces to find (`from:x`, `after:1h -word`): each line
@@ -379,7 +517,7 @@ impl Db {
         let words: Vec<&String> = pieces.iter().flat_map(whole).collect();
         if words.is_empty() {
             let typed = pieces.iter().find_map(|p| p.terms.last()).expect("pieces have terms");
-            return Ok(Some(Anchor { term: typed.clone(), prefix: true }));
+            return Ok(Some(Anchor { term: typed.clone(), prefix: true, lines: 0 }));
         }
         let mut stmt = self.conn.prepare("SELECT doc FROM segments_vocab WHERE term = ?1")?;
         let mut best: Option<(i64, &String)> = None;
@@ -392,7 +530,7 @@ impl Db {
                 best = Some((lines, term));
             }
         }
-        Ok(best.map(|(_, term)| Anchor { term: term.clone(), prefix: false }))
+        Ok(best.map(|(lines, term)| Anchor { term: term.clone(), prefix: false, lines }))
     }
 
     /// The lines each word of the pieces is in (the one being typed: any
@@ -558,6 +696,57 @@ fn fts_phrase(p: &Piece) -> String {
     format!("\"{}\"{}", p.terms.join(" "), if p.prefix { "*" } else { "" })
 }
 
+/// The phrase to look up whole: the only piece, of a few words, the rarest
+/// of them (the anchor) in many lines.
+fn common_phrase<'a>(pieces: &'a [Piece], anchor: &Anchor) -> Option<&'a Piece> {
+    #[cfg(test)]
+    if tests::NO_SHORTCUT.get() {
+        return None;
+    }
+    #[cfg(not(test))]
+    let common = COMMON;
+    #[cfg(test)]
+    let common = tests::COMMON_FROM.get();
+    let [p] = pieces else { return None };
+    ((2..=MOST_ENDS).contains(&p.terms.len()) && anchor.lines > common).then_some(p)
+}
+
+/// The index's query for the lines phrase `p` can end in: those with all of
+/// it, and those beginning with its last words, from any on, the rest of it
+/// ending the line before. Far fewer than have its rarest word, where that's
+/// a common one.
+fn phrase_ends(p: &Piece) -> String {
+    let star = if p.prefix { "*" } else { "" };
+    let from = |n: usize| format!("{}\"{}\"{star}", if n > 0 { "^" } else { "" }, p.terms[n..].join(" "));
+    (0..p.terms.len()).map(from).collect::<Vec<_>>().join(" OR ")
+}
+
+/// Whether `said` begins with `terms`, the last of them a prefix if `prefix`.
+fn begins(said: &[String], terms: &[String], prefix: bool) -> bool {
+    said.len() >= terms.len()
+        && terms
+            .iter()
+            .zip(said)
+            .enumerate()
+            .all(|(i, (q, t))| if prefix && i == terms.len() - 1 { t.starts_with(q.as_str()) } else { t == q })
+}
+
+/// `a` and `b`, each in `order` of their VODs and with no VOD in both, as one.
+fn in_order<'a>(
+    a: Box<dyn Iterator<Item = Result<SpokenAt>> + 'a>,
+    b: Box<dyn Iterator<Item = Result<SpokenAt>> + 'a>,
+    order: &'a HashMap<i64, usize>,
+) -> impl Iterator<Item = Result<SpokenAt>> + 'a {
+    let (mut a, mut b) = (a.peekable(), b.peekable());
+    // An error first, to end the search; a VOD that isn't searched is passed over whenever it comes.
+    let place = move |next: Option<&Result<SpokenAt>>| match next {
+        Some(Ok(line)) => order.get(&line.vod_id).copied().unwrap_or(0),
+        Some(Err(_)) => 0,
+        None => usize::MAX,
+    };
+    std::iter::from_fn(move || if place(a.peek()) <= place(b.peek()) { a.next() } else { b.next() })
+}
+
 /// The matches kept so far in the VOD under way.
 #[derive(Default)]
 struct Kept {
@@ -599,6 +788,8 @@ fn keep(pending: &mut Vec<Candidate>, kept: &mut Kept, out: &mut Vec<Found>) {
 struct Anchor {
     term: String,
     prefix: bool,
+    /// How many lines it's in; 0 for a prefix, not counted.
+    lines: i64,
 }
 
 /// For words of the pieces (`key`), the ids of the lines they're in.
@@ -703,7 +894,7 @@ impl Line {
     }
 }
 
-/// `terms` of one word, each given to `f`; plain ASCII (most words) without
+/// `terms` of a word or a text, each given to `f`; plain ASCII (most words) without
 /// the table `terms` looks characters up in, the same terms faster.
 fn fold(word: &str, mut f: impl FnMut(String)) {
     if word.is_ascii() {
@@ -713,6 +904,13 @@ fn fold(word: &str, mut f: impl FnMut(String)) {
     } else {
         terms(word).into_iter().for_each(f);
     }
+}
+
+/// A text's terms, as the index has them (`fold`).
+fn folded(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    fold(text, |t| out.push(t));
+    out
 }
 
 /// A place in the stream: (line index in the stream, term index in the line).

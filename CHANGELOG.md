@@ -5,6 +5,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
 ## 0.7.5 (unreleased)
 
 - The timeline's thumbnail follows slow pointers. Zoomed in, it shows the exact frame under one that moves slowly, not only once it rests.
+- Everyday phrases are found faster. This is for a big library, and words as common as "you know what".
 - Remove says what stays and goes. Of a file you added, its second button now says it deletes the transcript, as the file always stays.
 - Fixes:
   - A VOD you add is selected. It opened, but Ctrl+click (⌘-click) on others could leave it out of what Remove takes.
