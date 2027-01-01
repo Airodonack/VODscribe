@@ -25,8 +25,9 @@
   // keys and buttons are the same for several as for one: C or Clip makes a
   // clip of each stretch picked, Delete takes what's picked, and a pill
   // picked with others carries them all when dragged (bulk.ts `carryChosen`).
-  // Without a mouse, A asks which edit what's picked (pills and stretches of
-  // the timeline) goes in (AddToEdit.svelte), as on a highlight's row.
+  // Without a mouse, A (keymap.ts `edit.addTo`) asks which edit what's picked
+  // (pills and stretches of the timeline) goes in (AddToEdit.svelte), as on a
+  // highlight's row.
 
   import { onDestroy, tick, untrack } from "svelte";
   import { api, type Clip, type Ends, type OuterEnd, type Vod } from "./api";
@@ -36,8 +37,7 @@
   import { dragEdge } from "./pillEdge";
   import { holds, pressToDrag, type Pressed } from "./pressToDrag";
   import Icon from "./Icon.svelte";
-  import { keyOf } from "./keymap";
-  import { formatFraction, formatSpan, formatTime, os } from "./platform";
+  import { formatFraction, formatSpan, formatTime } from "./platform";
   import Spinner from "./Spinner.svelte";
   import { edits } from "./edits.svelte";
   import { ffmpeg } from "./ffmpeg.svelte";
@@ -273,10 +273,10 @@
     return clip.title;
   }
 
-  // A, with something picked: which edit it goes in.
+  // Its key (A unless changed), with something picked: which edit it goes in.
   let adding = $state(false);
   function onKey(e: KeyboardEvent) {
-    if (keyOf(e, os) !== "a" || e.ctrlKey || e.metaKey || e.altKey || !snippets.size || !forPlayer(e)) return;
+    if (!is(e, "edit.addTo") || !snippets.size || !forPlayer(e)) return;
     e.preventDefault();
     if (!e.repeat) adding = true;
   }

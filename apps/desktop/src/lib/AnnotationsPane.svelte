@@ -16,9 +16,9 @@
   // to play, → and ← to open and close, ← from a highlight to its chapter).
   // A VOD's highlight goes into an edit as a group named for it, one band as
   // a clip's pill does: dragged onto an edit's row in the library, "Make new
-  // edit" or the clip bar (dragout.ts `carry`), or from the keyboard, A on
-  // its row (or its menu, a right click or the menu key) asking which edit
-  // (AddToEdit.svelte). A row pointed at lights its slice or glyph on the
+  // edit" or the clip bar (dragout.ts `carry`), or from the keyboard, A
+  // (keymap.ts `edit.addTo`) on its row (or its menu, a right click or the
+  // menu key) asking which edit (AddToEdit.svelte). A row pointed at lights its slice or glyph on the
   // timeline, and one pointed at there lights its row (markHover.svelte.ts).
   // The website's VOD page shows it in the same place,
   // with its review controls under each row (`review`) and the VOD's own
@@ -62,9 +62,10 @@
     type PaneRow,
   } from "./annotationRows";
   import { cuts } from "./cuts.svelte";
+  import { ariaKeys } from "./keymap";
+  import { bindingsOf, is, labelOf } from "./keys.svelte";
   import { markHover } from "./markHover.svelte";
-  import { keyOf } from "./keymap";
-  import { formatTime, os, playsFromFile } from "./platform";
+  import { formatTime, playsFromFile } from "./platform";
 
   let {
     vod,
@@ -233,7 +234,7 @@
     if (!at) return [];
     return [
       { label: `Play from ${formatTime(at.row.start)}`, run: () => onplay(at.row.start) },
-      { label: "Add to edit…", key: "A", run: () => addToEdit(at.row, at.el) },
+      { label: "Add to edit…", key: labelOf("edit.addTo") || undefined, run: () => addToEdit(at.row, at.el) },
     ];
   });
   // Closed with its focus gone (the panel went with it): back on the row.
@@ -250,12 +251,12 @@
 
   // The rows shown are one list to the keyboard, chapters and highlights alike.
   function onRowKey(e: KeyboardEvent, row: PaneRow) {
-    if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
-    if (row.kind === "highlight" && keyOf(e, os) === "a" && stretchOf(row)) {
+    if (row.kind === "highlight" && is(e, "edit.addTo") && stretchOf(row)) {
       e.preventDefault();
       addToEdit(row, e.currentTarget as HTMLElement);
       return;
     }
+    if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
     const i = rows.findIndex((r) => r.kind === row.kind && r.id === row.id);
     const to = stepRow(i, rows.length, e.key);
     if (to !== null) {
@@ -397,9 +398,9 @@
                     use:pressToDrag={{ press: () => !!stretchOf(row), start: (e) => onRowDrag(e, row) }}
                     oncontextmenu={(e) => carries && openMenu(e, row)}
                     aria-current={playing.has(row.id) ? "true" : undefined}
-                    aria-keyshortcuts={carries ? "A" : undefined}
+                    aria-keyshortcuts={carries ? ariaKeys(bindingsOf("edit.addTo")) : undefined}
                     title="Play from {formatTime(row.start)}{carries
-                      ? ' · drag it into an edit, or press A to add it to one'
+                      ? ` · drag it into an edit${labelOf('edit.addTo') ? `, or press ${labelOf('edit.addTo')} to add it to one` : ''}`
                       : ''}"
                   >
                     <span class="emoji" title={row.category} aria-hidden="true">{highlightGlyph(row.category)}</span>

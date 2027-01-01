@@ -34,8 +34,9 @@
 // "<" or ">" pressed without Shift (a key of its own on European keyboards),
 // which used to move a selected mark a frame. Nor does Alt+Shift+↑ (or Alt+↑
 // with any other modifier) move a library row any more, nor F2 with a
-// modifier rename a clip. (WebKitGTK doesn't say Super is held, so on Linux a
-// press with it, where the desktop lets it through, is still the bare key.)
+// modifier rename a clip, nor Shift+A in the clip bar add to an edit.
+// (WebKitGTK doesn't say Super is held, so on Linux a press with it, where the
+// desktop lets it through, is still the bare key.)
 //
 // Shift with , and . is written as US keyboards give it, "Shift+<" and
 // "Shift+>", which is what a press there records. Other layouts give
@@ -303,6 +304,14 @@ export const ACTIONS = [
     legend: "cutting",
     defaults: { linux: ["Ctrl+v"], mac: ["Meta+v"] },
   },
+  // With things picked in the clip bar or on the timeline, or on a highlight's
+  // row in the pane beside it (AddToEdit.svelte).
+  {
+    id: "edit.addTo",
+    label: "Add what's picked, or the highlight, to an edit",
+    scope: "player",
+    defaults: all("a"),
+  },
   {
     id: "transcribe.here",
     label: "Transcribe the selection, or the whole VOD",
@@ -424,6 +433,20 @@ export function label(binding: string, os: Os): string {
   const parts = [...modLabels(chord, os), keyLabel(chord.key)];
   return parts.join(os === "mac" ? "" : "+");
 }
+
+/** `bindings` as `aria-keyshortcuts` lists them ("Control+a F2"), or
+ *  undefined if there are none. */
+export const ariaKeys = (bindings: readonly string[]) =>
+  bindings
+    .map(parse)
+    .filter((c): c is Chord => c !== null)
+    .map((c) =>
+      [
+        ...MODS.filter((m) => c.mods.has(m)).map((m) => (m === "Ctrl" ? "Control" : m)),
+        c.key === " " ? "Space" : c.key,
+      ].join("+"),
+    )
+    .join(" ") || undefined;
 
 /**
  * `bindings` as a legend's key caps (Shortcuts.svelte): each modifier and key

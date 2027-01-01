@@ -20,6 +20,7 @@ const {
   ACTIONS,
   LEGEND_GROUPS,
   SCOPES,
+  ariaKeys,
   bindingOf,
   buildMap,
   canonical,
@@ -313,6 +314,28 @@ test("a clip's rename shares a key with a mark's rename or a row's moves unasked
   for (const key of ["Enter", "Alt+ArrowUp", "Alt+ArrowDown"]) assert.deepEqual(ids(key, "clip.rename"), [], key);
   // The mark's rename and a row's moves can meet: the row keeps the focus while a mark is selected.
   assert.deepEqual(ids("Enter", "library.rowUp"), ["mark.rename"]);
+});
+
+/** CHANGELOG.md, 0.7.0: "press A on a highlight (or right-click it, or use the menu key) to pick the edit to add it to." */
+test("the key that adds to an edit is A, named when given to anything live beside it", () => {
+  for (const os of OSES) {
+    assert.ok(isOn(os)(press("a"), "edit.addTo"), os);
+    assert.ok(isOn(os)(press("A"), "edit.addTo"), `${os}: with Caps Lock`);
+    assert.ok(!isOn(os)(press("a", os === "mac" ? "meta" : "ctrl"), "edit.addTo"), `${os}: select all's is its own`);
+    for (const id of /** @type {ActionId[]} */ (["undo", "play.toggle", "edit.render", "mark.rename"]))
+      assert.deepEqual(
+        conflicts(buildMap(os, {}), "a", id, os).map((a) => a.id),
+        ["edit.addTo"],
+        `${os}: ${id}`,
+      );
+  }
+});
+
+/** keymap.ts `ariaKeys`: "`bindings` as `aria-keyshortcuts` lists them (\"Control+a F2\"), or undefined if there are none." */
+test("a screen reader is told an action's keys by the names it knows", () => {
+  assert.equal(ariaKeys(["Ctrl+a", "F2"]), "Control+a F2");
+  assert.equal(ariaKeys(["Shift+Meta+ArrowLeft", " "]), "Shift+Meta+ArrowLeft Space");
+  assert.equal(ariaKeys([]), undefined);
 });
 
 // What the handlers did before the action table, transcribed from them
