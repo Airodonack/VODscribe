@@ -157,6 +157,7 @@ const settle = async () => {
 
 const { cuts, markKey } = await import("./cuts.svelte.ts");
 const { clips } = await import("./clips.svelte.ts");
+const { focusCame } = await import("./textFocus.ts");
 const { edits } = await import("./edits.svelte.ts");
 const { snippets } = await import("./selection.svelte.ts");
 const { toast } = await import("./toasts.svelte.ts");
@@ -216,6 +217,36 @@ test("a chapter clicked, and the playhead gone on from it: the frame and seek ke
     assert.ok(cuts.all[0].start > was);
   }
   await settle();
+});
+
+// cuts.svelte.ts `markKey`: "on a button reached by key, it's the button's".
+test("Enter with a chapter selected opens its title, but presses a button reached by Tab", () => {
+  const at = { fps: 30, length: 60, now: 3, pause() {}, seekTo() {} };
+  /** What has the focus: `is`, the selectors it matches. @param {string[]} is */
+  const focus = (...is) => ({ matches: (/** @type {string} */ s) => s.split(", ").some((one) => is.includes(one)) });
+  /** @param {object} target @returns {any} */
+  const enter = (target) => ({ key: "Enter", target, ctrlKey: false, altKey: false, shiftKey: false, metaKey: false });
+  const clicked = focus("button");
+  const tabbed = focus("button", ":focus-visible");
+  const page = focus();
+  cuts.selected = 5;
+  focusCame(/** @type {any} */ (tabbed));
+  assert.equal(markKey(enter(tabbed), at), false);
+  assert.equal(cuts.editing, null);
+  // A click's focus isn't the button's Enter, though the browser shows it from the first key on.
+  focusCame(/** @type {any} */ (clicked));
+  clicked.matches = () => true;
+  for (const target of [clicked, page]) {
+    assert.equal(markKey(enter(target), at), true);
+    assert.equal(cuts.editing, 5);
+    cuts.editing = null;
+  }
+  // The title's box gives the focus back to the button, which shows it then: clicked, it's still no key's.
+  focusCame(/** @type {any} */ (focus("input", ":focus-visible")));
+  focusCame(/** @type {any} */ (clicked));
+  assert.equal(markKey(enter(clicked), at), true);
+  cuts.editing = null;
+  cuts.selected = null;
 });
 
 // writes.ts: "an undo right after a change ... could undo the change before it"; 0.7.1 Fixes: "Undo undoes the latest

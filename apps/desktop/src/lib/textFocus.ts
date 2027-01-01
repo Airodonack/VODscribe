@@ -6,7 +6,8 @@
 // field's. The browser does this by itself only where a press has its
 // default: the timeline and the clip bar take theirs (a drag), so the field
 // kept the focus and the keys. A key typed in a field never reaches the
-// timeline (App.svelte `typing`). A middle click pastes in a text field only.
+// timeline (App.svelte `typing`). A button reached by key keeps its Enter.
+// A middle click pastes in a text field only.
 // Pure: node --test apps/desktop/src/lib/textFocus.test.mjs.
 
 /** What a press or a key needs of an element: `closest`, as the DOM's. */
@@ -53,6 +54,29 @@ export function escapeLetsGoOfText(
   field.blur();
   return true;
 }
+
+/** What Enter presses: a button, a link, a tab. */
+const PRESSED = "button, a[href], summary, [role=button], [role=tab]";
+/** What has the focus, if it came there by key. */
+let reached: unknown = null;
+/** The button clicked last, until another has the focus. */
+let clicked: unknown = null;
+
+/** The focus came to `el` (App.svelte's focusin). Asked then, as the first key
+ *  pressed on a button that was clicked makes it `:focus-visible` too. So does
+ *  the focus given back to it, as a title's box closes (panelFocus.ts). */
+export function focusCame(el: Pick<Element, "matches"> | null) {
+  reached = null;
+  if (!el?.matches?.(PRESSED)) return;
+  if (!el.matches(":focus-visible")) clicked = el;
+  else if (el !== clicked) [reached, clicked] = [el, null];
+}
+
+/** Whether `e` is Enter on a button, link or tab reached by key (Tab): its
+ *  press, no key of the timeline's. On one that was clicked, and has the focus
+ *  since, it's the timeline's. */
+export const pressesFocused = (e: { key: string; target?: unknown }) =>
+  e.key === "Enter" && !!e.target && e.target === reached;
 
 /** The middle button let go on `e.target`, `focused` the page's active
  *  element. On Linux the web view makes a paste of it wherever it is, unless

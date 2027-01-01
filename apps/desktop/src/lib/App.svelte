@@ -60,7 +60,7 @@
   import { pointerAt, selectionKey } from "./bulk";
   import { library as pickedRows } from "./selection.svelte";
   import { clipboardKey, clipboardPaste } from "./copyPaste";
-  import { escapeLetsGoOfText, middlePastesInFieldOnly, pressLetsGoOfText } from "./textFocus";
+  import { escapeLetsGoOfText, focusCame, middlePastesInFieldOnly, pressLetsGoOfText } from "./textFocus";
   import AnnotationsPane from "./AnnotationsPane.svelte";
   import { isShort, shortMode } from "./shortMode.svelte";
   import { canEmbed } from "./embed";
@@ -954,6 +954,7 @@
   onkeydown={onWindowKey}
   onpointerdowncapture={(e) =>
     pressLetsGoOfText(e.target as Element | null, document.activeElement as HTMLElement | null)}
+  onfocusin={(e) => focusCame(e.target as Element | null)}
   onpointermove={(e) => pointerAt(e.clientX, e.clientY)}
   ondragover={keepDropsInApp}
   ondrop={keepDropsInApp}

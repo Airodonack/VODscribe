@@ -15,6 +15,7 @@ import { api, docKey, type Doc, type Mark, type MarkKind } from "./api";
 import { DEFAULT_FPS, frameStart, inFrame, nudge } from "./media";
 import { is } from "./keys.svelte";
 import { inOut, isEscape, markFramesOf } from "./playerKeys";
+import { pressesFocused } from "./textFocus";
 import { clearsMark, clearsStretch, snippets, stretchMade } from "./selection.svelte";
 import { changed, movedTo, shownMarks, sourceOf, type MarkSources } from "./markSources";
 import { layers } from "./layers.svelte";
@@ -540,7 +541,8 @@ export function edgeNudged(
 
 /**
  * The selected mark's keys (cuts.svelte.ts), the same in a VOD's player and
- * an edit's: Enter renames a chapter or highlight, as a double-click does;
+ * an edit's: Enter renames a chapter or highlight, as a double-click does (but
+ * on a button reached by key, it's the button's);
  * , and . move it a frame (ten with Shift), the arrows, J and L as far as
  * they'd move the playhead, in whole frames, which the picture then shows.
  * The playhead gone on from it (played on, or put elsewhere from the
@@ -554,7 +556,7 @@ export function markKey(
   e: KeyboardEvent,
   at: { fps: number; length: number; now: number; pause: () => void; seekTo: (time: number) => void },
 ): boolean {
-  if (is(e, "mark.rename") && cuts.all.some((m) => m.id === cuts.selected && m.kind !== "cut")) {
+  if (is(e, "mark.rename") && !pressesFocused(e) && cuts.all.some((m) => m.id === cuts.selected && m.kind !== "cut")) {
     cuts.editing = cuts.selected;
     return true;
   }
