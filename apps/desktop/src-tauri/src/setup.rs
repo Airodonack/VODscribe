@@ -48,7 +48,7 @@ pub(crate) async fn setup_status(state: State<'_, AppState>) -> CmdResult<SetupS
         js_runtime_managed: deps::managed_path(&bin, "deno").is_file(),
         can_install_tools: deps::ffmpeg().is_some() && deps::deno().is_some(),
         model_bytes: model::CPU_MODEL.total_bytes(),
-        running: state.setup.running(),
+        running: state.setup.installing(),
     })
 }
 

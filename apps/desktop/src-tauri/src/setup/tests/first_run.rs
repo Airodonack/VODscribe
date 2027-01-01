@@ -365,7 +365,8 @@ fn an_update_unlike_its_signed_checksum_keeps_the_yt_dlp_it_had() {
 
 /// Setup doesn't start while yt-dlp is being updated, and says so
 /// (setup.rs `run_setup`: "VODscribe is updating or repairing its tools.
-/// Try again in a moment."; `update_yt_dlp`).
+/// Try again in a moment."; `update_yt_dlp`). Setup isn't under way then, so
+/// its screen offers Download and doesn't say it's downloading.
 #[test]
 fn setup_waits_for_a_yt_dlp_update() {
     let _turn = turn();
@@ -382,9 +383,10 @@ fn setup_waits_for_a_yt_dlp_update() {
         asked.reached();
         let refused = ask(&app, "run_setup").unwrap_err();
         assert_eq!(refused, json!("VODscribe is updating or repairing its tools. Try again in a moment."));
-        assert_eq!(ask(&app, "setup_status").unwrap()["running"], json!(true));
+        let status = ask(&app, "setup_status").unwrap();
         asked.open();
         updating.join().unwrap().unwrap_err();
+        assert_eq!(status["running"], json!(false));
     });
     assert_eq!(ask(&app, "setup_status").unwrap()["running"], json!(false));
 }
