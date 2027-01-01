@@ -1152,7 +1152,9 @@ pub struct MarkDetail {
     /// which the next import replaces.
     pub source: String,
     /// Which of an import's chapters or highlights it was brought in as, kept
-    /// after the user changes it (`MIGRATE_V35`); the page has no use for it.
+    /// after the user changes it (`MIGRATE_V35`); in another clip than the
+    /// VOD's own, which of the VOD's it's a copy of (`mark_key`), kept so the
+    /// clip has that one once (`Db::bring_marks`). The page has no use for it.
     #[serde(skip)]
     pub imported_as: Option<String>,
 }
@@ -1170,6 +1172,21 @@ impl Default for MarkDetail {
         }
     }
 }
+
+/// Which of its VOD's marks a mark of `kind` at `at` is, as `imported_as`
+/// holds it for an import's, and for one made before each had a key of its
+/// own (`Db::add_mark`).
+pub(crate) fn mark_key(kind: &str, at: Flicks) -> String {
+    format!("{kind} {}", at.0)
+}
+
+/// Which of its VOD's marks row `m` of a clip's is a copy of (`mark_key`), in
+/// SQL. One copied before copies kept it is of the VOD's of its kind at its
+/// moment, if there's one; null for any other, and for a VOD's own without one.
+pub(crate) const COPY_OF: &str = "coalesce(m.imported_as, (SELECT coalesce(v.imported_as, v.kind || ' ' || v.at)
+    FROM clips w JOIN marks v ON v.clip_id = w.id
+    WHERE w.whole_of = m.vod_id AND w.id != m.clip_id AND m.kind != 'cut' AND v.kind = m.kind AND v.at = m.at
+    ORDER BY v.id LIMIT 1))";
 
 /// The `source` of a mark made in the app.
 pub const USER_MARK: &str = "user";
@@ -2839,20 +2856,17 @@ impl Db {
     }
 
     /// Puts a mark on VOD `vod_id`'s own clip at `start` seconds of the VOD,
-    /// if that's within it (`clips::check_mark`).
+    /// if that's within it (`clips::check_mark`). It has a key of its own
+    /// (`MarkDetail::imported_as`), like no import's, so its copies in clips
+    /// are known for its wherever it's moved.
     pub fn add_mark(&self, vod_id: i64, kind: &str, start: f64, text: Option<&str>) -> Result<Mark> {
         let clip = self.vod_clip(vod_id)?.context("That VOD is gone.")?;
         crate::clips::check_mark(start, self.vod_duration(vod_id)?).map_err(anyhow::Error::msg)?;
         let at = Flicks::from_seconds(start);
-        let id = self.change(clip, None, |db| db.insert_mark(clip, vod_id, kind, at, text))?;
-        Ok(Mark {
-            id,
-            vod_id,
-            kind: kind.into(),
-            start: at.seconds(),
-            text: text.map(Into::into),
-            detail: MarkDetail::default(),
-        })
+        let key = self.conn.query_row("SELECT 'made ' || lower(hex(randomblob(8)))", [], |r| r.get(0))?;
+        let detail = MarkDetail { imported_as: Some(key), ..MarkDetail::default() };
+        let id = self.change(clip, None, |db| db.insert_mark_with(clip, vod_id, kind, at, text, &detail))?;
+        Ok(Mark { id, vod_id, kind: kind.into(), start: at.seconds(), text: text.map(Into::into), detail })
     }
 
     /// Inserts a mark of VOD `vod_id` on clip `clip` at `at`; its id.
@@ -2918,6 +2932,34 @@ impl Db {
         })
     }
 
+    /// Keeps on mark `id` which of its VOD's it is, if it has none kept
+    /// (made or copied before they were): once it's moved, its moment no
+    /// longer says. Nor would it for the copies of a VOD's own that have none,
+    /// in any clip: they keep it too, as they're read already (`COPY_OF`), so
+    /// that's no change to those clips. Part of a change to its own clip.
+    pub(crate) fn keep_key(&self, id: i64) -> Result<()> {
+        self.conn.execute(
+            &format!(
+                "UPDATE marks AS m SET imported_as = {COPY_OF}
+                 WHERE m.imported_as IS NULL AND m.kind != 'cut'
+                   AND EXISTS (SELECT 1 FROM marks o JOIN clips c ON c.id = o.clip_id
+                               WHERE o.id = ?1 AND c.whole_of = m.vod_id AND o.clip_id != m.clip_id
+                                 AND o.kind = m.kind AND o.at = m.at)"
+            ),
+            [id],
+        )?;
+        self.conn.execute(
+            &format!(
+                "UPDATE marks AS m SET imported_as = coalesce({COPY_OF},
+                     CASE WHEN EXISTS (SELECT 1 FROM clips c WHERE c.id = m.clip_id AND c.whole_of IS NOT NULL)
+                          THEN m.kind || ' ' || m.at END)
+                 WHERE m.id = ?1 AND m.kind != 'cut'"
+            ),
+            [id],
+        )?;
+        Ok(())
+    }
+
     /// Moves mark `id` to `start` seconds of its VOD, if that's within it
     /// (`clips::check_mark`), a highlight whole (`put_mark_at`); false if it's
     /// gone.
@@ -2935,7 +2977,7 @@ impl Db {
     /// not before `from`, where what it's put in begins. One past the VOD's end
     /// already goes no further on. An end that isn't after its start (0.7.3
     /// left it behind) stays where it is, so moving the mark back before it
-    /// mends it.
+    /// mends it. Put on another VOD, it's no copy of one of that VOD's.
     pub(crate) fn put_mark_at(&self, id: i64, vod_id: i64, at: f64, from: f64) -> Result<()> {
         let (in_vod, was, mut end): (i64, i64, Option<i64>) =
             self.conn.query_row("SELECT vod_id, at, end_at FROM marks WHERE id = ?1", [id], |r| {
@@ -2950,8 +2992,11 @@ impl Db {
             }
             end = Some(at + length);
         }
+        self.keep_key(id)?;
         self.conn.execute(
-            "UPDATE marks SET vod_id = ?2, at = ?3, end_at = ?4, source = ?5 WHERE id = ?1",
+            "UPDATE marks SET vod_id = ?2, at = ?3, end_at = ?4, source = ?5,
+                 imported_as = CASE WHEN vod_id = ?2 THEN imported_as END
+             WHERE id = ?1",
             params![id, vod_id, at, end, USER_MARK],
         )?;
         Ok(())

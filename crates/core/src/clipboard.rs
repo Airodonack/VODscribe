@@ -102,8 +102,8 @@ impl Db {
         Ok(Copied { kind, state: EditState { title, items, marks } })
     }
 
-    /// VOD `vod_id`'s chapters and highlights from `start` to `end`, as
-    /// `copy_vod_marks` would copy them: read, not written.
+    /// VOD `vod_id`'s chapters and highlights from `start` to `end`, each
+    /// as a clip's copy of it (`MarkAt::key`): read, not written.
     pub fn vod_marks_in(&self, vod_id: i64, start: Flicks, end: Flicks) -> Result<Vec<MarkAt>> {
         let Some(own) = self.vod_clip(vod_id)? else { return Ok(Vec::new()) };
         Ok(self
@@ -111,6 +111,10 @@ impl Db {
             .into_iter()
             .map(|(_, m)| m)
             .filter(|m| m.kind != "cut" && m.at >= start && m.at < end)
+            .map(|mut m| {
+                m.detail.imported_as = Some(m.key());
+                m
+            })
             .collect())
     }
 
@@ -297,11 +301,13 @@ impl Db {
                     index += 1;
                 }
                 CopiedKind::Stretch => {
+                    // Before it's in, as a group's (`insert_group`).
+                    let playing = self.marks_playing(clip)?;
                     for id in self.insert_items(clip, &c.state, None)? {
                         self.place(clip, id, Some(index))?;
                         index += 1;
                     }
-                    self.bring_marks(clip, &c.state.marks)?;
+                    self.bring_marks(clip, &c.state.marks, &playing)?;
                 }
             }
         }

@@ -70,6 +70,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Every flag shows in chat. England's, Scotland's and Wales's came out as a plain black one.
   - Gifted subs aren't counted twice. Two gift bombs by one Twitch viewer within seconds added up to too many.
   - Kick VODs aren't mistaken for subscriber-only. A network's sign-in page answering in Kick's place made one look so.
+  - Chapters you move no longer double. Putting the same part of a video in an edit again brought back those you had moved or renamed there.
   - Trimmed chapters stay with their piece. Once its start was trimmed off, one could jump to an earlier piece of the edit.
   - Repeated moments don't pile up marks. In an edit that plays a moment twice, each cut, chapter or highlight added at its second play left one more on its first.
   - VODscriptions stop at the VOD's end. Chapters, highlights and lines past it were listed, and played nothing.

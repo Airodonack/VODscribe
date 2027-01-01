@@ -26,7 +26,7 @@ use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
 use crate::chat::ChatMessage;
-use crate::db::{Availability, Db, MarkDetail, Status, Vod, now};
+use crate::db::{Availability, Db, MarkDetail, Status, Vod, mark_key, now};
 use crate::fetch::VodInfo;
 use crate::time::Flicks;
 use crate::transcript::{Word, words_of};
@@ -958,7 +958,7 @@ impl Db {
             // (Before 0.7.5 those that share both all came in as the first.)
             let mut shared: HashMap<String, usize> = HashMap::new();
             let mut from_import = |kind: &str, start: f64| {
-                let first = format!("{kind} {}", Flicks::from_seconds(start).0);
+                let first = mark_key(kind, Flicks::from_seconds(start));
                 let place = shared.entry(first.clone()).or_default();
                 *place += 1;
                 let of_first = kept.get(&first).copied().unwrap_or(0);

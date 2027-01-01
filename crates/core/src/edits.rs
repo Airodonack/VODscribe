@@ -21,7 +21,9 @@ use anyhow::{Context, Result, bail};
 use rusqlite::{OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
 
-use crate::db::{CLIP_COLUMNS, CLIP_JOIN, ClipStatus, Db, MARK_DETAIL_COLUMNS, MarkDetail, mark_detail, now};
+use crate::db::{
+    CLIP_COLUMNS, CLIP_JOIN, COPY_OF, ClipStatus, Db, MARK_DETAIL_COLUMNS, MarkDetail, mark_detail, mark_key, now,
+};
 use crate::footage::{self, Source};
 use crate::render::Piece;
 use crate::settings::ClipEncoding;
@@ -134,6 +136,15 @@ pub struct MarkAt {
     /// What an imported mark brings, and where it came from; its end in
     /// seconds of the VOD, as `at` is.
     pub detail: MarkDetail,
+}
+
+impl MarkAt {
+    /// Which of its VOD's marks it is a copy of, whatever's been changed of
+    /// it since; for one made in its clip, or copied before copies kept it,
+    /// which it would be.
+    pub(crate) fn key(&self) -> String {
+        self.detail.imported_as.clone().unwrap_or_else(|| mark_key(&self.kind, self.at))
+    }
 }
 
 /// An item as an `EditState` holds it: what it is and where, not which row
@@ -1357,13 +1368,16 @@ impl Db {
     /// dropped in (`add_group`), or one pasted (`Db::paste`). Not a change of
     /// its own: the caller's. The group's id.
     pub(crate) fn insert_group(&self, into: i64, state: &EditState, index: Option<usize>) -> Result<i64> {
+        // Before its footage is in: a mark left from the clip put in before
+        // and taken out is not the clip's own, and this one's name wins.
+        let playing = self.marks_playing(into)?;
         self.conn.execute(
             "INSERT INTO items (clip_id, position, kind, title) VALUES (?1, 0, 'group', ?2)",
             params![into, state.title],
         )?;
         let group = self.conn.last_insert_rowid();
         self.insert_items(into, state, Some(group))?;
-        self.bring_marks(into, &state.marks)?;
+        self.bring_marks(into, &state.marks, &playing)?;
         self.place(into, group, index)?;
         Ok(group)
     }
@@ -1430,10 +1444,12 @@ impl Db {
         })
     }
 
-    /// Clip `id`'s own marks, with their ids, in the order they were made at.
+    /// Clip `id`'s own marks, with their ids, in the order they were made at,
+    /// each with which of its VOD's it's a copy of (`COPY_OF`).
     pub fn clip_marks(&self, id: i64) -> Result<Vec<(i64, MarkAt)>> {
+        let detail = MARK_DETAIL_COLUMNS.replace("imported_as", COPY_OF);
         let mut stmt = self.conn.prepare(&format!(
-            "SELECT id, vod_id, kind, at, text, {MARK_DETAIL_COLUMNS} FROM marks WHERE clip_id = ?1 ORDER BY at, id"
+            "SELECT m.id, m.vod_id, m.kind, m.at, m.text, {detail} FROM marks m WHERE m.clip_id = ?1 ORDER BY m.at, m.id"
         ))?;
         let rows = stmt.query_map([id], |r| {
             let at = MarkAt {
@@ -1446,6 +1462,32 @@ impl Db {
             Ok((r.get(0)?, at))
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Those of clip `id`'s marks that show on its timeline (`place_marks`);
+    /// the others are left from footage taken out of it.
+    pub(crate) fn marks_showing(&self, id: i64) -> Result<HashSet<i64>> {
+        let marks = self.clip_marks(id)?;
+        if marks.is_empty() {
+            return Ok(HashSet::new());
+        }
+        Ok(place_marks(&self.edit_pieces(id)?, &marks).into_iter().map(|m| m.id).collect())
+    }
+
+    /// Those of clip `id`'s marks whose moments play in it: not a chapter
+    /// that only shows where its VOD's next piece begins, its own footage
+    /// taken out.
+    pub(crate) fn marks_playing(&self, id: i64) -> Result<HashSet<i64>> {
+        let marks = self.clip_marks(id)?;
+        if marks.is_empty() {
+            return Ok(HashSet::new());
+        }
+        let pieces = self.edit_pieces(id)?;
+        let plays = |m: &MarkAt| {
+            let t = m.at.seconds();
+            pieces.iter().any(|p| p.vod_id == m.vod_id && p.spans().iter().any(|&(a, b)| t >= a && t < b))
+        };
+        Ok(marks.iter().filter(|(_, m)| plays(m)).map(|(id, _)| *id).collect())
     }
 
     /// Puts a mark on clip `clip`, on VOD `vod_id`'s moment `at` (seconds of
@@ -1754,6 +1796,8 @@ impl Db {
         index: Option<usize>,
     ) -> Result<()> {
         self.change(clip, None, |db| {
+            // Before they're in, as a group's (`insert_group`).
+            let playing = db.marks_playing(clip)?;
             for (i, p) in parts.iter().enumerate() {
                 let (start, end) = db.within_vod(p.vod_id, p.start, p.end)?;
                 let new = db.insert_piece(clip, p.vod_id, (start, end), &p.title)?;
@@ -1762,7 +1806,7 @@ impl Db {
                 }
                 db.place(clip, new, index.map(|n| n + i))?;
             }
-            db.bring_marks(clip, marks.unwrap_or_default())
+            db.bring_marks(clip, marks.unwrap_or_default(), &playing)
         })
     }
 
@@ -2162,35 +2206,32 @@ impl Db {
         })
     }
 
-    /// Copies `marks` into clip `into`, with the footage they come with, but
-    /// for one it has already, of the same moment, kind and name (a stretch
-    /// cut out of it and pasted back, or put in twice): a mark shows once,
-    /// where its moment is first played, so two would show there together.
-    pub(crate) fn bring_marks(&self, into: i64, marks: &[MarkAt]) -> Result<()> {
-        let which = |m: &MarkAt| (m.vod_id, m.kind.clone(), m.at, m.text.clone());
-        let mut has: HashSet<_> = self.clip_marks(into)?.iter().map(|(_, m)| which(m)).collect();
-        for m in marks {
-            if has.insert(which(m)) {
-                self.insert_mark_with(into, m.vod_id, &m.kind, m.at, m.text.as_deref(), &m.detail)?;
-            }
+    /// Copies `marks` into clip `into`, with the footage they came with. One
+    /// of the VOD's that `into` has already (its footage put in again) isn't
+    /// copied beside it: the clip's own stays, as it was renamed or moved
+    /// there. `into` has those of its marks in `has` (`marks_showing`, or for
+    /// a clip's `marks_playing`); one left from footage taken out gives way to
+    /// the one that comes.
+    pub(crate) fn bring_marks(&self, into: i64, marks: &[MarkAt], has: &HashSet<i64>) -> Result<()> {
+        let of = |m: &MarkAt| (m.vod_id, m.key());
+        let (own, left): (Vec<_>, Vec<_>) = self.clip_marks(into)?.into_iter().partition(|(id, _)| has.contains(id));
+        let have: HashSet<(i64, String)> = own.iter().map(|(_, m)| of(m)).collect();
+        let coming: Vec<&MarkAt> = marks.iter().filter(|m| !have.contains(&of(m))).collect();
+        for (id, _) in left.iter().filter(|(_, l)| coming.iter().any(|m| of(m) == of(l))) {
+            self.conn.execute("DELETE FROM marks WHERE id = ?1", [id])?;
+        }
+        for m in coming {
+            self.insert_mark_with(into, m.vod_id, &m.kind, m.at, m.text.as_deref(), &m.detail)?;
         }
         Ok(())
     }
 
     /// Copies VOD `vod_id`'s chapters and highlights from `start` to `end`
-    /// into clip `into`: a stretch of it made a clip, or put in one, brings
-    /// them with it. Not one `into` has already, by whatever name: its own
-    /// stays as it is there.
+    /// into clip `into` (`bring_marks`): a stretch of it made a clip, or put
+    /// in one, brings them with it. Called once the stretch is in: a mark the
+    /// clip had there, renamed before that footage was taken out, is its own again.
     pub(crate) fn copy_vod_marks(&self, into: i64, vod_id: i64, start: Flicks, end: Flicks) -> Result<()> {
-        self.conn.execute(
-            "INSERT INTO marks (clip_id, vod_id, kind, at, text, end_at, category, note, source, people, icon, created_at)
-             SELECT ?1, vod_id, kind, at, text, end_at, category, note, source, people, icon, ?5 FROM marks m
-             WHERE clip_id = (SELECT id FROM clips WHERE whole_of = ?2) AND kind != 'cut' AND at >= ?3 AND at < ?4
-               AND NOT EXISTS (SELECT 1 FROM marks o WHERE o.clip_id = ?1 AND o.at = m.at AND o.kind = m.kind
-                               AND o.vod_id = m.vod_id)",
-            params![into, vod_id, start.0, end.0, now()],
-        )?;
-        Ok(())
+        self.bring_marks(into, &self.vod_marks_in(vod_id, start, end)?, &self.marks_showing(into)?)
     }
 
     /// Inserts a piece of `vod_id` in clip `clip_id`, unplaced (position 0).

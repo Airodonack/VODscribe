@@ -1187,11 +1187,12 @@ fn imported_marks_keep_their_detail_in_an_edit() {
     let game = imported(None, None, Some("🎮"));
     db.insert_mark_with(own, vod, "highlight", Flicks::from_seconds(10.0), Some("Ha"), &funny).unwrap();
     db.insert_mark_with(own, vod, "chapter", Flicks::from_seconds(5.0), Some("Play"), &game).unwrap();
-    // Each mark of clip `id` as its timeline shows it: kind, start, and detail.
+    // Each mark of clip `id` as its timeline shows it: kind, start, and what it
+    // brings (not which of the VOD's it's a copy of).
     let shown = |id: i64| -> Vec<(String, f64, MarkDetail)> {
         place_marks(&db.edit_pieces(id).unwrap(), &db.clip_marks(id).unwrap())
             .into_iter()
-            .map(|m| (m.kind, m.start, m.detail))
+            .map(|m| (m.kind, m.start, MarkDetail { imported_as: None, ..m.detail }))
             .collect()
     };
     let at = |end: Option<f64>, d: &MarkDetail| MarkDetail { end, ..d.clone() };
