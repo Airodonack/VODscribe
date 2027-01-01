@@ -6,6 +6,7 @@
   import bttvLogo from "./logos/bttv.png";
   import ffzLogo from "./logos/ffz.png";
   import { settings } from "./appSettings.svelte";
+  import { lessMotion } from "./motion";
   import { os } from "./platform";
 
   // The emote providers chat's word emotes come from (crates/core
@@ -123,7 +124,7 @@
 
   /** Slides the buttons making way; the one being dragged follows the pointer instead. */
   function makeWay(node: Element, places: { from: DOMRect; to: DOMRect }, held: { held: boolean }) {
-    return held.held ? { duration: 0 } : flip(node, places, { duration: 150 });
+    return held.held || lessMotion() ? { duration: 0 } : flip(node, places, { duration: 150 });
   }
 
   let anyOn = $derived(order.some((p) => p.on));
@@ -234,5 +235,11 @@
   .hint {
     margin: 6px 0 0;
     font-size: 12px;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .provider {
+      transition: none;
+    }
   }
 </style>

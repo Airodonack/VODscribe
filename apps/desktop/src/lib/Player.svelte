@@ -1345,4 +1345,10 @@
   :global(.fullscreen) .caption-strip {
     font-size: 22px;
   }
+
+  @media (prefers-reduced-motion: reduce) {
+    .play {
+      transition: background 0.15s;
+    }
+  }
 </style>

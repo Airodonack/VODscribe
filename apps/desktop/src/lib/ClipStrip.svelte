@@ -525,4 +525,16 @@
       left: 100%;
     }
   }
+
+  @media (prefers-reduced-motion: reduce) {
+    .progress {
+      transition: none;
+    }
+
+    .progress.busy {
+      width: 100%;
+      opacity: 0.5;
+      animation: none;
+    }
+  }
 </style>

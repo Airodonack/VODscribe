@@ -90,6 +90,7 @@ Object.assign(globalThis, {
     removeEventListener: (type, cb) => listening.get(type)?.delete(cb),
     getSelection: () => null,
   },
+  matchMedia: () => ({ matches: false }),
   innerWidth: 1000,
   innerHeight: 800,
   document: {

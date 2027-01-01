@@ -11,6 +11,7 @@
 
 import { flip } from "svelte/animate";
 import { tick } from "svelte";
+import { lessMotion } from "./motion";
 
 interface Drag {
   id: number;
@@ -66,11 +67,12 @@ export class Reorder {
    * The list's animation (`animate:reorder.glide={id}`): the rows a drag or key
    * press moves glide to their places. The others go there at once: when a row
    * grows, comes or goes, all those under it move, and each one still gliding
-   * at the next such change costs a layout of the whole list.
+   * at the next such change costs a layout of the whole list. None does with
+   * less motion asked for.
    */
   glide = (row: Element, places: { from: DOMRect; to: DOMRect }, id: number) =>
     // The dragged row follows the pointer.
-    this.#moved.has(id) && !this.lifted(id) ? flip(row, places, { duration: GLIDE }) : { duration: 0 };
+    this.#moved.has(id) && !this.lifted(id) && !lessMotion() ? flip(row, places, { duration: GLIDE }) : { duration: 0 };
 
   /** Rows `ids` are being moved: they glide. */
   #moves(...ids: number[]) {

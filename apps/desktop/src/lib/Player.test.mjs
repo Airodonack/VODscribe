@@ -95,6 +95,7 @@ const element = () => ({
   getContext: () => null,
 });
 page.DOMRect = class {};
+page.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
 page.innerWidth = page.innerHeight = 1000;
 /** The site's frame there now, and what its player was told. @type {any} */
 let frame = null;

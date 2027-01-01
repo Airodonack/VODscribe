@@ -20,6 +20,7 @@
   import { followTarget, thirdDown } from "./follow";
   import { glides } from "./glide";
   import { Marks } from "./marks.svelte";
+  import { lessMotion } from "./motion";
   import { firstPlays, playedLength, playsSame } from "./media";
   import { formatTime } from "./platform";
   import { pressToDrag } from "./pressToDrag";
@@ -1282,7 +1283,7 @@
     if (!go || Math.abs(restFor(i) - (glide.to() ?? scroller.scrollTop)) <= 1) return;
     // Nearby, it glides there, so the eye can keep its place; far (a jump),
     // or with less motion asked for, it's there at once.
-    if (go.far || matchMedia("(prefers-reduced-motion: reduce)").matches) glide.put(restFor(i));
+    if (go.far || lessMotion()) glide.put(restFor(i));
     else glide.start(restFor(i));
   }
   /** Keeps the line playing in view, while the view follows it; a seek or a

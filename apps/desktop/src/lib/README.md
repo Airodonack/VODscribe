@@ -39,6 +39,7 @@ Svelte components (`.svelte`), modules (`.ts`) and stores (`.svelte.ts`). The we
 - `refresh.svelte.ts`: a site's VOD's Refresh details, which asks its site and the file host again.
 - `removal.svelte.ts`: removing a VOD, and deleting its downloaded video.
 - `removeWords.ts`: what's asked before VODs are removed and edits deleted.
+- `motion.ts`: whether the system asks for less movement.
 - `reorder.svelte.ts`: drag to reorder a list, with Alt+↑ and Alt+↓.
 - `readAhead.ts`: reads a VOD before it's opened, so it opens at once.
 - `kept.ts`: what's been read of recent VODs, kept for the session.

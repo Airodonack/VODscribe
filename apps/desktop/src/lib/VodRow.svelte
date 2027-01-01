@@ -679,4 +679,10 @@
   .row-act.warn {
     color: var(--warn);
   }
+
+  @media (prefers-reduced-motion: reduce) {
+    .ring .done {
+      transition: none;
+    }
+  }
 </style>

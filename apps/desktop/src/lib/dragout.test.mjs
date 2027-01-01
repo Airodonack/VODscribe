@@ -39,6 +39,7 @@ export async function resolve(specifier, context, next) {
     return { url: "data:text/javascript," + encodeURIComponent(fakes[specifier]), shortCircuit: true };
   if (specifier === "./pressToDrag" && context.parentURL?.endsWith("/dragout.ts"))
     return next("./pressToDrag.ts", context);
+  if (specifier === "./motion") return next("./motion.ts", context);
   return next(specifier, context);
 }`;
 register("data:text/javascript," + encodeURIComponent(hooks));
@@ -50,6 +51,9 @@ const listening = new Map();
 const send = (e) => {
   for (const cb of [...(listening.get(e.type) ?? [])]) cb({ preventDefault() {}, ...e });
 };
+/** How many ghosts flew to the pointer, and whether the system asks for less movement. */
+let flown = 0;
+let less = false;
 const element = () => ({
   className: "",
   style: {},
@@ -59,7 +63,7 @@ const element = () => ({
   classList: { add() {}, remove() {} },
   append() {},
   remove() {},
-  animate() {},
+  animate: () => void flown++,
   getContext: () => null,
   decode: async () => {},
   /** @param {(b: null) => void} r */
@@ -249,6 +253,7 @@ Object.assign(globalThis, {
     removeEventListener: (type, cb) => listening.get(type)?.delete(cb),
     getSelection: () => null,
   },
+  matchMedia: () => ({ matches: less }),
   innerWidth: 1000,
   innerHeight: 800,
   getComputedStyle: () => ({ getPropertyValue: () => "" }),
@@ -1430,6 +1435,18 @@ test("however a drag out ends, files dropped on the window are added again a mom
 });
 
 /** A carried stretch is said as its length, then its times (dragout.ts `stretchSaid`: "0:05  1:00–1:05"). */
+// dragout.ts `showGhost`: "flying there from `from` (at once, with less motion asked for)".
+test("a stretch picked up flies to the pointer, but not with less motion asked for", async () => {
+  for (const asked of [false, true]) {
+    [flown, less] = [0, asked];
+    const done = carried(5);
+    up(100, 100);
+    await done;
+    assert.equal(flown, asked ? 0 : 1);
+  }
+  less = false;
+});
+
 // dragout.ts `holdToCarry`: "One that moves from where it began, or is let go, off the picture too, carries nothing".
 test("a press on the picture that moves away slowly, or ends off it, carries nothing; one held still does", (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });

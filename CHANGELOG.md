@@ -14,6 +14,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - No wrong picture as VODs open. On a slow computer, the very first frame could flash before the one where you left off.
   - Transcribe again asks only when possible. With part of a finished VOD being transcribed again, T asked whether to replace it all, then refused.
   - Skips don't show the old time. Playing from YouTube or Twitch, it could come back for a moment, or the time stood still when played again from the end.
+  - Less movement where you've asked. With reduced motion set on your system, progress bars, reordered rows and what you drag no longer slide or fly.
   - The picture shows behind a dialog. Settings opened before a video's first frame left the player black till they were closed.
   - Skipping ahead stops at the end. Near the end of a YouTube or Twitch VOD, L or → put the time past it, where M and N were refused.
   - Pause right after a jump holds. YouTube could lose it and play on.

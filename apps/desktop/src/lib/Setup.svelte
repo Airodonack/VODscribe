@@ -317,4 +317,10 @@
     border-radius: 4px;
     background: var(--surface-2);
   }
+
+  @media (prefers-reduced-motion: reduce) {
+    .spin {
+      animation-duration: 2.4s;
+    }
+  }
 </style>

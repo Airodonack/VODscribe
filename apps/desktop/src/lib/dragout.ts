@@ -49,6 +49,7 @@ import { clips } from "./clips.svelte";
 import { cuts } from "./cuts.svelte";
 import { edits, putOf, type Stretch } from "./edits.svelte";
 import { PEAKS_RATE, columns, stretchIn } from "./media";
+import { lessMotion } from "./motion";
 import { formatTime, playsFromFile } from "./platform";
 import { toast } from "./toasts.svelte";
 import { DRAG_SLOP, holds } from "./pressToDrag";
@@ -638,7 +639,7 @@ const atEdge = (e: PointerEvent) =>
   e.clientX <= 0 || e.clientY <= 0 || e.clientX >= innerWidth - 1 || e.clientY >= innerHeight - 1;
 
 /** Puts a carry's `ghost` on the page beside the pointer at (`x`, `y`),
- *  flying there from `from`; returns what moves it with the pointer. */
+ *  flying there from `from` (at once, with less motion asked for); returns what moves it with the pointer. */
 function showGhost(ghost: HTMLElement, from: DOMRect, x: number, y: number) {
   const place = (px: number, py: number) => {
     ghost.style.left = `${px + 14}px`;
@@ -646,6 +647,7 @@ function showGhost(ghost: HTMLElement, from: DOMRect, x: number, y: number) {
   };
   document.body.appendChild(ghost);
   place(x, y);
+  if (lessMotion()) return place;
   ghost.animate(
     [
       {

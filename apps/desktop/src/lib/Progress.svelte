@@ -63,4 +63,17 @@
   .fill.paused {
     background: var(--muted);
   }
+
+  @media (prefers-reduced-motion: reduce) {
+    .fill {
+      transition: none;
+    }
+
+    /* How far isn't known: the whole bar, fainter, rather than a part of it going across. */
+    .fill.indeterminate {
+      width: 100%;
+      opacity: 0.5;
+      animation: none;
+    }
+  }
 </style>
