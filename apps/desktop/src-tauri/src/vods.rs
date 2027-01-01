@@ -743,13 +743,14 @@ fn erase_source(app: &AppHandle, db: &Db, id: i64, kept: bool) -> anyhow::Result
 /// clip bar's) use: each made into a source of its own (`realize`).
 fn realize_all(app: &AppHandle, id: i64) -> anyhow::Result<()> {
     let state = app.state::<AppState>();
-    let ffmpeg = tools::find_ffmpeg(&state.paths.bin()).context(worker::NO_FFMPEG)?;
     let stop = AtomicBool::new(false);
     // Its footage stays till every stretch is made, though no edit uses it (a clip's).
     let _using = crate::footage::using(app, id);
     loop {
         // Each realized piece leaves the list.
         let Some(piece) = state.db.lock().unwrap().pieces_using(id)?.first().map(|p| p.id) else { break };
+        // Looked for once there's something to keep: a VOD nothing uses needs none.
+        let ffmpeg = tools::find_ffmpeg(&state.paths.bin()).context(worker::NO_FFMPEG)?;
         realize(app, &ffmpeg, id, piece, &stop)?;
     }
     // The VOD's files go next (`delete_vod`): a power cut that undid a piece's

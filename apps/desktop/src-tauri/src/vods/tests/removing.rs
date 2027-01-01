@@ -615,6 +615,21 @@ fn a_stretch_that_cannot_be_kept_removes_nothing_and_says_why() {
     assert_eq!(transcript(&app, vod.id), ["The Eagle has landed"]);
 }
 
+/// With no ffmpeg, a VOD no edit uses is removed with its video all the same:
+/// there's nothing of it to keep (vods.rs `realize_all`: "looked for once there's
+/// something to keep"); one an edit uses stays, and the answer says why.
+#[test]
+fn without_ffmpeg_a_vod_nothing_uses_is_removed_with_its_video() {
+    let app = TestApp::new();
+    let unused = a_site_vod(&app);
+    let used = app.add_video_file("Day 3.mp4", 60.0);
+    an_edit(&app, used.id, 10.0, 20.0);
+    std::fs::remove_file(app.ffmpeg.path()).unwrap();
+    assert_eq!(remove_with_video(&app, unused.id), Value::Null);
+    assert_eq!(remove_with_video(&app, used.id), json!(worker::NO_FFMPEG));
+    assert_eq!(listed(&app), [used.id]);
+}
+
 /// A VOD whose video was downloading as it was to be removed with it, and
 /// that stays as what an edit uses couldn't be kept, has that download
 /// still, at the height it was asked at (vods.rs `delete_vod`: "nothing is
