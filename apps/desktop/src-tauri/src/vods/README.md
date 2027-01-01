@@ -3,6 +3,7 @@
 - `tests.rs`: the files in `tests/` that hold the specs of `vods.rs`, and what they share: a transcription asked for and seen through the commands, and the lock-order check.
 - `tests/adding.rs`: adding VODs, and refreshing their details.
 - `tests/list.rs`: listing and ordering VODs.
+- `tests/dragging.rs`: rows of the library dragged out of the window as their files.
 - `tests/removing.rs`: removing VODs, which ends their transcription and chat download, erasing them, and deleting their videos.
 - `tests/transcribing.rs`: asking for a VOD's transcription.
 - `tests/sharing_the_video.rs`: Play and transcribing all of a VOD from a site without its own player, which download the same file, one waiting for the other.

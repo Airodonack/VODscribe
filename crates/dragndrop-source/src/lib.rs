@@ -86,6 +86,13 @@ pub trait Item: Send + Sync {
     fn write(&self, from: &Path, to: &Path) -> std::io::Result<()> {
         placeholder::copy_new(from, to)
     }
+    /// Whether it's a file its user keeps, lent to the drag, of which a
+    /// receiver may take a copy and nothing else: one such makes the whole
+    /// drag so. False unless you say. Read on macOS only
+    /// (`macos::Drag::operations`); elsewhere you offer a copy alone.
+    fn only_copied(&self) -> bool {
+        false
+    }
     /// The receiver called its copy off before it was handed over
     /// (Explorer's Cancel, Finder's cancel on the file).
     fn cancelled(&self) {}

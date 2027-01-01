@@ -378,7 +378,7 @@ export type Received =
  *  whether they went to another app; if they never came, why; and whether
  *  they didn't because the app let go on takes only files already made
  *  (`finished_only`; `receiver`, its name, where the system gives it).
- *  `drag` is the number `dragClips` or `dragEdit` was given for it. */
+ *  `drag` is the number `dragClips`, `dragEdit` or `dragEntries` was given for it. */
 export interface DragEnded {
   drag: number | null;
   delivered: boolean;
@@ -992,6 +992,13 @@ export const api = {
   /** Starts dragging edit `id`'s video out of the window; `drag`, the page's
    *  number for the drag, comes back with its end (`DragEnded`). */
   dragEdit: (id: number, drag: number) => invoke<boolean>("drag_edit", { id, drag }),
+  /** Starts dragging the files of rows of the library out of the window, in
+   *  one drag: VODs that are the user's own files, and rendered edits; refused
+   *  if one of them is neither. `image` and `drag` as `dragClips`'. */
+  dragEntries: (items: LibraryItem[], image: Uint8Array | undefined, drag: number) =>
+    invoke<boolean>("drag_entries", image ?? new Uint8Array(), {
+      headers: { items: items.map(docKey).join(","), drag: String(drag) },
+    }),
   /** `held`: by a key held down since the move before, one step of undo with it. */
   moveMark: (id: number, time: number, held = false) =>
     inOrder(() => marking(invoke<void>("move_mark", { id, time, held }))),

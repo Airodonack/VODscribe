@@ -733,6 +733,7 @@ fn commands() -> impl Fn(tauri::ipc::Invoke<Rt>) -> bool + Send + Sync + 'static
         vods::add_files,
         vods::media_extensions,
         vods::show_file,
+        vods::drag_entries,
         vods::open_file,
         media::media_url,
         media::peaks,

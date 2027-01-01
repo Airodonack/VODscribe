@@ -2221,12 +2221,19 @@ fn briefly(db: &Mutex<Db>, patience: Duration) -> Option<MutexGuard<'_, Db>> {
 fn hand_out_made(app: &AppHandle, id: i64, name: &str, patience: Duration) -> Option<Made> {
     let state = app.state::<AppState>();
     let db = briefly(&state.db, patience)?;
-    Some(match made_in(&db, id) {
+    hand_out_held(app, &db, id, name, patience)
+}
+
+/// `hand_out_made`, the library already held, and waiting `wait` for another
+/// connection's write; an edit's rendered video too (`edits::linked_out`).
+pub(crate) fn hand_out_held(app: &AppHandle, db: &Db, id: i64, name: &str, wait: Duration) -> Option<Made> {
+    let paths = &app.state::<AppState>().paths;
+    Some(match made_in(db, id) {
         Made::Ready(file) => {
-            let given = linked_out(&state.paths, id, &file, &as_file(name, &file));
-            if !given.starts_with(state.paths.clip_names(id)) {
+            let given = linked_out(paths, id, &file, &as_file(name, &file));
+            if !given.starts_with(paths.clip_names(id)) {
                 let note = move |db: &Db| db.hand_out_clip_file(id);
-                match db.within(patience, note) {
+                match db.within(wait, note) {
                     Err(e) if vodscribe_core::db::is_busy(&e) => return None,
                     Err(_) => note_later(app, note),
                     Ok(()) => {}
@@ -2317,7 +2324,7 @@ pub(crate) async fn drag_clip(
         // Before they're named, so that each is made as its name says.
         let promised = state.clips.promise(&ids, settings.clip_encoding());
         let name = |id| drag_name(&db, state.clips.format_of(&db, id, format), id);
-        let names: Vec<_> = ids.iter().map(|&id| Outgoing { name: name(id), job: Some(id) }).collect();
+        let names: Vec<_> = ids.iter().map(|&id| Outgoing { name: name(id), job: Some(id), own: false }).collect();
         let named: Vec<_> = names.iter().map(|o| o.name.as_str()).collect();
         let resolve = crate::resolve::Watch::new(crate::resolve::applies(&settings, &named));
         (names, resolve, promised)
@@ -2328,7 +2335,7 @@ pub(crate) async fn drag_clip(
     drop(promised);
     let file = {
         let handing = handing.clone();
-        move |index| handing.file(index)
+        move |index| Some(handing.file(index))
     };
     let ending = handing.clone();
     let taken = move || handing.taken();
@@ -2467,6 +2474,9 @@ pub(crate) struct DragMaking {
 pub(crate) struct Outgoing {
     pub(crate) name: String,
     pub(crate) job: Option<i64>,
+    /// The user's own file, where they keep it: offered as a copy only
+    /// (`dragndrop_source::Item::only_copied`).
+    pub(crate) own: bool,
 }
 
 /// The name clip `id`'s file goes by where it's handed out: an edit's (or a
@@ -2539,7 +2549,7 @@ pub(crate) fn as_file(name: &str, file: &Path) -> String {
 /// Whether `png` can be a drag's picture: a PNG of reasonable size, as it is
 /// and decoded (one of 100 KB can be 30,000 pixels a side, gigabytes once the
 /// system has it). The page's is 160 wide. Its size is in its first chunk.
-fn fits_a_drag(png: &[u8]) -> bool {
+pub(crate) fn fits_a_drag(png: &[u8]) -> bool {
     let side = |at: usize| png.get(at..at + 4).and_then(|b| Some(u32::from_be_bytes(b.try_into().ok()?)));
     png.len() < (2 << 20)
         && png.starts_with(b"\x89PNG\r\n\x1a\n")
@@ -2550,11 +2560,11 @@ fn fits_a_drag(png: &[u8]) -> bool {
 /// The most pixels a drag's picture has a side (`fits_a_drag`).
 const DRAG_SIDE: u32 = 1024;
 
-/// Starts the system's drag of the files `file` says are where, each by its
-/// place in `names` (ones the app made, or is making; `names` says what each goes by where it's
-/// dropped), showing `image` (a PNG) or the app's icon. When
-/// it's over (once the files went where they were dropped, or couldn't),
-/// `taken` runs if another app took them, then the page hears "drag-ended"
+/// Starts the system's drag of files, `file` saying where the `index`th is
+/// (the app made it, or is making it, or it's the user's own; `names` says
+/// what each goes by where it's dropped), showing `image` (a PNG) or the
+/// app's icon. When it's over (once the files went where they were dropped,
+/// or couldn't), `taken` runs if another app took them, then the page hears "drag-ended"
 /// (`DragEnded`, with the page's `number` for the drag), so what it does next
 /// (deleting a clip made only for the drag) knows; and "drag-let-go", with
 /// that number, as it's let go on another app. `resolve` watches it for
@@ -2567,7 +2577,7 @@ pub(crate) async fn drag_file(
     window: crate::WebviewWindow,
     number: Option<u64>,
     names: Vec<Outgoing>,
-    file: impl Fn(usize) -> Made + Send + Sync + 'static,
+    file: impl Fn(usize) -> Option<Made> + Send + Sync + 'static,
     image: Option<Vec<u8>>,
     resolve: crate::resolve::Watch,
     taken: impl Fn() + Send + Sync + 'static,
@@ -2624,7 +2634,7 @@ fn drag_outcome(
     }
 }
 
-/// The system's drag (`drag_source`) of the files `file` says are where,
+/// The system's drag (`drag_source`) of files, each where `file` says,
 /// made or being made, each offered as the system's receivers take a file
 /// not made yet (`dragndrop_source`): a file manager waits for it, an app that
 /// takes files already made gets them if they are. Once it's over, `taken`
@@ -2639,7 +2649,7 @@ fn start_drag(
     window: &crate::WebviewWindow,
     number: Option<u64>,
     names: Vec<Outgoing>,
-    file: impl Fn(usize) -> Made + Send + Sync + 'static,
+    file: impl Fn(usize) -> Option<Made> + Send + Sync + 'static,
     image: Vec<u8>,
     resolve: crate::resolve::Watch,
     taken: impl Fn() + Send + Sync + 'static,
@@ -2648,14 +2658,14 @@ fn start_drag(
 ) -> Result<()> {
     use crate::drag_source::{self, Event, Failure};
 
-    let file: Arc<dyn Fn(usize) -> Made + Send + Sync> = Arc::new(file);
+    let file: Arc<dyn Fn(usize) -> Option<Made> + Send + Sync> = Arc::new(file);
     let waited: Arc<dyn Fn() + Send + Sync> = Arc::new(waited);
     let items = names
         .into_iter()
         .enumerate()
-        .map(|(index, Outgoing { name, job })| {
+        .map(|(index, Outgoing { name, job, own })| {
             let (app, file, waited) = (window.app_handle().clone(), file.clone(), waited.clone());
-            Box::new(DragFile { app, index, name, job, file, waited }) as Box<dyn drag_source::Item>
+            Box::new(DragFile { app, index, name, job, own, file, waited }) as Box<dyn drag_source::Item>
         })
         .collect();
     let told = window.app_handle().clone();
@@ -2715,15 +2725,16 @@ fn start_drag(
     }
 }
 
-/// A clip's (or an edit's) file in a drag out of the window, the `index`th
-/// that `file` says is where, as the drag asks after it.
+/// A clip's (or an edit's, or a VOD's own) file in a drag out of the window,
+/// the `index`th, where `file` says, as the drag asks after it.
 struct DragFile {
     app: AppHandle,
     index: usize,
     name: String,
     /// The job making it, whose progress macOS shows where it's dropped.
     job: Option<i64>,
-    file: Arc<dyn Fn(usize) -> Made + Send + Sync>,
+    own: bool,
+    file: Arc<dyn Fn(usize) -> Option<Made> + Send + Sync>,
     /// Told when the receiver waits for the file still being made.
     waited: Arc<dyn Fn() + Send + Sync>,
 }
@@ -2736,9 +2747,10 @@ impl crate::drag_source::Item for DragFile {
     fn state(&self) -> crate::drag_source::State {
         use crate::drag_source::State;
         match (self.file)(self.index) {
-            Made::Ready(path) => State::Ready(path),
-            Made::Making => State::Making(self.job.and_then(|id| crate::job_list::progress_of(&self.app, id))),
-            Made::Failed(why) => State::Failed(why),
+            Some(Made::Ready(path)) => State::Ready(path),
+            Some(Made::Making) => State::Making(self.job.and_then(|id| crate::job_list::progress_of(&self.app, id))),
+            Some(Made::Failed(why)) => State::Failed(why),
+            None => State::Failed("That clip is gone.".into()),
         }
     }
 
@@ -2752,6 +2764,10 @@ impl crate::drag_source::Item for DragFile {
             _ => "public.data",
         }
         .into()
+    }
+
+    fn only_copied(&self) -> bool {
+        self.own
     }
 
     // (The receiver's cancel stops nothing here: the page forgets a clip

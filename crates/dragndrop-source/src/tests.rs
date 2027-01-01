@@ -43,12 +43,14 @@ fn folder(name: &str) -> PathBuf {
     dir
 }
 
-/// Item::file_type: "public.data" unless you say, and an item that says
-/// nothing of being waited for or called off is none the worse (`cancelled`
-/// and `waited_for` do nothing by default).
+/// Item::file_type: "public.data" unless you say; Item::only_copied: "False
+/// unless you say"; and an item that says nothing of being waited for or
+/// called off is none the worse (`cancelled` and `waited_for` do nothing by
+/// default).
 #[test]
 fn an_item_that_names_no_type_is_public_data() {
     assert_eq!(Plain.file_type(), "public.data");
+    assert!(!Plain.only_copied());
     Plain.waited_for();
     Plain.waited_for();
     Plain.cancelled();

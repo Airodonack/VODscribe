@@ -877,6 +877,22 @@ fn handed_out(app: &AppHandle, db: &Db, id: i64) -> CmdResult<(PathBuf, String)>
     Ok((path, name))
 }
 
+/// Edit `id`'s video as a drag of several rows hands it out
+/// (`vods::drag_entries`), and the name it goes by; None unless it's rendered
+/// now: with a render under way or failed, its file is the one before. As a
+/// clip's (`clips::hand_out_held`), so never a copy: on a disk that takes no hard
+/// links, copying each whole held the library meanwhile.
+pub(crate) fn linked_out(app: &AppHandle, id: i64) -> Option<(String, PathBuf)> {
+    let state = app.state::<AppState>();
+    let format = Settings::load(&state.paths.settings()).clip_encoding().format();
+    let db = state.db.lock().unwrap();
+    let name = crate::clips::drag_name(&db, format, id);
+    match crate::clips::hand_out_held(app, &db, id, &name, Duration::from_secs(5))? {
+        crate::clips::Made::Ready(given) => Some((crate::clips::as_file(&name, &given), given)),
+        _ => None,
+    }
+}
+
 /// Notes that edit `id`'s video went to another app as `given`: under its
 /// title, or its own file itself where no name could be made, which the app
 /// then never deletes (`Db::hand_out_clip_file`).
@@ -884,6 +900,17 @@ fn taken(app: &AppHandle, db: &Db, id: i64, given: &Path) {
     let named = given.starts_with(app.state::<AppState>().paths.clip_names(id));
     let note = move |db: &Db| if named { db.hand_out_edit(id) } else { db.hand_out_clip_file(id) };
     crate::clips::note_given(app, db, note);
+}
+
+/// A drag of edits `ids`' videos went to another app. (Its own file, where no
+/// name could be made, is noted as the drag begins. A render since has given
+/// the edit another, which no app has: it's not noted as gone itself.)
+pub(crate) fn dropped_on_another(app: &AppHandle, ids: &[i64]) {
+    let state = app.state::<AppState>();
+    let db = state.db.lock().unwrap();
+    for &id in ids {
+        crate::clips::note_given(app, &db, move |db| db.hand_out_edit(id));
+    }
 }
 
 /// Shows edit `id`'s video in the system file manager, under its title
@@ -934,15 +961,9 @@ pub(crate) async fn drag_edit(
     };
     let settings = Settings::load(&app.state::<AppState>().paths.settings());
     let resolve = crate::resolve::Watch::new(crate::resolve::applies(&settings, &[name.as_str()]));
-    // (Its own video is noted already, above. A render since has given the
-    // edit another, which no app has: it's not noted as gone itself.)
-    let taken = move || {
-        let state = app.state::<AppState>();
-        let db = state.db.lock().unwrap();
-        crate::clips::note_given(&app, &db, move |db| db.hand_out_edit(id));
-    };
-    let names = vec![crate::clips::Outgoing { name, job: None }];
-    let file = move |_| crate::clips::Made::Ready(path.clone());
+    let taken = move || dropped_on_another(&app, &[id]);
+    let names = vec![crate::clips::Outgoing { name, job: None, own: false }];
+    let file = move |_| Some(crate::clips::Made::Ready(path.clone()));
     let dropped = move |out_now: bool| {
         if !out_now {
             giving.lock().unwrap().take();

@@ -416,8 +416,14 @@ impl Drag {
     /// What your `NSDraggingSource` offers
     /// (`draggingSession:sourceOperationMaskForDraggingContext:`): Copy,
     /// and Generic for apps that ask for that (VLC: offered Copy alone, it
-    /// refused every drop).
-    pub fn operations() -> NSDragOperation {
+    /// refused every drop). Copy alone with an item that's
+    /// [`Item::only_copied`]: what Generic does is the receiver's to say, and
+    /// with Command held it's all a receiver is offered; a Command-drag in
+    /// Finder is a move.
+    pub fn operations(&self) -> NSDragOperation {
+        if self.hand.items.iter().any(|item| item.only_copied()) {
+            return NSDragOperation::Copy;
+        }
         NSDragOperation::Copy | NSDragOperation::Generic
     }
 

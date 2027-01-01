@@ -11,7 +11,7 @@ use anyhow::Context;
 use serde::Serialize;
 use tauri::{Manager, State};
 use vodscribe_core::asked::Queue;
-use vodscribe_core::db::{Db, SearchFilter, SearchHit, Status, VideoLeft, Vod, give_way};
+use vodscribe_core::db::{ClipStatus, Db, SearchFilter, SearchHit, Status, VideoLeft, Vod, give_way};
 use vodscribe_core::edits::LibraryItem;
 use vodscribe_core::query::QueryInfo;
 use vodscribe_core::search::AuthorSuggestion;
@@ -20,6 +20,7 @@ use vodscribe_core::stretches::{self, Stretch};
 use vodscribe_core::{Paths, clips, fetch, local, pipeline, thumbs, tools};
 
 use crate::AppHandle;
+use crate::clips::{Made, Outgoing};
 use crate::worker::{self, Stop};
 use crate::{AppState, CmdResult, emit_vod, err, thumbnails};
 
@@ -413,6 +414,135 @@ pub(crate) async fn show_file(app: AppHandle, state: State<'_, AppState>, id: i6
     let file = pipeline::file_on_disk(&state.db.lock().unwrap(), &state.paths, id).map_err(err)?;
     let file = file.ok_or("That VOD has no file on this computer.")?;
     crate::system::reveal(&app, Path::new(&file))
+}
+
+/// Row `item` of the library as the page names it in a header: "vod:3", "edit:5".
+fn item_named(named: &str) -> Option<LibraryItem> {
+    let (kind, id) = named.trim().split_once(':')?;
+    let id = id.parse().ok()?;
+    match kind {
+        "vod" => Some(LibraryItem::Vod(id)),
+        "edit" => Some(LibraryItem::Edit(id)),
+        _ => None,
+    }
+}
+
+/// What row `item` of the library is called, and the file `drag_entries` can
+/// give for it, if it has one: a VOD's that's the user's own media file, or
+/// the video of an edit that's rendered now (not the one before, with a
+/// render under way or failed). None for a video the app keeps itself
+/// (downloaded, or its copy of a file received): it's named by a number, and
+/// Delete video or Remove deletes it, under an editor using it.
+fn file_to_give(db: &Db, item: LibraryItem) -> anyhow::Result<(String, Option<PathBuf>)> {
+    let (title, file) = match item {
+        LibraryItem::Vod(id) => match db.vod(id)? {
+            Some(vod) => {
+                let own = |file: &String| !vod.received && local::is_media(Path::new(file));
+                (vod.info.title, vod.source_path.filter(own))
+            }
+            None => (String::new(), None),
+        },
+        LibraryItem::Edit(id) => {
+            let rendered = db.clip(id)?.filter(|edit| edit.status == ClipStatus::Ready);
+            (db.clip_title(id)?.unwrap_or_default(), rendered.and_then(|edit| edit.file_path))
+        }
+    };
+    Ok((title, file.map(PathBuf::from)))
+}
+
+/// Why no drag began: the rows called `without` have no file to give.
+fn none_to_give(without: &[String]) -> String {
+    let which = match without {
+        [title] if !title.is_empty() => format!("“{title}”"),
+        rows => format!("{} of these", rows.len()),
+    };
+    format!("{which} can't be dragged out. Only your own files and rendered edits can.")
+}
+
+/// Starts dragging the files of rows of the library out of the window, in one
+/// drag, into another app: a VOD's own file where the user keeps it, which the
+/// app only reads and offers as a copy only (`Outgoing::own`; a few apps move
+/// or trash what's dropped on them whatever is offered, which no drag can
+/// stop), an edit's rendered video under its title (`edits::linked_out`). All
+/// of them or, if one has no file to give (`file_to_give`), none, saying so.
+/// The header "items" names them in their order (`item_named`), by id, not
+/// path, so the page can't offer any other file; "drag" and the picture are as
+/// `clips::drag_clip`'s. False if it didn't begin, the button up first.
+#[tauri::command]
+pub(crate) async fn drag_entries(
+    app: AppHandle,
+    window: crate::WebviewWindow,
+    request: tauri::ipc::Request<'_>,
+) -> CmdResult<bool> {
+    let items: Vec<LibraryItem> = request
+        .headers()
+        .get("items")
+        .and_then(|v| v.to_str().ok()?.split(',').map(item_named).collect())
+        .filter(|items: &Vec<LibraryItem>| !items.is_empty())
+        .ok_or("Nothing named to drag.")?;
+    let number = request.headers().get("drag").and_then(|v| v.to_str().ok()?.parse().ok());
+    let image = match request.body() {
+        tauri::ipc::InvokeBody::Raw(png) if crate::clips::fits_a_drag(png) => Some(png.clone()),
+        _ => None,
+    };
+    let edits: Vec<i64> = items
+        .iter()
+        .filter_map(|item| match item {
+            LibraryItem::Edit(id) => Some(*id),
+            LibraryItem::Vod(_) => None,
+        })
+        .collect();
+    // Noted as being handed out from before they're looked at till the drag
+    // is over, as `edits::drag_edit` does: a render ending meanwhile leaves them.
+    let giving = Mutex::new(Some(app.state::<AppState>().clips.giving(&edits)));
+    let rows = {
+        let state = app.state::<AppState>();
+        let db = state.db.lock().unwrap();
+        items.iter().map(|&item| file_to_give(&db, item)).collect::<anyhow::Result<Vec<_>>>().map_err(err)?
+    };
+    // (Looked for with the library let go: the user's disk may be slow.)
+    let mut files = Vec::with_capacity(rows.len());
+    let mut without = Vec::new();
+    for (title, file) in rows {
+        match file.filter(|file| file.is_file()) {
+            Some(file) => files.push((title, file)),
+            None => without.push(title),
+        }
+    }
+    if !without.is_empty() {
+        return Err(none_to_give(&without));
+    }
+    let mut names = Vec::with_capacity(files.len());
+    let mut paths = Vec::with_capacity(files.len());
+    let mut rendered = Vec::new();
+    for (&item, (title, file)) in items.iter().zip(files) {
+        let (name, path) = match item {
+            LibraryItem::Vod(_) => {
+                (file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), file)
+            }
+            LibraryItem::Edit(id) => {
+                let given = crate::edits::linked_out(&app, id).ok_or_else(|| none_to_give(&[title]))?;
+                rendered.push(id);
+                given
+            }
+        };
+        names.push(Outgoing { name, job: None, own: matches!(item, LibraryItem::Vod(_)) });
+        paths.push(path);
+    }
+    let taken = move || crate::edits::dropped_on_another(&app, &rendered);
+    // (Asked on the UI thread, once per file: only the one asked about is looked for.)
+    let file = move |index: usize| {
+        let path: &PathBuf = paths.get(index)?;
+        Some(if path.is_file() { Made::Ready(path.clone()) } else { Made::Failed("Its file is gone.".into()) })
+    };
+    let dropped = move |out_now: bool| {
+        if !out_now {
+            giving.lock().unwrap().take();
+        }
+    };
+    // (Not watched for DaVinci Resolve: no setting changes the format of the user's own files.)
+    let resolve = crate::resolve::Watch::new(false);
+    crate::clips::drag_file(window, number, names, file, image, resolve, taken, dropped, || {}).await
 }
 
 #[tauri::command]

@@ -509,6 +509,28 @@ const pair = () => [
   { id: 4, start: 5, end: 10, shown: false, status: "waiting", file_path: null },
 ];
 const tick = () => new Promise((r) => setTimeout(r, 20));
+/** Two rows picked in the library, carried from (100, 100). @param {(image: unknown, drag: number) => Promise<boolean>} [handOut] */
+const carriedRows = (handOut) =>
+  carrySet(
+    /** @type {Parameters<typeof carrySet>[0]} */ (
+      /** @type {unknown} */ ({
+        items: [
+          { kind: "vod", id: 1 },
+          { kind: "vod", id: 2 },
+        ],
+        label: "2 VODs",
+        stretches: [],
+        handOut,
+        from: { left: 0, top: 0, width: 10, height: 10 },
+        x: 100,
+        y: 100,
+      })
+    ),
+  );
+/** Asks for the system's drag of rows, noting its number. @param {unknown} _image @param {number} drag */
+const rowsOut = async (_image, drag) => (fake.dragged.push("rows"), fake.numbers.push(drag), fake.begins());
+/** A drag let go on another app that took it. */
+const took = { delivered: true, failed: null, finished_only: false, receiver: null };
 
 // (Let go just past the edge, before their files are made: no system drag,
 // whose minute-long timers would hold the test up.)
@@ -1035,6 +1057,91 @@ test("let go where Resolve may be: its note asks, and the clips go as any drop's
   assert.deepEqual(fake.resolve, [["maybe", 2]]);
   assert.deepEqual(fake.kept, []);
   assert.deepEqual(fake.deleted, [3, 4]);
+});
+
+// dragout.ts `carrySet`: "Past the window's edge, the system's drag … (rows of the library: of their own files, `handOut`)."
+test("rows of the library taken past the edge go out in the system's drag, once", async () => {
+  reset();
+  const done = carriedRows(rowsOut);
+  move(500, 400);
+  assert.deepEqual(fake.dragged, [], "asked for inside the window");
+  move(0, 400);
+  move(0, 410);
+  await done;
+  assert.deepEqual(fake.dragged, ["rows"]);
+  assert.equal(draggingOut(), true, "its files coming back would be added");
+  fake.ended(took);
+  assert.equal(fake.listeners.size, 0, "still listening for its end");
+  assert.deepEqual([fake.added, fake.toasts, fake.deleted], [[], [], []]);
+});
+
+// dragout.ts `handOut`: "Brought back over the window, it goes where a carry inside could".
+test("rows brought back over the window go in the edit they're dropped on", async () => {
+  reset();
+  const done = carriedRows(rowsOut);
+  move(0, 400);
+  await done;
+  under = editRow(7);
+  backOver(150, 300);
+  assert.equal(fake.edits.dropTarget, 7);
+  backDropped(150, 300);
+  assert.deepEqual(
+    fake.added.map((a) => a.slice(0, 2)),
+    [["put", 7]],
+  );
+  fake.ended({ ...took, delivered: false });
+  backDropped(150, 300);
+  assert.equal(fake.added.length, 1, "dropped again after its end");
+});
+
+// dragout.ts `handOut`: "Refused, or its files not handed over, it says why."
+test("rows refused, or not handed over, say why", async () => {
+  reset();
+  const done = carriedRows(async () => {
+    throw "“Day 1” can't be dragged out.";
+  });
+  move(0, 400);
+  await done;
+  assert.deepEqual(fake.toasts, ["“Day 1” can't be dragged out."]);
+  assert.equal(fake.listeners.size, 0);
+
+  const next = carriedRows(rowsOut);
+  move(0, 400);
+  await next;
+  fake.ended({ ...took, delivered: false, failed: "Its file is gone." });
+  assert.equal(fake.toasts.at(-1), "Couldn't hand over the files: Its file is gone.");
+});
+
+test("rows let go just past the edge, before the drag began, go nowhere", async () => {
+  reset();
+  const done = carriedRows(rowsOut);
+  move(0, 400);
+  up(0, 400);
+  await done;
+  assert.deepEqual([fake.dragged, fake.added, fake.toasts], [[], [], []]);
+  assert.equal(fake.listeners.size, 0);
+});
+
+// dragout.ts `handOut`: "None begun, so files dropped in next aren't its own."
+test("rows let go as their drag was being set up: files dropped in next are heard", async () => {
+  reset();
+  const done = carriedRows(rowsOut);
+  move(0, 400);
+  while (!fake.listeners.size) await Promise.resolve();
+  up(0, 400);
+  await done;
+  assert.deepEqual(fake.dragged, []);
+  assert.equal(fake.listeners.size, 0);
+  assert.equal(draggingOut(), false, "still taken for a drag of its own");
+});
+
+test("rows with no drag out of the window (the website's demo) end at the edge", async () => {
+  reset();
+  const done = carriedRows();
+  move(0, 400);
+  await done;
+  assert.equal(fake.clips.carried, 0);
+  assert.deepEqual(fake.dragged, []);
 });
 
 test("a drag whose file couldn't be made says so once it's over", async () => {
@@ -1567,9 +1674,6 @@ test("a carried stretch is said as its length then its times", () => {
   assert.equal(stretchSaid(3725, 3785), "1:00  1:02:05–1:03:05");
 });
 
-/** How a drag ends that another app took. */
-const took = { delivered: true, failed: null, finished_only: false, receiver: null };
-
 // (0.6.0: "drop files and links anywhere" adds them; dragout.ts `letGoElsewhere`.)
 test("clips let go on another app: other files dropped in are heard while they're still on their way, their own aren't", async () => {
   reset();
@@ -1593,6 +1697,17 @@ test("clips let go on another app: other files dropped in are heard while they'r
   fake.ended(took);
   await tick();
   assert.deepEqual(fake.deleted, [3, 4]);
+  assert.equal(fake.letGoListeners.size, 0, "still listening for it");
+});
+
+test("rows let go on another app: files dropped in are heard while that one copies theirs", async () => {
+  reset();
+  const done = carriedRows(rowsOut);
+  move(0, 400);
+  await done;
+  fake.letGo();
+  assert.equal(draggingOut(), false, "files dropped in go unheard till the drag is over");
+  fake.ended(took);
   assert.equal(fake.letGoListeners.size, 0, "still listening for it");
 });
 

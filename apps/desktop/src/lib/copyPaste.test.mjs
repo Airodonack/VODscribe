@@ -33,6 +33,7 @@ const fakes = {
   "/bulk.ts": {
     ...both,
     "./actions": `export const removeEntries = async () => {};`,
+    "./demo": `export const DEMO = false;`,
     "./dragout": `export const carrySet = () => {}, forgetHidden = () => {}; export const pullStretch = async () => null;
       export const exportStretches = async () => {}; export const stretchSaid = () => "";`,
     "./media": `export const inEdit = () => undefined;`,

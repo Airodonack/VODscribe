@@ -43,7 +43,7 @@ One file per scenario, each on an empty library. A scenario's `expects` says wha
 - `legend.mjs`: the keyboard legend under the player's controls.
 - `library-needs-newer.mjs`: a library marked for a newer version isn't opened or changed.
 - `marks-undo.mjs`: highlights and chapters made, written, deleted and brought back.
-- `multi-drop.mjs`: several things picked put in an edit together.
+- `multi-drop.mjs`: several things picked put in an edit together, or dragged out of the window as their files.
 - `multi-select.mjs`: picking several things at once, as in a file manager.
 - `navigation.mjs`: Ctrl+F, and back and forward between what was open.
 - `perf-exit.mjs`: quitting, timed, from each state a person quits from.

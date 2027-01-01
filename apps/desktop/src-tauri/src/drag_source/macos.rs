@@ -35,7 +35,7 @@ define_class!(
     unsafe impl NSDraggingSource for Source {
         #[unsafe(method(draggingSession:sourceOperationMaskForDraggingContext:))]
         fn mask(&self, _session: &NSDraggingSession, _context: NSDraggingContext) -> NSDragOperation {
-            Drag::operations()
+            self.ivars().drag.operations()
         }
 
         #[unsafe(method(draggingSession:endedAtPoint:operation:))]

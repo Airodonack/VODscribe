@@ -295,7 +295,7 @@ function noWayBack(own: typeof back) {
 
 /**
  * Once drag `mine` is let go on another app, it can't come back over the
- * window as `own`, and files dropped there are others', to add: its clips may
+ * window as `own`, and files dropped there are others', to add: its files may
  * be minutes being made or copied yet, and "drag-ended" comes only then.
  * Unless another drag has begun since, whose window it is. Gives what stops
  * listening for it.
@@ -352,6 +352,54 @@ export async function dragEditOut(edit: Edit): Promise<void> {
     return false;
   });
   if (!began) stop?.();
+}
+
+/** Asks for the system's drag of files that are there already, with its
+ *  picture and the page's number for it; false if the button came up first. */
+type HandOut = (image: Uint8Array | undefined, drag: number) => Promise<boolean>;
+
+/**
+ * Starts the system's drag of files that are there already (`start`, given
+ * the picture and the page's number for the drag), while `held()`, the button
+ * is still down. Brought back over the window, it goes where a carry inside
+ * could, as clips dragged out do (`dragOut`). Refused, or its files not
+ * handed over, it says why.
+ */
+async function handOut(start: HandOut, image: Uint8Array | undefined, held: () => boolean): Promise<void> {
+  out = true;
+  outgoing = [];
+  const mine = (drags = ++numbered);
+  const own = back;
+  let stop: (() => void) | undefined;
+  let stopLetGo: (() => void) | undefined;
+  let ended = false;
+  const over = (end?: DragEnded) => {
+    if ((end && end.drag !== mine) || ended) return;
+    ended = true;
+    stop?.();
+    stopLetGo?.();
+    if (end?.failed) toast.show(`Couldn't hand over the files: ${end.failed}`);
+    noWayBack(own);
+    // Events about the drag can come just after its end (`dragOut`).
+    setTimeout(() => {
+      if (mine === drags) out = false;
+    }, 1000);
+  };
+  stop = await events.dragEnded(over).catch(() => undefined);
+  stopLetGo = await letGoElsewhere(mine, own);
+  // Let go while that was set up: a drag begun now would never end
+  // (`dragOut`). None begun, so files dropped in next aren't its own.
+  if (!held()) {
+    over();
+    if (mine === drags) out = false;
+    return;
+  }
+  performance.mark("drag-start");
+  const began = await start(image, mine).catch((e) => {
+    toast.show(String(e));
+    return false;
+  });
+  if (!began) over();
 }
 
 /** How Settings › Encoding names each codec and quality (Settings.svelte shows these). */
@@ -786,8 +834,10 @@ interface Payload {
    *  the edit made for it on "Make new edit", if one was. */
   put: (target: Target, made: Promise<Clip[]> | null, created?: (edit: Edit | null) => void) => Promise<boolean> | null;
   /** Makes the clips whose files go out past the window's edge (not in the
-   *  clip bar: only for the drag); with none, the carry ends there. */
+   *  clip bar: only for the drag); with none, and no `handOut`, the carry ends there. */
   files?: () => Promise<Clip[]>;
+  /** With no clips to make: asks for the system's drag of its files past the window's edge. */
+  handOut?: HandOut;
   /** Whether those are made as the carry begins (their footage is here: no download), not at the edge. */
   early?: boolean;
   /** The VOD they're clips of, if it's one; else they're the open edit's. */
@@ -1060,7 +1110,18 @@ function carryWith(p: Payload): Promise<void> {
       stopScrolling();
       const ahead = early;
       early = null;
-      if (!files) return finish();
+      if (!files) {
+        try {
+          const png = p.handOut && (await p.image());
+          if (p.handOut && down) {
+            back = bringsBack(p);
+            await handOut(p.handOut, png, () => down);
+          }
+        } finally {
+          finish();
+        }
+        return;
+      }
       // From here to "drag-start" is what's waited at the edge (tests time it).
       performance.mark("carry-out");
       clips.overBar = false;
@@ -1189,8 +1250,11 @@ export interface CarrySet {
   /** The open VOD's stretches among them: its clip bar keeps them as clips. */
   stretches: { start: number; end: number }[];
   /** Makes the clips whose files go out past the window's edge (one only for
-   *  the drag isn't in the clip bar); none for rows of the library. */
+   *  the drag isn't in the clip bar); none for rows of the library, whose
+   *  files are there already (`handOut`). */
   files?: () => Promise<Clip[]>;
+  /** For those rows: asks for the system's drag of their files. */
+  handOut?: HandOut;
   /** Whether those are made as the carry begins (their footage is here: no download), not at the edge. */
   early?: boolean;
   /** The open VOD, if the files are its clips; else they're the open edit's. Either way made as clips are made now. */
@@ -1278,7 +1342,7 @@ function deck(faces: Face[] | Promise<Face[]>, count: number, label: string) {
  * new edit", the open edit's timeline (where the marker shows) or the clip
  * bar (clips there), all in the order picked, as one change. Past the
  * window's edge, the system's drag of all their files, once they're made
- * (rows of the library have none: the carry ends there). Its ghost is
+ * (rows of the library: of their own files, `handOut`). Its ghost is
  * `carry`'s for the first, with the next stacked behind it (`deck`), so one
  * looks as it would carried alone. Resolves once it's dropped, taken out of
  * the window, or let go.
@@ -1328,6 +1392,7 @@ export function carrySet(set: CarrySet): Promise<void> {
       return null;
     },
     files: set.files,
+    handOut: set.handOut,
     early: set.early,
     vodId: set.vodId,
     home: set.home,

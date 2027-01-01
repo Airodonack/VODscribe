@@ -13,9 +13,10 @@
 // elsewhere, the whole timeline of what's open, from its start to its end.
 
 import { removeEntries } from "./actions";
-import { api, docKey, type Clip, type Doc, type Edit, type Put, type Vod } from "./api";
+import { api, docKey, type Clip, type Doc, type Edit, type LibraryItem, type Put, type Vod } from "./api";
 import { clips } from "./clips.svelte";
 import { cuts } from "./cuts.svelte";
+import { DEMO } from "./demo";
 import {
   carrySet,
   exportStretches,
@@ -218,16 +219,23 @@ async function entryFaces(items: Put[]): Promise<Face[]> {
 }
 
 /** Carries the rows picked in the library from (`x`, `y`) (a drag of one of
- *  them, flying from `from`), into an edit: see dragout.ts `carrySet`. */
+ *  them, flying from `from`), into an edit, or out of the window as their
+ *  files (not from the website's demo): see dragout.ts `carrySet`. */
 export function carryEntries(from: DOMRect, x: number, y: number) {
   const items = chosenEntries();
   if (!items.length) return;
+  const rows = items.flatMap((p): LibraryItem[] =>
+    p.kind === "vod" ? [{ kind: "vod", id: p.id }] : p.kind === "clip" ? [{ kind: "edit", id: p.id }] : [],
+  );
   const vods = items.filter((p) => p.kind === "vod").length;
   const label = count([
     [vods, "VOD", "VODs"],
     [items.length - vods, "edit", "edits"],
   ]);
-  void carrySet({ items, label, faces: entryFaces(items), stretches: [], from, x, y });
+  const handOut = DEMO
+    ? undefined
+    : (image: Uint8Array | undefined, drag: number) => api.dragEntries(rows, image, drag);
+  void carrySet({ items, label, faces: entryFaces(items), stretches: [], handOut, from, x, y });
 }
 
 /**

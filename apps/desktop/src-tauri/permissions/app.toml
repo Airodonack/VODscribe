@@ -33,6 +33,7 @@ permissions = [
   "allow-add-files",
   "allow-media-extensions",
   "allow-show-file",
+  "allow-drag-entries",
   "allow-open-file",
   "allow-media-url",
   "allow-peaks",

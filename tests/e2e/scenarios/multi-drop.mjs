@@ -13,7 +13,9 @@
 // one drag, both files. In the library: two more files picked, Add to edit…
 // above the list (after New edit let go of before saying where, which makes
 // no edit) puts each whole on the edit's clip bar; pointing at
-// Transcribe on one lights up both, and its click asks for both.
+// Transcribe on one lights up both, and its click asks for both. Then (Linux)
+// one of the two dragged out of the window with the system's mouse: one drag,
+// with both VODs' own files, called off.
 // Before the library: two cuts inside one of the edit's pieces, and the
 // stretch between them Alt-dragged onto its clip bar goes as itself, not as
 // the whole piece. In the library, one row clicked and another Ctrl-clicked
@@ -654,6 +656,58 @@ export default {
     await until("both asked for", async () => (await statuses()).every((s) => s !== "none"), SAVED);
     ctx.log(`Transcribe on one of two picked asked for both: ${(await statuses()).join(", ")}`);
     await until("both transcribed", async () => (await statuses()).every((s) => s === "done"), 10 * MINUTE);
+
+    // One of the two rows dragged out of the window with the system's mouse:
+    // one drag with both files, the user's own. Transcribe let go of them
+    // (`transcribeChosen`), but for the open one: the other is picked again.
+    if (!why) await dragOutRows();
+    async function dragOutRows() {
+      await click(b, "toggle");
+      await until(
+        "both picked for the drag",
+        () => app.js(`return document.querySelector("aside .picked .count")?.textContent.trim() === "2 VODs"`),
+        10_000,
+      );
+      await app.js(
+        `window.__dragsEnded = 0;
+         window.__entered = [];
+         performance.clearMarks();
+         document.querySelector(arguments[0]).scrollIntoView({ block: "center" });`,
+        row(a),
+      );
+      const at = await os.rectOf(app, `${row(a)} .main`);
+      const page = await os.windowRect(app);
+      const [x, y] = [at.x + Math.round(at.w / 2), at.y + Math.round(at.h / 2)];
+      const steps = [
+        ["down", x, y],
+        ["wait", 100],
+      ];
+      for (let i = 1; i <= 10; i++) steps.push(["move", Math.round(x + (page.x - x) * (i / 10)), y], ["wait", 50]);
+      await os.gesture(steps);
+      await until(
+        "the system's drag of the rows",
+        () => app.js(`return performance.getEntriesByName("drag-start").length > 0`),
+        30_000,
+      );
+      await os.gesture([
+        ["move", page.x + 40, y],
+        ["wait", 300],
+        ["move", page.x + 80, y],
+        ["wait", 500],
+      ]);
+      const paths = await until(
+        "the rows' drag, back over the window",
+        () => app.js(`return window.__entered.find((p) => p.length) ?? false`),
+        10_000,
+      ).catch(() => null);
+      await os.gesture([["key", "Escape"], ["wait", 300], ["up"]]);
+      await until("the rows' drag, over", () => app.js("return window.__dragsEnded"), 10_000);
+      const own = (await app.invoke("list_vods")).filter((v) => [a, b].includes(v.id)).map((v) => v.source_path);
+      if (paths?.toSorted().join() !== own.toSorted().join())
+        throw new Error(`the rows' drag held ${JSON.stringify(paths)}, not ${JSON.stringify(own)}`);
+      ctx.log("two VODs picked, one dragged out of the window: one drag with both files");
+      await sleep(1500);
+    }
 
     // What's carried, as the ghost shows it: one alone as ever, several as a
     // deck. An edit of a video's first three seconds (red, lime, blue), a

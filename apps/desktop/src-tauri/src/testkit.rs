@@ -856,6 +856,16 @@ impl TestApp {
         self.invoke_with("drag_clip", tauri::ipc::InvokeBody::Raw(picture.to_vec()), headers)
     }
 
+    /// Starts dragging rows of the library, "vod:3" or "edit:5", out of the
+    /// window, as the page does (`vods::drag_entries`); as `drag_out` else.
+    pub(crate) fn drag_out_rows(&self, rows: &[String]) -> Result<Value, Value> {
+        let number = self.dragged.fetch_add(1, Ordering::SeqCst) + 1;
+        let mut headers = tauri::http::HeaderMap::new();
+        headers.insert("items", rows.join(",").parse().unwrap());
+        headers.insert("drag", number.to_string().parse().unwrap());
+        self.invoke_with("drag_entries", tauri::ipc::InvokeBody::Raw(Vec::new()), headers)
+    }
+
     /// How the next drag to end ended, as the page hears it ("drag-ended",
     /// `clips::DragEnded`), once it has: the first call gives the first
     /// drag's end, the next the second's.
@@ -1973,6 +1983,11 @@ impl Drag {
     /// Its files' types, as macOS names them.
     pub(crate) fn file_types(&self) -> Vec<String> {
         self.items.iter().map(|item| item.file_type()).collect()
+    }
+
+    /// Whether macOS offers it as a copy only (`dragndrop_source::Item::only_copied`).
+    pub(crate) fn only_copied(&self) -> bool {
+        self.items.iter().any(|item| item.only_copied())
     }
 
     /// The picture shown under the pointer (a PNG).

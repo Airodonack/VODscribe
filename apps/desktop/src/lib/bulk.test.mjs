@@ -72,6 +72,8 @@ const fake = {
   actions: [],
   /** What the clip bar of an edit was asked to make at once. @type {unknown[]} */
   madeAll: [],
+  /** What `api.dragEntries` was given, each time. @type {unknown[][]} */
+  rowsOut: [],
   /** What carrySet was given, each time. @type {any[]} */
   carried: [],
   /** The clip a stretch is pulled out as for a drag: by default, a clip not on the bar. */
@@ -113,6 +115,8 @@ const fake = {
       fake.direct.push(["edit", id, start, end, shown]),
       { id: 4000 + start, shown }
     ),
+    /** @param {unknown[]} asked */
+    dragEntries: async (...asked) => (fake.rowsOut.push(asked), true),
     /** @param {number} id */
     deleteClip: async (id) => void fake.forgotten.push(id),
     /** @param {number} id */
@@ -227,6 +231,7 @@ function fresh() {
   snippets.set([]);
   fake.asked.length = fake.deleted.length = fake.undone.length = fake.removed.length = 0;
   fake.madeAll.length = fake.exported.length = fake.toasts.length = fake.actions.length = fake.carried.length = 0;
+  fake.rowsOut.length = 0;
   fake.pulls.length = fake.made.length = fake.forgotten.length = fake.put.length = 0;
   fake.inUse = [];
   fake.pullFails = false;
@@ -884,6 +889,26 @@ test("carrying rows says how many VODs and edits, takes each VOD whole and an ed
     { vodId: 1, start: 0 },
     { inEdit: true, start: 0, end: Infinity },
     { vodId: 3, start: 0 },
+  ]);
+});
+
+// bulk.ts `carryEntries`: "out of the window as their files".
+test("rows carried out of the window are asked for by what they are, in the order picked", async () => {
+  fresh();
+  library.set([vod(3), edit(2), vod(1)]);
+  bulk.carryEntries(box, 5, 6);
+  const image = new Uint8Array([1]);
+  assert.equal(await fake.carried[0].handOut(image, 4), true);
+  assert.deepEqual(fake.rowsOut, [
+    [
+      [
+        { kind: "vod", id: 3 },
+        { kind: "edit", id: 2 },
+        { kind: "vod", id: 1 },
+      ],
+      image,
+      4,
+    ],
   ]);
 });
 

@@ -8,6 +8,7 @@ use super::*;
 use crate::testkit::TestApp;
 
 mod adding;
+mod dragging;
 mod list;
 mod reading;
 mod removing;
