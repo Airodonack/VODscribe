@@ -22,7 +22,7 @@
   // Without a mouse, A asks which edit what's picked (pills and stretches of
   // the timeline) goes in (AddToEdit.svelte), as on a highlight's row.
 
-  import { untrack } from "svelte";
+  import { tick, untrack } from "svelte";
   import type { Clip, Vod } from "./api";
   import { clips } from "./clips.svelte";
   import { cuts } from "./cuts.svelte";
@@ -105,6 +105,12 @@
     if (renaming !== clip.id) return;
     renaming = null;
     if (draft.trim() && draft.trim() !== clip.title) clips.rename(clip.id, draft);
+  }
+
+  /** Renaming over, by key: the name has the keys again, as before it was written. */
+  async function backToName(clip: Clip) {
+    await tick();
+    strip?.querySelector<HTMLElement>(`.chip[data-clip="${clip.id}"] .name`)?.focus();
   }
 
   function focus(el: HTMLInputElement) {
@@ -284,6 +290,7 @@
           onkeydown={(e) => {
             if (e.key === "Enter") finishRename(clip);
             else if (e.key === "Escape") renaming = null;
+            if (renaming === null) void backToName(clip);
             e.stopPropagation();
           }}
           aria-label="Clip name"
@@ -300,9 +307,12 @@
           tabindex="0"
           title="Double-click to open it in the editor · F2 renames it"
           onkeydown={(e) => {
-            if (e.key === "Enter" && picked) edits.openEdit(clip.id);
-            else if (e.key === "Enter" || e.key === "F2") startRename(clip);
-            else return;
+            if (e.key !== "Enter" && e.key !== "F2") return;
+            // Held down, it's one press: the one that ended a rename, too.
+            if (!e.repeat) {
+              if (e.key === "Enter" && picked) edits.openEdit(clip.id);
+              else startRename(clip);
+            }
             e.preventDefault();
             e.stopPropagation();
           }}>{clip.title}</span
