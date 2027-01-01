@@ -133,24 +133,37 @@ export const playedLength = (piece: { start: number; end: number }) =>
   playedSpans(piece.start, piece.end).reduce((sum, [a, b]) => sum + b - a, 0);
 
 /**
+ * What an edit of `pieces` plays, one after another: each stretch's piece,
+ * where on the timeline it starts, and `from`..`to` of the piece's VOD
+ * (crates/core edits.rs `played`).
+ */
+export function* played<P extends { start: number; end: number }>(
+  pieces: P[],
+): Generator<{ piece: P; at: number; from: number; to: number }> {
+  let at = 0;
+  for (const piece of pieces)
+    for (const [from, to] of playedSpans(piece.start, piece.end)) {
+      yield { piece, at, from, to };
+      at += to - from;
+    }
+}
+
+/**
  * Where the stretch `from`..`to` of an edit's timeline starts in its VOD, for
  * pieces `pieces` played end to end (each its `playedSpans`): the VOD and the
- * stretch of it from there, no further than the piece it starts in. Undefined
- * past the edit's end.
+ * stretch of it from there, no further than the piece it starts in; a hair
+ * before a join is at it (crates/core edits.rs `AT_JOIN`). Undefined past the
+ * edit's end.
  */
 export function inEdit(
   pieces: { vod_id: number; start: number; end: number }[],
   from: number,
   to: number,
 ): { vodId: number; start: number; end: number } | undefined {
-  let at = 0;
-  for (const piece of pieces)
-    for (const [a, b] of playedSpans(piece.start, piece.end)) {
-      if (from < at + b - a - 1e-6) {
-        const start = a + Math.max(0, from - at);
-        return { vodId: piece.vod_id, start, end: Math.min(b, start + to - from) };
-      }
-      at += b - a;
+  for (const s of played(pieces))
+    if (from < s.at + s.to - s.from - 1e-6) {
+      const start = s.from + Math.max(0, from - s.at);
+      return { vodId: s.piece.vod_id, start, end: Math.min(s.to, start + to - from) };
     }
   return undefined;
 }
@@ -170,24 +183,21 @@ export function playsSame(was: Parameters<typeof inEdit>[0], now: typeof was, ti
 export function firstPlays(pieces: { vod_id: number; start: number; end: number }[]) {
   // Each VOD's stretches that play, in its time and none over another: what
   // plays again is the earlier piece's. `at`: where `start` plays.
-  const played = new Map<number, { from: number; to: number; start: number; at: number }[]>();
-  let at = 0;
-  for (const piece of pieces)
-    for (const [start, end] of playedSpans(piece.start, piece.end)) {
-      const before = played.get(piece.vod_id) ?? [];
-      const now = [];
-      let from = start;
-      for (const s of before) {
-        if (s.from > from && from < end) now.push({ from, to: Math.min(s.from, end), start, at });
-        from = Math.max(from, s.to);
-        now.push(s);
-      }
-      if (from < end) now.push({ from, to: end, start, at });
-      played.set(piece.vod_id, now);
-      at += end - start;
+  const spansOf = new Map<number, { from: number; to: number; start: number; at: number }[]>();
+  for (const { piece, at, from: start, to: end } of played(pieces)) {
+    const before = spansOf.get(piece.vod_id) ?? [];
+    const now = [];
+    let from = start;
+    for (const s of before) {
+      if (s.from > from && from < end) now.push({ from, to: Math.min(s.from, end), start, at });
+      from = Math.max(from, s.to);
+      now.push(s);
     }
+    if (from < end) now.push({ from, to: end, start, at });
+    spansOf.set(piece.vod_id, now);
+  }
   return (vodId: number, time: number): number | null => {
-    const spans = played.get(vodId) ?? [];
+    const spans = spansOf.get(vodId) ?? [];
     // The first that ends after it.
     let [low, high] = [0, spans.length];
     while (low < high) {

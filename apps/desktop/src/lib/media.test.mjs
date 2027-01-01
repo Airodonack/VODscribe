@@ -12,6 +12,7 @@ import {
   frameIndex,
   isUnplayable,
   unplayable,
+  played,
   playedLength,
   playedSpans,
   frameStart,
@@ -265,6 +266,23 @@ test("a frame on a join is the start of the piece after it", () => {
 test("an edit's piece plays from its start to its end", () => {
   assert.deepEqual(playedSpans(2, 9), [[2, 9]]);
   assert.equal(playedLength({ start: 2, end: 9 }), 7);
+});
+
+/** media.ts `played`: "What an edit of `pieces` plays, one after another"; a sliver under 0.04 s plays nothing. */
+test("an edit plays its pieces end to end, a sliver not at all", () => {
+  const [a, sliver, b] = [
+    { start: 10, end: 12 },
+    { start: 50, end: 50.03 },
+    { start: 4, end: 9 },
+  ];
+  assert.deepEqual(
+    [...played([a, sliver, b])],
+    [
+      { piece: a, at: 0, from: 10, to: 12 },
+      { piece: b, at: 2, from: 4, to: 9 },
+    ],
+  );
+  assert.deepEqual([...played([])], []);
 });
 
 /** media.ts `columns`: "Levels past the end of `levels` are 0"; no levels or no duration: silence. */
