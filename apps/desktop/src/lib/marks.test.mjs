@@ -216,3 +216,17 @@ test("while chat comes in, a layer hidden or shown is so at once, and more chat 
   assert.deepEqual(shown(), ["b"]);
   end();
 });
+
+/** marks.svelte.ts: "What was found of this VOD stays, and the others' are shown". */
+test("a chat that can't be searched keeps what was found in it, and the other VODs' show", async (t) => {
+  const warned = t.mock.method(console, "warn", () => {});
+  layers.list = /** @type {any} */ ([layer("a", "gg")]);
+  matches = (vod) => [[[vod, vod * 10]]];
+  const { marks, put, end } = await changing({ vods: [vodOf(6), vodOf(7)] });
+  assert.deepEqual(marks.layerMatches[0].times, [60, 70]);
+  matches = (vod) => (vod === 6 ? Promise.reject("database is locked") : [[[vod, 71]]]);
+  await put({ chatCount: 20 });
+  assert.deepEqual(marks.layerMatches[0]?.times, [60, 71]);
+  assert.match(String(warned.mock.calls[0]?.arguments), /database is locked/);
+  end();
+});

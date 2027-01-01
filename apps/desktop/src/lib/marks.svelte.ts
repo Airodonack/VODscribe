@@ -146,6 +146,8 @@ export class Marks {
     let seq = 0;
     let matchedAt = 0;
     let matchedOf = "";
+    /** What the last search found, by VOD and layer. */
+    let last = new Map<string, [number, number][]>();
     $effect(() => {
       void chats;
       const key = search;
@@ -169,32 +171,36 @@ export class Marks {
         matchedOf = key;
         Promise.all(
           asked.map((a) =>
-            api.chatMatches(
-              a.vod,
-              a.layers.map((l) => l.terms),
-            ),
-          ),
-        ).then(
-          (found) => {
-            if (mine !== seq) return;
-            // A layer shown for several VODs is one: its matches from each, where they play.
-            const merged = new Map<string, Match & { times: number[] }>();
-            asked.forEach((a, i) =>
-              a.layers.forEach((l, j) => {
-                const m = merged.get(l.id) ?? { id: l.id, color: l.color, ids: new Set(), times: [] };
-                for (const [id, time] of found[i][j]) {
-                  const at = toTimeline(a.vod, time);
-                  if (at === null) continue;
-                  m.ids.add(id);
-                  m.times.push(at);
-                }
-                merged.set(l.id, m);
+            api
+              .chatMatches(
+                a.vod,
+                a.layers.map((l) => l.terms),
+              )
+              .catch((e) => {
+                // What was found of this VOD stays, and the others' are shown.
+                console.warn("layers' matches:", e);
+                return a.layers.map((l) => last.get(`${a.vod} ${l.id}`) ?? []);
               }),
-            );
-            this.layerMatches = [...merged.values()];
-          },
-          () => mine === seq && (this.layerMatches = []),
-        );
+          ),
+        ).then((found) => {
+          if (mine !== seq) return;
+          last = new Map(asked.flatMap((a, i) => a.layers.map((l, j) => [`${a.vod} ${l.id}`, found[i][j]] as const)));
+          // A layer shown for several VODs is one: its matches from each, where they play.
+          const merged = new Map<string, Match & { times: number[] }>();
+          asked.forEach((a, i) =>
+            a.layers.forEach((l, j) => {
+              const m = merged.get(l.id) ?? { id: l.id, color: l.color, ids: new Set(), times: [] };
+              for (const [id, time] of found[i][j]) {
+                const at = toTimeline(a.vod, time);
+                if (at === null) continue;
+                m.ids.add(id);
+                m.times.push(at);
+              }
+              merged.set(l.id, m);
+            }),
+          );
+          this.layerMatches = [...merged.values()];
+        });
       };
       // More of the chat waits its turn; a layer shown, hidden or changed doesn't.
       const wait = arriving && key === matchedOf ? Math.max(0, MATCH_EVERY - (Date.now() - matchedAt)) : 0;
