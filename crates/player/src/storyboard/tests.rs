@@ -641,6 +641,36 @@ fn a_file_of_no_length_has_no_storyboard() {
     assert!(make(&ffmpeg, &source, &dir.0.join("flash.sb"), &AtomicBool::new(false), |_| true).unwrap().is_none());
 }
 
+/// A storyboard whose ffmpeg is stopped as the app quits carries on at the next
+/// start: none of its slots is said to have no frame (storyboard.rs `grab`:
+/// "stopped with the app, `Canceled`"). Nor is one whose ffmpeg didn't start.
+#[test]
+fn an_ffmpeg_stopped_or_not_started_leaves_no_slot_without_its_frame() {
+    use vodscribe_core::testkit::{Ffmpeg, Media, tools::stop_tracked_in};
+    for quits in [true, false] {
+        let dir = TempDir::new("quits");
+        let source = dir.0.join("day.mp4");
+        Media::video(40.0).write(&source);
+        let bin = dir.0.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let mut fake = Some(Ffmpeg::at(bin.join("ffmpeg")));
+        let ffmpeg = bin.join("ffmpeg");
+        let file = dir.0.join("day.sb");
+        let ended = make(&ffmpeg, &source, &file, &AtomicBool::new(false), |_| {
+            if quits {
+                stop_tracked_in(&dir.0);
+            } else if fake.take().is_some() {
+                std::fs::remove_file(&ffmpeg).unwrap();
+            }
+            true
+        });
+        let e = ended.map(|_| ()).expect_err("it went on");
+        assert_eq!(vodscribe_core::is_canceled(&e), quits, "{e:#}");
+        assert_eq!(Storyboard::open(&file).unwrap().made(), BATCH, "slots said to have no frame");
+        vodscribe_core::testkit::tools::let_go(&dir.0);
+    }
+}
+
 /// A file that goes while its storyboard is made ends the making, saying so,
 /// rather than leaving slots with no frame (storyboard.rs `make`: "unless the
 /// file changed under it").

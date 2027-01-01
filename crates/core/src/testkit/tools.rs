@@ -435,6 +435,11 @@ pub fn stop_tracked_in(dir: &Path) {
     }
 }
 
+/// Whether tracked run `run` was stopped (`tools::Tracked::stopped`).
+pub(crate) fn stopped(run: u64) -> bool {
+    tracking().runs.iter().all(|(n, _, _)| *n != run)
+}
+
 /// Untracks run `run` (`tools::Tracked`, dropped).
 pub(crate) fn untrack(run: u64) {
     tracking().runs.retain(|(n, _, _)| *n != run);

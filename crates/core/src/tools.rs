@@ -678,6 +678,16 @@ impl Tracked {
     pub(crate) fn fake(run: u64) -> Self {
         Tracked(Untrack::Fake(run))
     }
+
+    /// Whether `stop_tracked` stopped it: how it ended then says nothing of
+    /// what it was doing. (Its status doesn't tell, on Windows.)
+    pub fn stopped(&self) -> bool {
+        match self.0 {
+            Untrack::Process(registry, id) => !registry.lock().unwrap().ids.contains(&id),
+            #[cfg(any(test, feature = "testkit"))]
+            Untrack::Fake(run) => crate::testkit::tools::stopped(run),
+        }
+    }
 }
 
 /// Tracks `child` (made by `command`) until the returned guard is dropped.

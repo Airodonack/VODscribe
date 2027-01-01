@@ -433,18 +433,19 @@ pub fn make(
         let times: Vec<f64> = batch.iter().map(|&s| layout.time(s)).collect();
         let frames = match grab(ffmpeg, source, layout, picture.turned, &times) {
             Ok(frames) => frames,
+            Err(e) if !e.is::<Unread>() => return Err(e),
             Err(e) => {
                 // One seek point ffmpeg can't read spoils the batch: each on
                 // its own, unless the file changed under it.
                 if Fingerprint::of(source).ok().as_ref() != Some(&fingerprint) {
                     return Err(e.context("the file changed while its storyboard was made"));
                 }
-                times
-                    .iter()
-                    .map(|&t| {
-                        grab(ffmpeg, source, layout, picture.turned, &[t]).ok().and_then(|mut f| f.pop().flatten())
-                    })
-                    .collect()
+                let one = |&t: &f64| match grab(ffmpeg, source, layout, picture.turned, &[t]) {
+                    Ok(mut frames) => Ok(frames.pop().flatten()),
+                    Err(e) if e.is::<Unread>() => Ok(None),
+                    Err(e) => Err(e),
+                };
+                times.iter().map(one).collect::<Result<_>>()?
             }
         };
         for (&slot, frame) in batch.iter().zip(&frames) {
@@ -457,6 +458,19 @@ pub fn make(
     Ok(Some(writer.board))
 }
 
+/// ffmpeg itself ended without the frames it was asked for (`grab`): it says
+/// so of the file, where one that didn't start or was stopped says nothing.
+#[derive(Debug)]
+struct Unread(String);
+
+impl std::fmt::Display for Unread {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "ffmpeg couldn't read its frames: {}", self.0)
+    }
+}
+
+impl std::error::Error for Unread {}
+
 /// A frame read: its pts, and its JPEG.
 type Grabbed = (f64, Vec<u8>);
 
@@ -467,7 +481,8 @@ type Grabbed = (f64, Vec<u8>);
 /// in order of input. Where a seek would land on the keyframe after the time,
 /// the input is sought earlier (`local::read_back`), and in MPEG-TS its last
 /// keyframe up to the time taken; none there (keyframes further apart), the
-/// slot has none.
+/// slot has none. `Unread` if ffmpeg ended without them; stopped with the app,
+/// `Canceled`.
 fn grab(ffmpeg: &Path, source: &Path, layout: Layout, turned: bool, times: &[f64]) -> Result<Vec<Option<Grabbed>>> {
     let late = local::seeks_late(source);
     let seeks: Vec<f64> = times.iter().map(|t| (t - local::read_back(source, *t)).max(0.0)).collect();
@@ -491,7 +506,7 @@ fn grab(ffmpeg: &Path, source: &Path, layout: Layout, turned: bool, times: &[f64
         .stderr(Stdio::piped());
     // Through `tools::spawn`, so a test's fake ffmpeg answers in a test build.
     let mut child = tools::spawn(&mut cmd).with_context(|| format!("run {}", tools::shown(ffmpeg)))?;
-    let _tracked = child.track();
+    let tracked = child.track();
     // Its errors read beside its output, as `wait_with_output` reads them,
     // as bytes: what isn't UTF-8 is replaced, not the whole of it lost.
     let stderr = child.stderr.take().map(|mut pipe| {
@@ -509,14 +524,17 @@ fn grab(ffmpeg: &Path, source: &Path, layout: Layout, turned: bool, times: &[f64
     let stderr = stderr.map(|t| t.join().unwrap_or_default()).unwrap_or_default();
     let said = String::from_utf8_lossy(&stderr);
     if !status.success() {
+        if tracked.is_some_and(|t| t.stopped()) {
+            return Err(vodscribe_core::Canceled.into());
+        }
         let last = said.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").trim().to_string();
-        bail!("ffmpeg couldn't read its frames: {last}");
+        return Err(Unread(last).into());
     }
     let shown = showinfo(&said, &seeks, filters(late));
     let jpegs = split_jpegs(&stdout);
     let found: Vec<usize> = (0..times.len()).filter(|&i| shown[i].is_some()).collect();
     if found.len() != jpegs.len() {
-        bail!("ffmpeg gave {} frames for {} found", jpegs.len(), found.len());
+        return Err(Unread(format!("{} came for {} found", jpegs.len(), found.len())).into());
     }
     let mut frames = vec![None; times.len()];
     for (i, jpeg) in found.into_iter().zip(jpegs) {
