@@ -132,6 +132,35 @@ fn the_page_is_told_of_the_vods_a_repair_changed() {
     assert_eq!(told, [(Some(audio), Some(false)), (Some(video), Some(true))]);
 }
 
+/// A repair that can't delete one of the folders (here the speech models')
+/// says which, and what it did delete isn't taken to be there: a stretch
+/// whose audio was waiting to be transcribed is downloaded again (setup.rs
+/// `clear_cache`: "Past them some are gone, also when one can't be").
+#[cfg(unix)]
+#[test]
+fn a_repair_that_cant_delete_a_folder_forgets_what_it_did_delete() {
+    use std::os::unix::fs::PermissionsExt;
+    let app = TestApp::new();
+    let vod = app.add_site_vod("youtube", "one", "one", 60.0).id;
+    let request = app.db().request(vod, 0.0, None).unwrap().id;
+    app.db().set_stretch_status(request, Status::Paused, 0.4, None).unwrap();
+    std::fs::create_dir_all(app.paths().work()).unwrap();
+    let sound = app.paths().source_audio(vod, "m4a");
+    std::fs::write(&sound, b"its sound").unwrap();
+    app.db().set_audio_path(vod, sound.to_str()).unwrap();
+    std::fs::create_dir_all(app.paths().models()).unwrap();
+    std::fs::write(app.paths().models().join("model"), b"model").unwrap();
+    let mode = |mode| std::fs::set_permissions(app.paths().models(), std::fs::Permissions::from_mode(mode)).unwrap();
+    mode(0o555);
+    let before = app.heard("vod").len();
+    let said = repair(&app);
+    mode(0o755);
+    let models = vodscribe_core::tools::shown(app.paths().models());
+    assert!(said.unwrap_err().as_str().unwrap().contains(&models), "the folder isn't named");
+    assert_eq!(app.db().audio_path(vod).unwrap(), None, "its deleted sound is taken to be there");
+    assert!(app.heard("vod").len() > before, "the page isn't told");
+}
+
 /// A transcription under way is paused by a repair, its lines so far kept
 /// (setup.rs `clear_cache`: "pausing transcriptions first"; Settings.svelte,
 /// Repair's question: "Transcriptions in progress are paused"). The worker is

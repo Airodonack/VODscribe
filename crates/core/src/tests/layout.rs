@@ -49,6 +49,30 @@ fn clearing_the_cache_with_a_tool_in_use_keeps_the_speech_model() {
     assert!(model.is_file(), "the speech model went");
 }
 
+/// Past the tools, a folder that can't be deleted is named and the others go
+/// all the same, those the app always needs there again (lib.rs
+/// `clear_cache`). Here the models' lets nothing in it be deleted.
+#[cfg(unix)]
+#[test]
+fn clearing_the_cache_goes_on_past_a_folder_that_cant_be_deleted() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = TempDir::new("cache-past");
+    let paths = Paths::new(dir.join("data"));
+    paths.ensure().unwrap();
+    for dir in paths.cache_dirs() {
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("file"), b"12345").unwrap();
+    }
+    let mode = |mode| std::fs::set_permissions(paths.models(), std::fs::Permissions::from_mode(mode)).unwrap();
+    mode(0o555);
+    let cleared = paths.clear_cache();
+    mode(0o755);
+    let said = cleared.expect_err("the models can't be deleted").to_string();
+    assert!(said.contains(&crate::tools::shown(paths.models())), "the folder isn't named: {said}");
+    assert_eq!(paths.cache_size(), 5, "more than the models is left");
+    assert!(paths.bin().is_dir() && paths.work().is_dir(), "not made again");
+}
+
 /// Every file of the library's is where `Paths` builds it: no code outside
 /// this module joins a folder of the library's to a name by hand, from
 /// `Paths` or from a folder handed in by its name (`work_dir`, `media`),

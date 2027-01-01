@@ -718,7 +718,7 @@ pub(crate) async fn clear_cache(app: AppHandle, state: State<'_, AppState>) -> C
         return Err("Wait for the clips, edits and video downloads to finish first, or stop them.".into());
     }
     let app2 = app.clone();
-    tauri::async_runtime::spawn_blocking(move || {
+    let cleared = tauri::async_runtime::spawn_blocking(move || {
         let state = app2.state::<AppState>();
         // Nothing may start while files are deleted; the hold ends when `_held` drops.
         let _held = state.worker.hold(std::time::Duration::from_secs(15)).map_err(err)?;
@@ -729,8 +729,12 @@ pub(crate) async fn clear_cache(app: AppHandle, state: State<'_, AppState>) -> C
         // And no footage may download for an edit, which nothing shows or
         // stops: it's asked for again.
         let _none_fetched = state.footage.let_go();
-        state.paths.clear_cache().map_err(err)?;
-        state.db.lock().unwrap().forget_downloads().map_err(err)
+        // With a tool in use all the rest is still there.
+        state.paths.clear_tools().map_err(err)?;
+        // Past them some are gone, also when one can't be.
+        let cleared = state.paths.clear_cache().map_err(err);
+        state.db.lock().unwrap().forget_downloads().map_err(err)?;
+        CmdResult::Ok(cleared)
     })
     .await
     .map_err(err)??;
@@ -740,7 +744,7 @@ pub(crate) async fn clear_cache(app: AppHandle, state: State<'_, AppState>) -> C
     for vod in vods.iter().filter(|v| v.stretch.is_some()) {
         crate::emit_vod(&app, &state.db.lock().unwrap(), vod.id)?;
     }
-    Ok(())
+    cleared
 }
 
 /// An `Install`'s busy flag, held by something other than an install until

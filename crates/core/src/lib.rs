@@ -599,15 +599,20 @@ impl Paths {
         size_on_disk(&self.media()).saturating_sub(size_on_disk(&self.received()))
     }
 
-    /// Deletes `cache_dirs`, up to one that can't be, which the error names.
-    /// The ones the app always needs are recreated empty.
+    /// Deletes `cache_dirs`, and makes those the app always needs again, empty.
+    /// With a tool in use nothing else is touched (`clear_tools`); past the
+    /// tools, one that can't be deleted keeps none of the others. The error
+    /// names the first.
     pub fn clear_cache(&self) -> std::io::Result<()> {
-        for dir in self.cache_dirs() {
-            deleted(|| std::fs::remove_dir_all(&dir)).map_err(|e| {
-                std::io::Error::new(e.kind(), format!("The folder {} couldn't be deleted: {e}", tools::shown(&dir)))
-            })?;
-        }
-        self.ensure()
+        self.clear_tools()?;
+        let failed = self.cache_dirs().iter().filter_map(|dir| clear(dir).err()).collect::<Vec<_>>();
+        self.ensure()?;
+        failed.into_iter().next().map_or(Ok(()), Err)
+    }
+
+    /// Deletes the tools, the first of `cache_dirs`.
+    pub fn clear_tools(&self) -> std::io::Result<()> {
+        clear(&self.bin())
     }
 
     /// Whether the disk the library is on is full: tried, by writing a little
@@ -631,6 +636,13 @@ impl Paths {
         }
         [self.bin(), self.models(), self.work(), self.thumbs()].into_iter().try_for_each(made)
     }
+}
+
+/// Deletes folder `dir`; an error names it.
+fn clear(dir: &std::path::Path) -> std::io::Result<()> {
+    deleted(|| std::fs::remove_dir_all(dir)).map_err(|e| {
+        std::io::Error::new(e.kind(), format!("The folder {} couldn't be deleted: {e}", tools::shown(dir)))
+    })
 }
 
 /// Makes folder `dir` private to this user, by `chmod`. Where that's refused
