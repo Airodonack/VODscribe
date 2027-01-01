@@ -333,10 +333,11 @@ pub fn on_timeline_cut<T, U>(
 /// the clip's timeline; none if no word is. A line without word times shows whole.
 pub fn segment_shown(segment: &Segment, shown: Shown) -> Option<Segment> {
     let whole = shown.from <= segment.start + 1e-6 && shown.to >= segment.end - 1e-6;
+    let plays = |w: &Word| whole || (w.start + w.end) / 2.0 >= shown.from && (w.start + w.end) / 2.0 < shown.to;
     let words: Vec<Word> = segment
         .words
         .iter()
-        .filter(|w| whole || (w.start + w.end) / 2.0 >= shown.from && (w.start + w.end) / 2.0 < shown.to)
+        .filter(|w| plays(w))
         // Within what plays: a word begun just before it starts with it.
         .map(|w| Word {
             text: w.text.clone(),
@@ -348,7 +349,7 @@ pub fn segment_shown(segment: &Segment, shown: Shown) -> Option<Segment> {
         let text = segment.text.clone();
         return Some(Segment { start: shown.from + shown.shift, end: shown.to + shown.shift, text, words });
     }
-    let text = words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ");
+    let text = crate::transcript::text_of(&segment.text, &segment.words, plays);
     let (first, last) = (words.first()?, words.last()?);
     Some(Segment { start: first.start, end: last.end, text, words })
 }

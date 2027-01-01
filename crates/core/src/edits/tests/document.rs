@@ -2179,6 +2179,25 @@ fn a_mark_at_a_piece_s_very_end_shows_only_where_a_piece_plays_it() {
     assert_eq!(shown_at(&db, edit, star), Some(25.0), "where the third piece plays it");
 }
 
+/// A line cut at a join keeps the spacing and punctuation of its own text, as
+/// one kept of a VOD taken out of the library does (transcript.rs `text_of`:
+/// "so it's spaced and punctuated as it was in any language"), and one whose
+/// text was corrected and not its words has its words (the same).
+#[test]
+fn a_line_cut_at_a_join_reads_as_it_was_written() {
+    let word = |text: &str, start: f64| Word { text: text.into(), start, end: start + 1.0 };
+    let shown = |text: &str, words: [&str; 3]| {
+        let words = words.iter().enumerate().map(|(i, w)| word(w, i as f64)).collect();
+        let line = Segment { start: 0.0, end: 3.0, text: text.into(), words };
+        let lines = |_| -> Result<Vec<Segment>> { Ok(vec![line.clone()]) };
+        clip_segments(&[piece(1, 1, 0.0, 2.0)], lines).unwrap().remove(0).text
+    };
+    assert_eq!(shown("今日は、いい天気", ["今日は", "いい", "天気"]), "今日は、いい", "no spaces in it");
+    assert_eq!(shown("Well, hello there.", ["Well", "hello", "there"]), "Well, hello", "the line's own comma");
+    assert_eq!(shown("Hello big world", ["Hello", " big", " world"]), "Hello big", "words that bring their space");
+    assert_eq!(shown("Hi large world", ["Hello", "big", "world"]), "Hello big", "corrected, the words not");
+}
+
 /// Of a line, only a sliver of which plays, nothing shows (edits.rs
 /// `on_timeline_cut`: "each thing cut to the stretch it shows in, slivers left
 /// out").
