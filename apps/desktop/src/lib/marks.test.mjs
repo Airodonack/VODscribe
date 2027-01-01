@@ -230,3 +230,20 @@ test("a chat that can't be searched keeps what was found in it, and the other VO
   assert.match(String(warned.mock.calls[0]?.arguments), /database is locked/);
   end();
 });
+
+/** marks.svelte.ts `eventMarksColor`; events.ts `eventColor` ("The events' color on `platform`'s VODs"). */
+test("an edit's subs are in their site's colour on the minimap, and gray only if they're of several", async () => {
+  /** @param {string | undefined} platform */
+  const sub = (platform) => ({ id: 1, time: 1, kind: "sub", amount: null, parts: [], platform });
+  layers.list = [];
+  layers.events = ["sub"];
+  const overview = { count: 1, histogram: [], events: [sub("twitch"), sub("twitch")] };
+  const { marks, put, end } = await changing({ vods: [vodOf(1), vodOf(2, { platform: "kick" })], overview });
+  assert.equal(marks.eventMarksColor, "#9146ff");
+  await put({ overview: { ...overview, events: [sub("twitch"), sub("kick")] } });
+  assert.equal(marks.eventMarksColor, "#888888");
+  // A VOD's own don't say their site.
+  await put({ vods: [vodOf(2, { platform: "kick" })], overview: { ...overview, events: [sub(undefined)] } });
+  assert.equal(marks.eventMarksColor, "#53fc18");
+  end();
+});

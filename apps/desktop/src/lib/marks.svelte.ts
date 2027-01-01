@@ -267,13 +267,22 @@ export class Marks {
   /** The layers' matches over the VOD, for the minimap. */
   overlays = $derived(this.layerMatches.map((m) => ({ color: m.color, times: m.times })));
 
-  /** The events turned on, with what each was worth, for the minimap. */
-  eventMarks = $derived.by(() => {
+  /** The events turned on. */
+  #eventsOn = $derived.by(() => {
     if (this.#eventMatches.length === 0) return [];
     const on = new Set(layers.events);
-    return this.#events
-      .filter((m) => m.kind !== "message" && on.has(m.kind))
-      .map((m) => ({ time: m.time, value: eventUsd(m, m.platform ?? this.#platform) }));
+    return this.#events.filter((m) => m.kind !== "message" && on.has(m.kind));
+  });
+
+  /** The events turned on, with what each was worth, for the minimap. */
+  eventMarks = $derived(
+    this.#eventsOn.map((m) => ({ time: m.time, value: eventUsd(m, m.platform ?? this.#platform) })),
+  );
+
+  /** What colour the minimap draws them in: their site's, or gray if an edit's are of several. */
+  eventMarksColor = $derived.by(() => {
+    const sites = new Set(this.#eventsOn.map((m) => m.platform ?? this.#platform));
+    return eventColor(sites.size === 1 ? [...sites][0] : "local");
   });
 
   /** How many messages each shown layer matched, by layer id. */

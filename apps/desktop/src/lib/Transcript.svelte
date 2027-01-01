@@ -16,7 +16,6 @@
   import Minimap from "./Minimap.svelte";
   import TranscriptHead, { type PaneTabs } from "./TranscriptHead.svelte";
   import { layers } from "./layers.svelte";
-  import { eventColor } from "./events";
   import { followTarget, thirdDown } from "./follow";
   import { glides } from "./glide";
   import { Marks } from "./marks.svelte";
@@ -1619,7 +1618,7 @@
           label={mapLabel}
           overlays={marks.overlays}
           events={marks.eventMarks}
-          eventColor={eventColor(vod?.platform ?? "local")}
+          eventColor={marks.eventMarksColor}
           {pointed}
           onseek={seek}
           onpoint={pointAt}
