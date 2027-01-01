@@ -150,6 +150,30 @@ fn a_kick_vod_kick_does_not_have_or_does_not_answer_for_is_not_resolved() {
     assert_eq!(format!("{down:#}"), "Kick isn't responding right now (503 unavailable). Try again later.");
 }
 
+/// A web page that answers in Kick's place (a network's sign-in page) says
+/// nothing of the VOD: it isn't said to be for subscribers, adding it says to
+/// try again, and its chat's start is asked for again rather than guessed
+/// (kick.rs `playback`: "or something else answers in its place";
+/// `playlist_start`: "A web page in its place says nothing of the time").
+#[test]
+fn a_web_page_in_kicks_place_says_nothing_of_the_vod() {
+    let page = "<!DOCTYPE html><title>Sign in to this network</title>";
+    let why = |e: anyhow::Error| {
+        assert!(e.chain().any(|c| c.is::<Transient>()), "not asked again: {e:#}");
+        format!("{e:#}")
+    };
+    let net = Net::new();
+    let vod = a_kick_vod(20).started(STARTED);
+    net.serves(&format!("https://web.kick.com/api/v1/stream/{}/playback", parse_vod_url(&vod.url()).unwrap().1), page);
+    assert_eq!(why(resolve(&vod.url()).unwrap_err()), "Kick's answer couldn't be read. Try again later.");
+    for (n, its) in [(21, "master"), (22, "playlist")] {
+        let vod = a_kick_vod(n).started(STARTED);
+        net.serves(&if its == "master" { vod.master() } else { vod.playlist("1080p60") }, page).kick_vod(&vod);
+        let origin = chat_origin(&parse_vod_url(&vod.url()).unwrap().1);
+        assert_eq!(why(origin.expect_err(its)), "Kick didn't say when this VOD started.", "{its}");
+    }
+}
+
 /// A VOD Kick starts to answer for and then says nothing more of isn't
 /// waited on for good: it isn't resolved, and why is said (net.rs `ask`:
 /// "An error once nothing has come for `STALL_TIMEOUT`").

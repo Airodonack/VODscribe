@@ -127,10 +127,14 @@ const NO_START: &str = "Kick didn't say when this VOD started.";
 /// The time of the first segment in the first quality's media playlist.
 fn playlist_start(master_url: &str) -> Result<Option<f64>> {
     let never = std::sync::atomic::AtomicBool::new(false);
-    let master = crate::net::get_bytes(master_url, API_MAX_BYTES, &never)?;
-    let Some(variant) = parse_master(&String::from_utf8_lossy(&master)).into_iter().next() else { return Ok(None) };
-    let media = crate::net::get_bytes(&variant.url, PLAYLIST_MAX_BYTES, &never)?;
-    Ok(first_program_date(&String::from_utf8_lossy(&media)))
+    let playlist = |url: &str, max_bytes: u64| {
+        let text = String::from_utf8_lossy(&crate::net::get_bytes(url, max_bytes, &never)?).into_owned();
+        // A web page in its place says nothing of the time.
+        anyhow::ensure!(text.starts_with("#EXTM3U"), "{url} isn't a playlist");
+        Ok(text)
+    };
+    let Some(variant) = parse_master(&playlist(master_url, API_MAX_BYTES)?).into_iter().next() else { return Ok(None) };
+    Ok(first_program_date(&playlist(&variant.url, PLAYLIST_MAX_BYTES)?))
 }
 
 fn first_program_date(playlist: &str) -> Option<f64> {
@@ -147,7 +151,8 @@ pub(crate) fn uuid_v7_time(id: &str) -> Option<f64> {
 }
 
 /// The playback endpoint's answer for VOD `id`. An error is one worth asking
-/// again (`Transient`) when Kick is out of sorts or can't be reached.
+/// again (`Transient`) when Kick is out of sorts or can't be reached, or
+/// something else answers in its place.
 fn playback(id: &str) -> Result<Value> {
     let body = json!({
         "video_player": { "player": {} },
@@ -157,10 +162,12 @@ fn playback(id: &str) -> Result<Value> {
     let url = format!("https://web.kick.com/api/v1/stream/{id}/playback");
     let (status, text) =
         crate::net::ask(&url, Some(body.to_string()), &[], API_MAX_BYTES).map_err(|e| Transient(format!("{e:#}")))?;
-    let json: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+    let json = serde_json::from_str::<Value>(&text);
     if status == 200 {
-        return Ok(json);
+        // A web page, say, from a network that wants a sign-in first: nothing of the VOD.
+        return json.map_err(|_| Transient("Kick's answer couldn't be read. Try again later.".into()).into());
     }
+    let json = json.unwrap_or_default();
     if status == 404 {
         bail!("Kick says this VOD doesn't exist. It may have been deleted or made private.");
     }
