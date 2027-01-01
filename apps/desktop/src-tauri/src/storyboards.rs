@@ -321,26 +321,35 @@ fn picture(app: &AppHandle, id: i64, board: &Storyboard) -> bool {
 /// `doc` is open: its footage's storyboards are made next (an edit's in the
 /// order of its pieces).
 pub(crate) fn opened(app: &AppHandle, doc: Option<Doc>) {
-    let state = app.state::<AppState>();
-    let vods = match doc {
+    let (doc, id) = match doc {
         None => return,
-        Some(Doc::Vod(id)) => vec![id],
-        Some(Doc::Edit(id)) => {
-            // On the window's thread: not on `db`, held for as long as a write
-            // waits for the disk.
-            let pieces = state.reads.lock().unwrap().edit_pieces(id).unwrap_or_default();
-            let mut vods: Vec<i64> = Vec::new();
-            for p in pieces {
-                if !vods.contains(&p.vod_id) {
-                    vods.push(p.vod_id);
-                }
-            }
-            vods
-        }
+        Some(Doc::Vod(id)) => return app.state::<AppState>().storyboards.push_front(id),
+        Some(doc @ Doc::Edit(id)) => (doc, id),
     };
-    for id in vods.into_iter().rev() {
-        state.storyboards.push_front(id);
-    }
+    // On a thread of its own, as this is the window's: a write has the library
+    // for as long as the disk takes, and a long read the other connection.
+    let on = app.clone();
+    let thread = std::thread::spawn(move || {
+        let state = on.state::<AppState>();
+        let pieces = state.reads.lock().unwrap().edit_pieces(id).unwrap_or_default();
+        let mut vods: Vec<i64> = Vec::new();
+        for p in pieces {
+            if !vods.contains(&p.vod_id) {
+                vods.push(p.vod_id);
+            }
+        }
+        // (Not if another is open by then: that one's go first.)
+        crate::history::while_open(&on, doc, || {
+            for id in vods.into_iter().rev() {
+                state.storyboards.push_front(id);
+            }
+        });
+    });
+    // A test's app waits for it before it ends.
+    #[cfg(test)]
+    crate::testkit::started(app, thread);
+    #[cfg(not(test))]
+    drop(thread);
 }
 
 /// Deletes VOD `id`'s storyboards (it's erased), stopping what's making them.

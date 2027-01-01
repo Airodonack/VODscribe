@@ -532,24 +532,53 @@ fn an_opened_edits_footage_has_its_storyboards_made() {
 }
 
 /// An edit is opened while a write has the library, for as long as the disk
-/// takes: the page tells the app on the window's thread, which doesn't wait
-/// for it (storyboards.rs `opened`: "On the window's thread: not on `db`").
+/// takes, or while a long read has the connection reads go through (a search
+/// of the chats): the page tells the app on the window's thread, which waits
+/// for neither (storyboards.rs `opened`: "On a thread of its own").
 #[test]
-fn an_edit_opened_while_the_library_is_written_to_doesnt_wait_for_it() {
+fn an_edit_opened_while_the_library_is_written_to_or_read_doesnt_wait_for_it() {
     let app = TestApp::new();
     let vod = app.add_video_file("Day 1.mp4", 60.0);
     let edit = app.edit_of(&[(vod.id, 10.0, 20.0)]);
     let state = app.state();
-    let writing = state.db.lock().unwrap();
+    let (writing, reading) = (state.db.lock().unwrap(), state.reads.lock().unwrap());
     let (handle, (tx, opened)) = (app.handle().clone(), std::sync::mpsc::channel());
     let opening = std::thread::spawn(move || {
         crate::history::set_view(handle, Some(Doc::Edit(edit)));
         let _ = tx.send(());
     });
     let answered = opened.recv_timeout(WAIT);
-    drop(writing);
+    drop((writing, reading));
     opening.join().unwrap();
     assert_eq!(answered, Ok(()), "it waited for the library");
+    // Its footage's are made once it can be read.
+    board_of(&app, vod.id, Path::new(vod.source_path.as_deref().unwrap()));
+}
+
+/// An edit left for a VOD before its pieces could be read doesn't put its
+/// footage ahead of that VOD's (storyboards.rs `opened`: "another is open by
+/// then").
+#[test]
+fn an_edit_left_before_it_was_read_doesnt_go_first() {
+    let app = TestApp::new();
+    let (reading, vods, _) = one_under_way_two_waiting(&app);
+    let edit = app.edit_of(&[(vods[1].id, 10.0, 20.0)]);
+    app.invoke("set_view", json!({ "view": vod_doc(vods[2].id) })).unwrap();
+    let state = app.state();
+    let long = state.reads.lock().unwrap();
+    let handle = app.handle().clone();
+    let opening = std::thread::spawn(move || crate::history::set_view(handle, Some(Doc::Edit(edit))));
+    eventually("the edit open", || {
+        let mut open = false;
+        crate::history::while_open(app.handle(), Doc::Edit(edit), || open = true);
+        open
+    });
+    app.invoke("set_view", json!({ "view": vod_doc(vods[2].id) })).unwrap();
+    drop(long);
+    opening.join().unwrap();
+    app.threads_done();
+    assert_eq!(state.storyboards.jobs.snapshot().1, vec![vods[2].id, vods[1].id]);
+    reading.open();
 }
 
 /// Three VODs whose storyboards are asked for, the first under way and held

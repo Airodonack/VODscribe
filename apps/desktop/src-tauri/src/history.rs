@@ -748,6 +748,15 @@ pub(crate) fn set_view(app: AppHandle, view: Option<Doc>) {
     crate::storyboards::opened(&app, view);
 }
 
+/// Runs `f` if `view` is still the one open, before another can be.
+pub(crate) fn while_open(app: &AppHandle, view: Doc, f: impl FnOnce()) {
+    let state = app.state::<AppState>();
+    let open = state.history.view.lock().unwrap();
+    if *open == Some(view) {
+        f();
+    }
+}
+
 /// The view open (`set_view`).
 fn open_view(app: &AppHandle) -> Option<Doc> {
     *app.state::<AppState>().history.view.lock().unwrap()
