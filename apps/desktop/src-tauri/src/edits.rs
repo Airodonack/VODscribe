@@ -325,7 +325,7 @@ pub(crate) fn render_edit(app: &AppHandle, id: i64, stop: &AtomicBool) -> Result
     // for the app that took it.
     let before = db.edit(id, ClipEncoding::default())?.and_then(|e| e.file_path);
     let before = before.filter(|p| result.is_ok() && crate::clips::own_file(&state.paths, p) && Path::new(p) != out);
-    let mut replacing =
+    let replacing =
         before.as_deref().map(|old| crate::clips::replacing(app, &db, id, old, &out)).transpose()?.flatten();
     let recorded = match &result {
         Ok(_) if db.revision(id)?.is_some() => {
@@ -351,12 +351,11 @@ pub(crate) fn render_edit(app: &AppHandle, id: i64, stop: &AtomicBool) -> Result
         Err(e) => failed(app, &db, id, e).map(|()| false)?,
     };
     // The video rendered before goes, now the new one is recorded (the names
-    // it was handed out by stay, and so does that video itself if it was what
+    // another app took stay, and so does that video itself if it was what
     // went: none is `replacing` then).
-    if let Some(old) = before.filter(|_| recorded && replacing.is_some()) {
-        db = crate::clips::let_go_make(app, db, id, &old, replacing.take(), on_disk)?;
+    if let Some(replaced) = replacing.filter(|_| recorded) {
+        db = crate::clips::let_go_make(app, db, id, replaced, on_disk);
     }
-    drop(replacing);
     emit(app, &db, id);
     // The render may have been what held files deleted meanwhile.
     crate::files::delete_leftovers();
@@ -638,7 +637,7 @@ pub(crate) fn delete_edit_in(db: &Db, id: i64, stop: impl Fn(i64)) -> Result<Edi
         // (Only its file: how clips are made now doesn't come into it.)
         let file = db.edit(id, ClipEncoding::default())?.and_then(|e| e.file_path);
         let file = crate::clips::file_to_let_go(db, id, file)?;
-        let handed_out = db.edit_handed_out(id, false)?;
+        let handed_out = db.edit_handed_out(id)?;
         let mut clips = Vec::new();
         for mut clip in db.bar_clips(id)? {
             let out = db.clip_handed_out(clip.id)?;
@@ -868,7 +867,9 @@ pub(crate) async fn stop_render(app: AppHandle, state: State<'_, AppState>, id: 
     Ok(())
 }
 
-/// Edit `id`'s rendered video, and the name it's handed out by: its title.
+/// Edit `id`'s rendered video, and the name it's handed out by: its title. The
+/// caller's to note as handed out: as it's shown, or once another app has it
+/// (`dropped_on_another`).
 fn handed_out(app: &AppHandle, db: &Db, id: i64) -> CmdResult<(PathBuf, String)> {
     let paths = &app.state::<AppState>().paths;
     let format = Settings::load(&paths.settings()).clip_encoding().format();
@@ -900,15 +901,6 @@ pub(crate) fn linked_out(app: &AppHandle, id: i64) -> Option<(String, PathBuf)> 
     }
 }
 
-/// Notes that edit `id`'s video went to another app as `given`: under its
-/// title, or its own file itself where no name could be made, which the app
-/// then never deletes (`Db::hand_out_clip_file`).
-fn taken(app: &AppHandle, db: &Db, id: i64, given: &Path) {
-    let named = given.starts_with(app.state::<AppState>().paths.clip_names(id));
-    let note = move |db: &Db| if named { db.hand_out_edit(id) } else { db.hand_out_clip_file(id) };
-    crate::clips::note_given(app, db, note);
-}
-
 /// A drag of edits `ids`' videos went to another app. (Its own file, where no
 /// name could be made, is noted as the drag begins. A render since has given
 /// the edit another, which no app has: it's not noted as gone itself.)
@@ -925,8 +917,11 @@ pub(crate) fn dropped_on_another(app: &AppHandle, ids: &[i64]) {
 #[tauri::command]
 pub(crate) async fn show_edit(app: AppHandle, id: i64) -> CmdResult<()> {
     let of = move |app: &AppHandle, db: &Db| handed_out(app, db, id);
+    // Named and noted under one hold: a render recorded in between would
+    // delete the name before it's shown (`clips::hand_out`).
     let note = move |app: &AppHandle, db: &Db, given: &Path| {
-        taken(app, db, id, given);
+        let (paths, given) = (app.state::<AppState>().paths.clone(), given.to_path_buf());
+        crate::clips::note_given(app, db, move |db| crate::clips::hand_out(db, &paths, id, &given));
         Ok(())
     };
     crate::clips::show(app, id, of, note).await
@@ -959,7 +954,7 @@ pub(crate) async fn drag_edit(
         // now, as a clip's is: a render ending before the drop would otherwise
         // delete it from under the app that has it.
         if path == file {
-            taken(&app, &db, id, &path);
+            crate::clips::note_given(&app, &db, move |db| db.hand_out_clip_file(id));
             (path, name)
         } else {
             let name = path.file_name().map_or(name, |n| n.to_string_lossy().into_owned());

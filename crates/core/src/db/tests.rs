@@ -489,6 +489,85 @@ fn a_clip_keeps_what_its_file_was_made_with() {
     assert_eq!(json, serde_json::json!({ "codec": "h265", "quality": "high" }));
 }
 
+/// The mark that a drag took a clip's file is of the make it has (db.rs
+/// `handed_out::TAKEN`: "cleared as the next is recorded"), but once its folder
+/// of names was shown its names are the user's to take with every make
+/// (`SHOWN`: "never cleared"), and so once its own file went, that file apart
+/// (`OWN_FILE`). What's said of the file it has (its status, an error, the
+/// file itself again) leaves each as it was.
+#[test]
+fn a_clip_s_mark_as_handed_out_is_of_the_make_it_has_unless_its_folder_was_shown() {
+    let db = Db::open(Path::new(":memory:")).unwrap();
+    let vod = db.add_vod(&info("x")).unwrap().0.id;
+    let file = |id: i64, make: i64, ext: &str| db.files().clip_make(id, make, ext).to_string_lossy().into_owned();
+    let marks = |id: i64| (db.clip_handed_out(id).unwrap(), db.clip_file_handed_out(id).unwrap());
+    type Mark = fn(&Db, i64) -> Result<()>;
+    type Case<'a> = (&'a str, &'a [Mark], (bool, bool), bool);
+    // Each mark, what it says of the make it's put on, and of those after.
+    let cases: [Case; 5] = [
+        ("taken", &[Db::hand_out_clip], (true, false), false),
+        ("shown", &[Db::hand_out_shown], (true, false), true),
+        ("shown, then taken", &[Db::hand_out_shown, Db::hand_out_clip], (true, false), true),
+        ("its own file", &[Db::hand_out_clip_file], (true, true), true),
+        ("its own file, then shown", &[Db::hand_out_clip_file, Db::hand_out_shown], (true, true), true),
+    ];
+    for (what, noted, now, after) in cases {
+        for cut in [true, false] {
+            let id = db.add_clip(vod, 10.0, 20.0, what, true).unwrap().id;
+            let record = |status: ClipStatus, file: Option<&str>| {
+                if cut {
+                    assert!(db.set_clip_file(id, 10.0, 20.0, status, file, None).unwrap());
+                } else {
+                    db.set_edit_render(id, status, file, None, None).unwrap();
+                }
+            };
+            record(ClipStatus::Ready, Some(&file(id, 1, "mp4")));
+            assert_eq!(marks(id), (false, false), "{what}, cut {cut}: a first file marked");
+            for note in noted {
+                note(&db, id).unwrap();
+            }
+            for status in [ClipStatus::Waiting, ClipStatus::Cutting, ClipStatus::Error] {
+                record(status, None);
+            }
+            record(ClipStatus::Ready, Some(&file(id, 1, "mp4")));
+            assert_eq!(marks(id), now, "{what}, cut {cut}: the make it has");
+            record(ClipStatus::Waiting, Some(&file(id, 2, "mp4")));
+            assert_eq!(marks(id), (after, false), "{what}, cut {cut}: the next make");
+            record(ClipStatus::Ready, Some(&file(id, 3, "mov")));
+            assert_eq!(marks(id), (after, false), "{what}, cut {cut}: the make after that");
+        }
+    }
+}
+
+/// What 0.7.3 makes of each mark, and this version of what 0.7.3 leaves
+/// (db.rs `handed_out`: "a value new here must be one they keep more by, not
+/// less"). 0.7.3 reads any but 0 as handed out, notes a clip shown or dragged
+/// as the greater of its mark and 1, and leaves that as it makes it again. The
+/// next make here then keeps every name, as one of them may be of a folder
+/// shown ("Versions before wrote it for a drag as well").
+#[test]
+fn a_mark_073_left_or_read_keeps_a_clip_s_names() {
+    let db = Db::open(Path::new(":memory:")).unwrap();
+    let vod = db.add_vod(&info("x")).unwrap().0.id;
+    let id = db.add_clip(vod, 10.0, 20.0, "c", true).unwrap().id;
+    let record = |make: i64| {
+        let file = db.files().clip_make(id, make, "mp4").to_string_lossy().into_owned();
+        assert!(db.set_clip_file(id, 10.0, 20.0, ClipStatus::Ready, Some(&file), None).unwrap());
+    };
+    record(1);
+    db.hand_out_clip(id).unwrap();
+    let read_by_073: bool =
+        db.conn.query_row("SELECT handed_out FROM renders WHERE clip_id = ?1", [id], |r| r.get(0)).unwrap();
+    assert!(read_by_073, "0.7.3 takes a clip dragged out here for one nobody has");
+    // Shown in its folder by 0.7.3.
+    db.conn.execute("UPDATE renders SET handed_out = max(handed_out, 1) WHERE clip_id = ?1", [id]).unwrap();
+    for make in 2..=3 {
+        record(make);
+        assert!(db.clip_handed_out(id).unwrap(), "make {make}: 0.7.3's mark cleared");
+        assert!(!db.clip_file_handed_out(id).unwrap(), "make {make}: its own file taken for one that went");
+    }
+}
+
 #[test]
 fn clips_keep_their_order_and_follow_their_range() {
     let db = Db::open(Path::new(":memory:")).unwrap();

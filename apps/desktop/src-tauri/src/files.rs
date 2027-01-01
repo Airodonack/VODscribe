@@ -38,7 +38,8 @@ impl Leftover {
 pub(crate) struct Replaced {
     pub(crate) clip: i64,
     /// Whether the names it was handed out by go with it: no other app may
-    /// have one (`clips::let_go_make`).
+    /// have one (`clips::let_go_make`). Taken before the new file is recorded,
+    /// which clears the library's mark that one does (`Db::hand_out_clip`).
     pub(crate) names: bool,
     #[serde(rename = "replaced")]
     file: Leftover,
@@ -306,9 +307,21 @@ pub(crate) fn delete_leftovers() {
 
 /// A file listed as being replaced (`replacing`) till this is dropped, or
 /// till the next start (`keep_listed`).
-pub(crate) struct Replacing(PathBuf);
+pub(crate) struct Replacing {
+    path: PathBuf,
+    names: bool,
+}
 
 impl Replacing {
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Whether the names it was handed out by go with it (`Replaced`).
+    pub(crate) fn names(&self) -> bool {
+        self.names
+    }
+
     /// The file stays for now, its new one not on the disk yet: still listed,
     /// so the next start lets go of it (`clips::let_go_replaced`).
     pub(crate) fn keep_listed(self) {
@@ -318,7 +331,7 @@ impl Replacing {
 
 impl Drop for Replacing {
     fn drop(&mut self) {
-        with_leftovers(Some(&self.0), |l| l.no_longer_replacing(&self.0));
+        with_leftovers(Some(&self.path), |l| l.no_longer_replacing(&self.path));
     }
 }
 
@@ -328,7 +341,7 @@ impl Drop for Replacing {
 /// meanwhile, the next start sees to it.
 pub(crate) fn replacing(clip: i64, path: &Path, by: &Path, names: bool) -> Replacing {
     with_leftovers(Some(path), |l| l.replacing(clip, path, by, names));
-    Replacing(path.to_path_buf())
+    Replacing { path: path.to_path_buf(), names }
 }
 
 /// At start, after `keep_leftovers_in`: whether any file was being replaced

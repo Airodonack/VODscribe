@@ -577,7 +577,7 @@ fn a_clip_made_again_by_071_is_its_new_file() {
         clip
     };
     // 0.7.1: resized, made again under its title in the Videos folder;
-    // handed out, the old file stays (take_back_clip).
+    // handed out, the old file stays, and the mark is cleared.
     let new = root.join("Videos/VODscribe/Channel/2026-11-06 c 00h00m01.000s-00h00m03.000s.mp4");
     write(&new, b"after the resize");
     {

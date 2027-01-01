@@ -199,9 +199,8 @@ fn a_clip_read_from_another_disk_is_made_again_in_the_library_and_071s_file_stay
 
 /// A clip read from another disk hands a drag 0.7.1's file itself. Made
 /// again after, its new file is the app's own, and goes with it (clips.rs
-/// `cut`: "so does that file itself if it was what went: the new one is the
-/// app's own"; core db.rs `take_back_clip`: "Clip `id`'s file is a new one,
-/// the app's own (the one handed out stays where it went)").
+/// `cut`: "so does that file itself if it was what went"; core db.rs
+/// `handed_out::OWN_FILE`: "The next make's is the app's own").
 #[test]
 fn a_clip_dragged_from_another_disk_then_made_again_takes_its_new_file_with_it() {
     let (app, old) = on_another_disk();

@@ -62,7 +62,7 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
 use crate::Paths;
-use crate::db::{Db, VideoLeft};
+use crate::db::{Db, VideoLeft, handed_out};
 use crate::library::{inside, may_take, named_inside};
 
 /// Which folders and names `Erasure::find` knows, written with what's asked:
@@ -385,12 +385,13 @@ impl Erasure {
         let renders: Vec<Render> = stmt
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?
             .collect::<rusqlite::Result<_>>()?;
-        for (id, ext, make, old, handed_out) in renders {
+        for (id, ext, make, old, mark) in renders {
             erasure.makes.insert(format!("{id}-{}", make.unwrap_or(0) + 1));
-            // (2: the file itself was given to another app, `Db::hand_out_clip_file`.)
             let file = crate::db::clip_file_of(paths, id, ext, make, old).map(PathBuf::from);
-            let Some(file) = file.filter(|f| handed_out < 2 && may_take(f, &paths.clips())) else { continue };
-            if handed_out == 0 {
+            let Some(file) = file.filter(|f| mark != handed_out::OWN_FILE && may_take(f, &paths.clips())) else {
+                continue;
+            };
+            if mark == handed_out::NOBODY {
                 // The names no other app took, as deleting the clip deletes
                 // them: only those that are this file. An earlier make may
                 // have left one that another app did take.

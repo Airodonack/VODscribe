@@ -717,12 +717,15 @@ fn hard_link(from: &Path, to: &Path) -> std::io::Result<()> {
     std::fs::hard_link(from, to)
 }
 
-/// Notes that clip (or edit) `id`'s file went to another app as `given`
-/// (`handed_out`): under a name of its own, which stays when the clip goes;
+/// Notes that clip (or edit) `id`'s file was shown in the file manager as
+/// `given` (`handed_out`): under a name of its own, which stays when the clip
+/// goes, as any it gets in that folder from now does (`Db::hand_out_shown`);
 /// or, where none could be made, the clip's own file itself, which the app
-/// then never deletes (`file_to_let_go`).
+/// then never deletes (`file_to_let_go`). Under the library's hold it was
+/// named under: a new file recorded in between would delete the name, or have
+/// the note.
 pub(crate) fn hand_out(db: &Db, paths: &vodscribe_core::Paths, id: i64, given: &Path) -> Result<()> {
-    if given.starts_with(paths.clip_names(id)) { db.hand_out_clip(id) } else { db.hand_out_clip_file(id) }
+    if given.starts_with(paths.clip_names(id)) { db.hand_out_shown(id) } else { db.hand_out_clip_file(id) }
 }
 
 /// Has the note that another app was given a file (`hand_out`) on the disk,
@@ -853,6 +856,10 @@ pub(crate) fn tidy_at_start(paths: &vodscribe_core::Paths, db: &Db) -> Result<()
 /// killed before the new one was recorded, this is still the clip's. The new
 /// one is flushed first, as it was made perhaps while the disk was failing
 /// (`flush_make`); false if it still is, and this one stays listed.
+/// The names of the one replaced go if none was taken when it was listed
+/// (`Replaced::names`); not if the clip's mark is set either: it's the new
+/// file's (`Db::hand_out_clip`), but an earlier version run since may have set
+/// it, for a name of this one.
 fn let_go_replaced(
     paths: &vodscribe_core::Paths,
     db: &Db,
@@ -902,14 +909,29 @@ pub(crate) fn let_go_files(paths: &vodscribe_core::Paths, id: i64, file: Option<
 /// that's a link (a library from elsewhere may hold one) would lead out of
 /// the clips folder.
 fn delete_names(paths: &vodscribe_core::Paths, id: i64, file: &Path) {
-    let dir = paths.clip_names(id);
-    if std::fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) {
-        for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
-            if same_file(&entry.path(), file) {
-                delete_file(entry.path());
-            }
-        }
+    for name in names_of(paths, id, file) {
+        delete_file(name);
     }
+}
+
+/// The names in clip (or edit) `id`'s folder of them that are `file`, or look
+/// the same (`same_file`); none in a folder that's a link.
+fn names_of(paths: &vodscribe_core::Paths, id: i64, file: &Path) -> Vec<PathBuf> {
+    let dir = paths.clip_names(id);
+    if !std::fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) {
+        return Vec::new();
+    }
+    let names = std::fs::read_dir(&dir).into_iter().flatten().flatten().map(|entry| entry.path());
+    names.filter(|name| same_file(name, file)).collect()
+}
+
+/// `file` is being recorded as clip (or edit) `id`'s (`record_made`). A name
+/// there already that looks the same (`same_file`: a disk that keeps times to
+/// the second or two, a copy that kept its file's time) is an earlier make's,
+/// which another app may have: this make is noted as handed out, so its names,
+/// which couldn't be told from that one, are never deleted with it.
+fn keep_names_alike(db: &Db, id: i64, file: &Path) -> Result<()> {
+    if names_of(db.files(), id, file).is_empty() { Ok(()) } else { db.hand_out_clip(id) }
 }
 
 /// Lists `old`, the file clip (or edit) `id` has, as being replaced by `by`,
@@ -917,7 +939,9 @@ fn delete_names(paths: &vodscribe_core::Paths, id: i64, file: &Path) {
 /// here), before that's recorded: the app killed before `old` is deleted
 /// (`let_go_make`) deletes it at its next start (`let_go_replaced`), where
 /// nothing else would tell it from a file to keep. Held till it's deleted.
-/// None for one that itself went to another app, which stays.
+/// None for one that itself went to another app, which stays. Whether another
+/// app has it, or a name of it, is asked here: the library's mark of that is
+/// cleared as the new one is recorded (`Db::hand_out_clip`).
 pub(crate) fn replacing(
     app: &AppHandle,
     db: &Db,
@@ -931,8 +955,9 @@ pub(crate) fn replacing(
     Ok(Some(crate::files::replacing(id, Path::new(old), by, names_go(app, db, id)?)))
 }
 
-/// Whether the names clip (or edit) `id` was handed out by go with its file:
-/// no other app took one, and no drag is handing them out now.
+/// Whether the names clip (or edit) `id`'s file, the make it has now, was
+/// handed out by go with it: no other app took one, and no drag is handing
+/// them out now.
 fn names_go(app: &AppHandle, db: &Db, id: i64) -> Result<bool> {
     Ok(!db.clip_handed_out(id)? && !app.state::<AppState>().clips.is_giving(id))
 }
@@ -958,54 +983,51 @@ pub(crate) fn flush_make(app: &AppHandle, id: i64, out: &Path) -> bool {
     flushed.is_ok()
 }
 
-/// Clip (or edit) `id`'s make `old`, its file before the one just made
-/// (`cut`, `edits::render_edit`), deleted, with the names it was handed out
-/// by unless another app may have one: one took a name of the clip
-/// (`Db::clip_handed_out`: which make's isn't known, so all stay), or a drag
-/// is handing them out now (`Cutter::is_giving`), whose drop may yet take
-/// one. Those left were handed out only to an app that took a copy
-/// (Finder, Explorer), or to none: deleted with the clip they'd stay for
-/// good, as it deletes only its current make's (`let_go_files`). Under the
-/// library's lock, as the drags name them (`hand_out_made`).
+/// Clip (or edit) `id`'s make `replaced`, its file before the one just
+/// recorded (`cut`, `edits::render_edit`), deleted, with the names it was
+/// handed out by unless another app may have one: one took a name of that
+/// make (`Db::clip_handed_out`), or a drag was handing them out
+/// (`Cutter::is_giving`), whose drop may yet take one. Both as they were
+/// when it was listed (`replacing`), under the hold of the library the new
+/// one was recorded under: the drags name them under it too
+/// (`hand_out_made`), and one begun since gives the new file. Names of makes
+/// before it aren't this file, and stay. Those deleted were handed out only
+/// to an app that took a copy (Finder, Explorer), or to none: deleted with
+/// the clip they'd stay for good, as it deletes only its current make's
+/// (`let_go_files`).
 ///
 /// Only once the new make is on the disk (`on_disk`, as `flush_make` had it),
 /// and then its record (`db::flush`): a power cut that undid that would leave
 /// the clip with the file deleted here, and it would go from its bar as one
 /// whose file was deleted (`forget_gone_clips`). The library (`db`, its lock)
-/// is let go of meanwhile, and given back held. If the disk fails, `old` stays
+/// is let go of meanwhile, and given back held. If the disk fails, it stays
 /// listed as `replacing` has it, for the next start to delete.
 pub(crate) fn let_go_make<'a>(
     app: &'a AppHandle,
     db: MutexGuard<'a, Db>,
     id: i64,
-    old: &str,
-    replacing: Option<crate::files::Replacing>,
+    replaced: crate::files::Replacing,
     on_disk: bool,
-) -> Result<MutexGuard<'a, Db>> {
+) -> MutexGuard<'a, Db> {
     let state = app.state::<AppState>().inner();
-    let names = names_go(app, &db, id)?;
     drop(db);
     let flushed = on_disk.then(|| vodscribe_core::db::flush(&state.paths));
     let db = state.db.lock().unwrap();
     // (A test holds it here, to see what a crash at this moment leaves.)
     #[cfg(test)]
-    crate::files::replaced_held(Path::new(old));
+    crate::files::replaced_held(replaced.path());
     if !matches!(flushed, Some(Ok(()))) {
         let why = flushed.and_then(Result::err).map(|e| format!(": {e:#}")).unwrap_or_default();
         eprintln!("clip {id}: the file it had stays for now{why}");
-        if let Some(replacing) = replacing {
-            replacing.keep_listed();
-        }
-        return Ok(db);
+        replaced.keep_listed();
+        return db;
     }
-    // As it was before the library was let go of: a drag begun since gives the
-    // new file, and of a clip deleted since the library knows nothing.
-    if names {
-        delete_names(&state.paths, id, Path::new(old));
+    if replaced.names() {
+        delete_names(&state.paths, id, replaced.path());
     }
-    delete_file(old);
+    delete_file(replaced.path());
     let _ = std::fs::remove_dir(state.paths.clip_names(id));
-    Ok(db)
+    db
 }
 
 #[derive(Serialize, Clone)]
@@ -1110,9 +1132,11 @@ pub(crate) fn status_once_made(app: &AppHandle, db: &Db, id: i64, made_of: &str)
 /// Records `out`, clip (or edit) `id`'s file just made, by `file` (its status
 /// and its path, given to it; whether they were recorded), with what it's made of
 /// (`Db::made_of`) and with, and as the app's own, whatever became of the one
-/// before (`hand_out`): all of it or none. With part of it, as the app killed
-/// in between left it, the next start took the new file for what the one
-/// before was: of another edit than it is, or another app's, never deleted.
+/// before (`Db::hand_out_clip`): all of it or none. With part of it, as the
+/// app killed in between left it, the next start took the new file for what
+/// the one before was: of another edit than it is, or another app's, never
+/// deleted. The mark of the one before is cleared with it, so whether that
+/// goes is asked before (`replacing`).
 pub(crate) fn record_made(
     db: &Db,
     id: i64,
@@ -1135,9 +1159,7 @@ pub(crate) fn record_made(
         wrote(2);
         db.set_made_as(id, encoding)?;
         wrote(3);
-        if db.clip_file_handed_out(id)? {
-            db.take_back_clip(id)?;
-        }
+        keep_names_alike(db, id, out)?;
         // Here now: gone later, it was deleted (`forget_gone_clips`).
         gone::note(out);
         Ok(true)
@@ -1231,7 +1253,7 @@ fn cut(app: &AppHandle, id: i64, stop: &AtomicBool, removing: &Mutex<HashSet<i64
     // for the app that took it.
     let before = db.clip(id)?.and_then(|c| c.file_path);
     let old = before.filter(|p| own_file(&state.paths, p) && result.is_ok() && Path::new(p) != out);
-    let mut replacing = old.as_deref().map(|old| replacing(app, &db, id, old, &out)).transpose()?.flatten();
+    let replacing = old.as_deref().map(|old| replacing(app, &db, id, old, &out)).transpose()?.flatten();
     let recorded = match &result {
         // Deleted as ffmpeg ended, too late for its stop: nothing to record,
         // and what it's made of now can't be asked (`status_once_made`).
@@ -1264,13 +1286,11 @@ fn cut(app: &AppHandle, id: i64, stop: &AtomicBool, removing: &Mutex<HashSet<i64
         // queued again): this make is nobody's, and none will record it.
         delete_file(&out);
     }
-    // Its file in the format before goes (those it was handed out by stay,
-    // and so does that file itself if it was what went: none is `replacing`
-    // then).
-    if let Some(old) = old.filter(|_| recorded && replacing.is_some()) {
-        db = let_go_make(app, db, id, &old, replacing.take(), on_disk)?;
+    // Its file before goes (the names another app took stay, and so does that
+    // file itself if it was what went: none is `replacing` then).
+    if let Some(replaced) = replacing.filter(|_| recorded) {
+        db = let_go_make(app, db, id, replaced, on_disk);
     }
-    drop(replacing);
     if recorded && result.is_ok() && !vod.audio_only {
         drop(db);
         let made = clips::thumbnail(&ffmpeg, &out, &thumb_path(app, id));

@@ -778,5 +778,5 @@ fn an_edit_rendered_before_v21_counts_as_not_handed_out() {
     let db = Db::open(&path).unwrap();
     let edit = db.edits(crate::edits::tests::at_first()).unwrap().remove(0);
     assert_eq!((edit.title.as_str(), edit.status), ("Best of", ClipStatus::Ready), "rendered");
-    assert!(!db.edit_handed_out(edit.id, false).unwrap());
+    assert!(!db.edit_handed_out(edit.id).unwrap());
 }

@@ -500,9 +500,9 @@ fn a_clip_made_again_during_its_drag_lets_its_new_file_go_with_it() {
 }
 
 /// A clip whose own file went, shown in its folder later (a copy under its
-/// name, `hand_out_clip`), still keeps that file: the name handed out after
-/// doesn't take back the file before it (`Db::hand_out_clip`'s
-/// `max(handed_out, 1)`).
+/// name, `hand_out`), still keeps that file: the name handed out after
+/// doesn't take back the file before it (`Db::hand_out_shown`: "One whose own
+/// file itself went stays so till its next make").
 #[test]
 fn a_name_handed_out_after_the_clip_s_own_file_keeps_that_file() {
     let app = TestApp::new();
@@ -519,7 +519,8 @@ fn a_name_handed_out_after_the_clip_s_own_file_keeps_that_file() {
 
 /// The same for an edit: its video itself went (Show in folder, no name
 /// could be made), then shown under its name once one can be: the video
-/// stays when the edit goes (`Db::hand_out_edit`'s `max(handed_out, 1)`).
+/// stays when the edit goes (`Db::hand_out_shown`: "One whose own file itself
+/// went stays so till its next make").
 #[test]
 fn a_name_handed_out_after_the_edit_s_own_video_keeps_that_video() {
     let app = TestApp::new();
@@ -954,5 +955,182 @@ fn a_clip_or_edit_deleted_during_its_drag_keeps_the_name_the_drag_gave() {
             given
         };
         assert!(given.is_file(), "{command}: the file the drag gave went before it was let go");
+    }
+}
+
+/// Clip `clip`, a name of an earlier make of it taken by another app
+/// (`given`): the name its make now was copied out by goes when it's made
+/// again, and once the clip is deleted only `given` is left (`let_go_make`:
+/// "Names of makes before it aren't this file, and stay").
+fn leaves_only_the_name_taken(app: &TestApp, clip: &Clip, given: &Path) {
+    let before = as_given(given);
+    let copied = copied_out(app, clip);
+    assert_ne!(copied, given, "copied out by the name another app has");
+    resized(app, clip, "0:40", "0:50");
+    assert!(!copied.exists(), "a name nobody took stayed once its make was gone: {copied:?}");
+    assert_eq!(as_given(given), before, "the name another app took went with a later make");
+    app.invoke("delete_clip", json!({ "id": clip.id })).unwrap();
+    assert_eq!(left_in_clips(app), [given], "not only the name another app took is left");
+    assert_eq!(as_given(given), before, "the name another app took changed");
+}
+
+/// The mark that another app took a clip's file is of the make it took
+/// (`Db::hand_out_clip`: "Of the make it has now alone"): a name a later make
+/// was copied out by, which nobody took, goes with that make.
+#[test]
+fn a_name_copied_out_after_an_earlier_make_was_taken_goes_with_its_own_make() {
+    let app = TestApp::new();
+    let vod = app.add_video_file("Day 3.mp4", 60.0);
+    let clip = app.make_clip(vod.id, "0:10", "0:20");
+    let given = app.dragged_out(&clip);
+    let again = resized(&app, &clip, "0:30", "0:35");
+    leaves_only_the_name_taken(&app, &again, &given);
+}
+
+/// The same for an edit: a name its later video was dragged out by, the drag
+/// called off, goes when it's rendered again (`edits::render_edit`).
+#[test]
+fn an_edit_s_name_no_app_took_goes_though_an_earlier_video_s_was_taken() {
+    use crate::testkit::{LetGo, Receiver};
+    let app = TestApp::new();
+    let vod = app.add_video_file("Day 3.mp4", 60.0);
+    let edit = app.edit_of(&[(vod.id, 0.0, 30.0)]);
+    let dragged = |to: LetGo| {
+        app.invoke("drag_edit", json!({ "id": edit, "drag": 1 })).unwrap();
+        app.drags().last().let_go(to);
+        app.drag_ended();
+    };
+    let names = || files_in(&app.paths().clip_names(edit));
+    let render = |before: Option<&Path>| {
+        app.invoke("render_edit_now", json!({ "id": edit })).unwrap();
+        rendered(&app, edit, before)
+    };
+    let first = render(None);
+    dragged(LetGo::On(Receiver::taking_files("Kdenlive")));
+    let taken = names();
+    assert_eq!(taken.len(), 1, "given as {taken:?}");
+    let given = app.paths().clip_names(edit).join(&taken[0]);
+    let before = as_given(&given);
+    let second = render(Some(&first));
+    dragged(LetGo::CalledOff);
+    assert_eq!(names().len(), 2, "no name of its own for the second video");
+    let third = render(Some(&second));
+    vodscribe_core::testkit::eventually("the render over", || app.state().clips.listed().0.is_none());
+    assert_eq!(names(), taken, "a name nobody took stayed once its video was gone");
+    app.invoke("delete_edit", json!({ "id": edit })).unwrap();
+    assert!(!third.exists(), "the edit's own video stayed");
+    assert_eq!(left_in_clips(&app), std::slice::from_ref(&given));
+    assert_eq!(as_given(&given), before, "the name another app took changed");
+}
+
+/// Once a clip was shown in its folder, every name it gets there from then on
+/// stays, through a remake and its delete (core db.rs `handed_out::SHOWN`: "The
+/// user can take any from there and the app never hears of it, those a later
+/// make gets in that folder too"). A later make copied out to a file manager,
+/// which doesn't mark it, is where such a name comes from.
+#[test]
+fn a_later_make_s_name_in_a_folder_that_was_shown_stays() {
+    let app = TestApp::new();
+    let vod = app.add_video_file("Day 3.mp4", 60.0);
+    let clip = app.make_clip(vod.id, "0:10", "0:20");
+    app.invoke("show_clip", json!({ "id": clip.id })).unwrap();
+    let shown = app.desktop().shown().pop().expect("shown in the file manager");
+    // Made anew as it was, once it has been another: its name is taken
+    // there, so it gets one beside it.
+    resized(&app, &clip, "0:30", "0:40");
+    let again = resized(&app, &clip, "0:10", "0:20");
+    let later = copied_out(&app, &again);
+    assert!(later != shown && later.parent() == shown.parent(), "{later:?} isn't beside {shown:?}");
+    // The user drags `later` from that window into an editor: nothing says so.
+    let before = (as_given(&shown), as_given(&later));
+    resized(&app, &again, "0:40", "0:50");
+    assert_eq!((as_given(&shown), as_given(&later)), before, "a name in the folder shown went with a remake");
+    app.invoke("delete_clip", json!({ "id": clip.id })).unwrap();
+    assert_eq!((as_given(&shown), as_given(&later)), before, "a name in the folder shown went with the clip");
+}
+
+/// The same for an edit: its folder shown, a later video's name made by a drag
+/// called off stays (`edits::show_edit`).
+#[test]
+fn a_later_video_s_name_in_a_folder_that_was_shown_stays() {
+    use crate::testkit::LetGo;
+    let app = TestApp::new();
+    let vod = app.add_video_file("Day 3.mp4", 60.0);
+    let edit = app.edit_of(&[(vod.id, 0.0, 30.0)]);
+    let render = |before: Option<&Path>| {
+        app.invoke("render_edit_now", json!({ "id": edit })).unwrap();
+        rendered(&app, edit, before)
+    };
+    let first = render(None);
+    app.invoke("show_edit", json!({ "id": edit })).unwrap();
+    let second = render(Some(&first));
+    app.invoke("drag_edit", json!({ "id": edit, "drag": 1 })).unwrap();
+    app.drags().last().let_go(LetGo::CalledOff);
+    app.drag_ended();
+    let folder = app.paths().clip_names(edit);
+    let names = files_in(&folder);
+    assert_eq!(names.len(), 2, "the second video has no name of its own: {names:?}");
+    render(Some(&second));
+    assert_eq!(files_in(&folder), names, "a name in the folder shown went with a render");
+    app.invoke("delete_edit", json!({ "id": edit })).unwrap();
+    assert_eq!(files_in(&folder), names, "a name in the folder shown went with the edit");
+}
+
+/// A clip 0.7.3 marked keeps every name it ever gets, through its remakes and
+/// its delete: 0.7.3 wrote the same mark for a drag and for Show in folder, and
+/// the user can take any name from a folder that was shown (core db.rs
+/// `handed_out::SHOWN`: "which it was isn't known, so theirs stays too").
+#[test]
+fn a_clip_marked_by_073_keeps_the_names_of_its_later_makes() {
+    let app = TestApp::new();
+    let vod = app.add_video_file("Day 3.mp4", 60.0);
+    let clip = app.make_clip(vod.id, "0:10", "0:20");
+    let first = copied_out(&app, &clip);
+    let folder = app.quit();
+    // Shown in its folder by 0.7.3, as it notes that.
+    let shown = "UPDATE renders SET handed_out = max(handed_out, 1) WHERE clip_id = ?1";
+    vodscribe_core::testkit::library::beside(&folder.paths().db()).execute(shown, [clip.id]).unwrap();
+    let app = TestApp::on(folder);
+    let clip = resized(&app, &app.clip(clip.id).unwrap(), "0:20", "0:25");
+    let second = copied_out(&app, &clip);
+    let clip = resized(&app, &clip, "0:30", "0:35");
+    let third = copied_out(&app, &clip);
+    app.invoke("delete_clip", json!({ "id": clip.id })).unwrap();
+    for name in [first, second, third] {
+        assert!(name.is_file(), "a name the user may have taken went: {name:?}");
+    }
+}
+
+/// A later make that looks the same as a name another app took (the same
+/// length and time, as on a disk that keeps times to the second) doesn't take
+/// that name with it, made again or deleted (`keep_names_alike`).
+#[test]
+fn a_name_another_app_took_stays_when_a_later_make_looks_the_same() {
+    use vodscribe_core::testkit::Gate;
+    for deleted in [true, false] {
+        let app = TestApp::new();
+        let vod = app.add_video_file("Day 3.mp4", 60.0);
+        let clip = app.make_clip(vod.id, "0:10", "0:20");
+        let given = app.dragged_out(&clip);
+        let before = as_given(&given);
+        let ended = Gate::new();
+        app.holds_cut_ends(&ended);
+        app.invoke("set_clip_range", json!({ "id": clip.id, "start": at("0:30"), "end": at("0:40") })).unwrap();
+        ended.reached();
+        // Its second make, over and not yet recorded, is given the first's looks.
+        let second = app.paths().clip_make(clip.id, 2, "mp4");
+        std::fs::write(&second, &before.0).unwrap();
+        let time = std::fs::metadata(&given).unwrap().modified().unwrap();
+        std::fs::File::options().write(true).open(&second).unwrap().set_modified(time).unwrap();
+        ended.open();
+        let again = app.made(clip.id);
+        assert_eq!(file_of(&again), second);
+        if deleted {
+            app.invoke("delete_clip", json!({ "id": clip.id })).unwrap();
+        } else {
+            resized(&app, &again, "0:40", "0:50");
+        }
+        assert!(!second.exists(), "deleted {deleted}: the later make stayed");
+        assert_eq!(as_given(&given), before, "deleted {deleted}: the name another app took went with a later make");
     }
 }

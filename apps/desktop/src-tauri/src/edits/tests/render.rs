@@ -682,8 +682,8 @@ fn a_video_is_shown_as_what_it_is_when_the_app_was_killed_recording_it() {
 
 /// … nor does it take the new video for the one another app was given itself
 /// (a disk that takes no hard links): that one stays, and the new one goes
-/// with its edit (core `Db::take_back_clip`: "file is a new one, the app's
-/// own (the one handed out stays where it went)").
+/// with its edit (core db.rs `handed_out::OWN_FILE`: "The next make's is the
+/// app's own").
 #[test]
 fn a_video_recorded_as_the_app_was_killed_is_not_taken_for_the_one_given_away() {
     for writes in 1..=3 {

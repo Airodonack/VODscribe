@@ -81,7 +81,7 @@ impl Db {
             removed.push(Removed { id, received, users });
         }
         let (clips, handed_out) = self.conn.query_row(
-            "SELECT count(*) FILTER (WHERE c.bar_of IS NOT NULL AND c.shown), coalesce(max(r.handed_out), 0) > 0
+            "SELECT count(*) FILTER (WHERE c.bar_of IS NOT NULL AND c.shown), coalesce(max(r.handed_out != 0), 0)
              FROM clips c LEFT JOIN renders r ON r.clip_id = c.id
              WHERE coalesce(c.bar_of, c.id) IN (SELECT value FROM json_each(?1))",
             [&edits_going],

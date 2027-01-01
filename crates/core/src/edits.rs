@@ -2302,24 +2302,18 @@ impl Db {
 
     /// Edit `id`'s video was dragged out of the app, so another app may use it.
     pub fn hand_out_edit(&self, id: i64) -> Result<()> {
-        // (2, its own file itself: `Db::hand_out_clip_file`, says more, and stays.)
-        self.conn.execute("UPDATE renders SET handed_out = max(handed_out, 1) WHERE clip_id = ?1", [id])?;
-        Ok(())
+        self.hand_out_clip(id)
     }
 
-    /// Whether edit `id`'s video was dragged out of the app; and it's the app's
-    /// own again (`take_back`: rendered to a new file).
-    pub fn edit_handed_out(&self, id: i64, take_back: bool) -> Result<bool> {
-        let out =
-            self.conn.query_row("SELECT handed_out FROM renders WHERE clip_id = ?1", [id], |r| r.get(0)).optional()?;
-        if take_back {
-            self.conn.execute("UPDATE renders SET handed_out = 0 WHERE clip_id = ?1", [id])?;
-        }
-        Ok(out.unwrap_or(false))
+    /// Whether edit `id`'s video, the one it has now, was dragged out of the
+    /// app (`Db::hand_out_clip`).
+    pub fn edit_handed_out(&self, id: i64) -> Result<bool> {
+        self.clip_handed_out(id)
     }
 
     /// Records edit `id`'s render: its status, file (kept if None) and error,
-    /// and the revision it's of, when done.
+    /// and the revision it's of, when done. What's marked of the file before
+    /// goes or stays with a new one (`handed_out::once_recorded`).
     pub fn set_edit_render(
         &self,
         id: i64,
@@ -2329,10 +2323,14 @@ impl Db {
         version: Option<i64>,
     ) -> Result<()> {
         let (ext, make) = file.map(|f| crate::db::built_make(&self.files, id, f)).transpose()?.unzip();
+        let mark = crate::db::handed_out::once_recorded("?3", "?7");
         self.conn.execute(
-            "UPDATE renders SET status = ?2, file_ext = coalesce(?3, file_ext), file_path = coalesce(?6, file_path),
-               error = ?4, revision = coalesce(?5, revision), make = CASE WHEN ?3 IS NULL THEN make ELSE ?7 END
-             WHERE clip_id = ?1",
+            &format!(
+                "UPDATE renders SET status = ?2, file_ext = coalesce(?3, file_ext), file_path = coalesce(?6, file_path),
+               error = ?4, revision = coalesce(?5, revision), make = CASE WHEN ?3 IS NULL THEN make ELSE ?7 END,
+               handed_out = {mark}
+             WHERE clip_id = ?1"
+            ),
             params![id, status.as_str(), ext, error, version, file, make],
         )?;
         Ok(())

@@ -2020,6 +2020,44 @@ pub(crate) fn clip_file_of(
     Some(shown(&files.clip_file(id, &ext)))
 }
 
+/// Who may have a clip's (or edit's) file but the app, in
+/// `renders.handed_out`: what a delete or a new make leaves (`clip_handed_out`,
+/// `clip_file_handed_out`). The one place that says what its values mean.
+///
+/// Versions before kept 0, 1 and 2 of these for the whole clip, and read any
+/// but 0 as handed out: a value new here must be one they keep more by, not
+/// less. 0.7.3 and 0.7.4 leave `TAKEN` as it is over their own makes, make it `SHOWN` if
+/// they note the clip themselves, and clear any only as a make replaces an own
+/// file that went.
+pub(crate) mod handed_out {
+    /// No other app has it.
+    pub(crate) const NOBODY: i64 = 0;
+    /// Its names' folder was shown in the file manager. The user can take any
+    /// from there and the app never hears of it, those a later make gets in
+    /// that folder too: so it's of every make from then, and is never cleared.
+    /// Versions before wrote it for a drag as well: which it was isn't known,
+    /// so theirs stays too.
+    pub(crate) const SHOWN: i64 = 1;
+    /// Its own file itself went, not a name of it. The next make's is the
+    /// app's own, but its names stay (`SHOWN`): whether their folder was
+    /// shown before isn't kept beside this.
+    pub(crate) const OWN_FILE: i64 = 2;
+    /// An app took a name of the make it has, in a drag: cleared as the next
+    /// is recorded.
+    pub(crate) const TAKEN: i64 = -1;
+
+    /// The mark once a file is recorded, in SQL, with the file's extension and
+    /// make as parameters `ext` and `make`: as it was if there's no new file
+    /// (none given, or the one it has). In the write that records the file, so
+    /// no crash leaves one with the other's mark.
+    pub(crate) fn once_recorded(ext: &str, make: &str) -> String {
+        format!(
+            "CASE WHEN {ext} IS NULL OR (file_ext IS {ext} AND coalesce(make, 0) = {make}) THEN handed_out
+                 WHEN handed_out IN ({SHOWN}, {OWN_FILE}) THEN {SHOWN} ELSE {NOBODY} END"
+        )
+    }
+}
+
 /// The extension of clip (or edit) `id`'s file `file`, and which make it is:
 /// it must be where `Paths::clip_make` builds one, as `built_ext` asks.
 pub(crate) fn built_make(files: &crate::Paths, id: i64, file: &str) -> Result<(String, i64)> {
@@ -2570,42 +2608,55 @@ impl Db {
         })
     }
 
-    /// Notes that clip `id`'s file was dragged out of the app: it's someone
-    /// else's now, so it stays when the clip goes.
+    /// Notes that clip (or edit) `id`'s file was dragged out of the app: it's
+    /// someone else's now, so it stays when the clip goes. Of the make it has
+    /// now alone (`handed_out::TAKEN`).
     pub fn hand_out_clip(&self, id: i64) -> Result<()> {
-        // (2, `hand_out_clip_file`, says more, and stays.)
-        self.conn.execute("UPDATE renders SET handed_out = max(handed_out, 1) WHERE clip_id = ?1", [id])?;
+        self.conn.execute(
+            "UPDATE renders SET handed_out = ?2 WHERE clip_id = ?1 AND handed_out = ?3",
+            params![id, handed_out::TAKEN, handed_out::NOBODY],
+        )?;
+        Ok(())
+    }
+
+    /// Notes that clip (or edit) `id`'s names were shown in their folder in
+    /// the file manager (`handed_out::SHOWN`). One whose own file itself went
+    /// stays so till its next make, which counts as shown.
+    pub fn hand_out_shown(&self, id: i64) -> Result<()> {
+        self.conn.execute(
+            "UPDATE renders SET handed_out = ?2 WHERE clip_id = ?1 AND handed_out != ?3",
+            params![id, handed_out::SHOWN, handed_out::OWN_FILE],
+        )?;
         Ok(())
     }
 
     /// Notes that clip `id`'s own file itself (or edit `id`'s video) went to
     /// another app, as none could be made under a second name (a disk that
     /// takes no hard links, such as exFAT): from now the app never deletes
-    /// it (`clip_file_handed_out`). It's handed out too (`clip_handed_out`).
+    /// it (`handed_out::OWN_FILE`).
     pub fn hand_out_clip_file(&self, id: i64) -> Result<()> {
-        self.conn.execute("UPDATE renders SET handed_out = 2 WHERE clip_id = ?1", [id])?;
+        self.conn
+            .execute("UPDATE renders SET handed_out = ?2 WHERE clip_id = ?1", params![id, handed_out::OWN_FILE])?;
         Ok(())
     }
 
-    /// Whether clip `id`'s own file itself went to another app
+    /// Clip (or edit) `id`'s mark (`handed_out`).
+    fn handed_out(&self, id: i64) -> Result<i64> {
+        let mark =
+            self.conn.query_row("SELECT handed_out FROM renders WHERE clip_id = ?1", [id], |r| r.get(0)).optional()?;
+        Ok(mark.unwrap_or(handed_out::NOBODY))
+    }
+
+    /// Whether clip (or edit) `id`'s own file itself went to another app
     /// (`hand_out_clip_file`).
     pub fn clip_file_handed_out(&self, id: i64) -> Result<bool> {
-        let out: Option<i64> =
-            self.conn.query_row("SELECT handed_out FROM renders WHERE clip_id = ?1", [id], |r| r.get(0)).optional()?;
-        Ok(out == Some(2))
+        Ok(self.handed_out(id)? == handed_out::OWN_FILE)
     }
 
-    /// Clip `id`'s file is a new one, the app's own (the one handed out stays where it went).
-    pub fn take_back_clip(&self, id: i64) -> Result<()> {
-        self.conn.execute("UPDATE renders SET handed_out = 0 WHERE clip_id = ?1", [id])?;
-        Ok(())
-    }
-
-    /// Whether clip `id`'s file was dragged out of the app (`hand_out_clip`).
+    /// Whether another app may have clip (or edit) `id`'s file, the make it
+    /// has now: by a name of it, or that file itself.
     pub fn clip_handed_out(&self, id: i64) -> Result<bool> {
-        let out =
-            self.conn.query_row("SELECT handed_out FROM renders WHERE clip_id = ?1", [id], |r| r.get(0)).optional()?;
-        Ok(out.unwrap_or(false))
+        Ok(self.handed_out(id)? != handed_out::NOBODY)
     }
 
     /// Whether any clip isn't in the clip bar: what `forget_hidden_clips`
@@ -2686,6 +2737,8 @@ impl Db {
 
     /// Records where clip `id`'s file is, unless its range has moved since
     /// `start`..`end` seconds was cut (it's being made again). True if recorded.
+    /// What's marked of the file before goes or stays with a new one
+    /// (`handed_out::once_recorded`).
     pub fn set_clip_file(
         &self,
         id: i64,
@@ -2696,12 +2749,16 @@ impl Db {
         error: Option<&str>,
     ) -> Result<bool> {
         let (ext, make) = file.map(|f| built_make(&self.files, id, f)).transpose()?.unzip();
+        let mark = handed_out::once_recorded("?5", "?8");
         let n = self.conn.execute(
-            "UPDATE renders SET status = ?4, file_ext = coalesce(?5, file_ext), file_path = coalesce(?7, file_path), error = ?6,
-                 make = CASE WHEN ?5 IS NULL THEN make ELSE ?8 END
+            &format!(
+                "UPDATE renders SET status = ?4, file_ext = coalesce(?5, file_ext), file_path = coalesce(?7, file_path), error = ?6,
+                 make = CASE WHEN ?5 IS NULL THEN make ELSE ?8 END,
+                 handed_out = {mark}
              WHERE clip_id = ?1 AND EXISTS (
                  SELECT 1 FROM items WHERE clip_id = ?1 AND parent IS NULL AND start = ?2 AND end = ?3
-                 ORDER BY position, id LIMIT 1)",
+                 ORDER BY position, id LIMIT 1)"
+            ),
             params![id, Flicks::from_seconds(start).0, Flicks::from_seconds(end).0, status.as_str(), ext, error, file, make],
         )?;
         Ok(n > 0)
