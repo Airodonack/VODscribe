@@ -101,11 +101,14 @@ const beforeMade = () => api.dragBeforeMade().catch(() => false);
 /** Forgets `clip` if it was made only to be dragged out (no pill in the clip
  *  bar): its making stopped, and its file deleted unless it was handed out. */
 export function forgetHidden(clip: Clip | null | undefined) {
+  if (!clip) return;
+  // One asked for meanwhile (C, say) may be this one, its answer to come.
+  const coming = clips.coming();
+  if (coming) return void coming.then(() => forgetHidden(clip));
   // As it is now: kept in the clip bar meanwhile (C, or a drop there), or
   // in a drag out still being handed over (`handing`), it stays.
-  const now = clip && (clips.list.find((c) => c.id === clip.id) ?? clip);
-  if (now && !now.shown && !handing.has(now.id))
-    api.deleteClip(now.id).catch((e) => console.error("forget dragged clip", e));
+  const now = clips.list.find((c) => c.id === clip.id) ?? clip;
+  if (!now.shown && !handing.has(now.id)) api.deleteClip(now.id).catch((e) => console.error("forget dragged clip", e));
 }
 
 /** Puts `clip`, made only to be dragged out, in its clip bar (a pill), to be

@@ -101,6 +101,8 @@ Object.assign(globalThis, {
 const added = [];
 /** The clips' files dragged out of the window, by each drag's ids. @type {unknown[]} */
 const dragged = [];
+/** The clips deleted. @type {number[]} */
+const deleted = [];
 /** What listens for the system's drags to end. @type {Set<(e: any) => void>} */
 const dragEnds = new Set();
 /** What went wrong, as it was said. @type {string[]} */
@@ -111,11 +113,13 @@ globalThis.fake = {
   api: {
     addClip: (/** @type {unknown[]} */ ...asked) => (added.push(asked), later("addClip")()),
     addPieceClip: (/** @type {unknown[]} */ ...asked) => (added.push(["piece", ...asked]), later("addPieceClip")()),
+    addEditClip: later("addEditClip"),
+    editClips: later("editClips"),
     addPieceClips: (/** @type {unknown[]} */ ...asked) => (added.push(["pieces", ...asked]), later("addPieceClips")()),
     forgetGoneClips: async () => {},
     listClips: later("listClips"),
     renameClip: later("renameClip"),
-    deleteClip: async () => {},
+    deleteClip: async (/** @type {number} */ id) => void deleted.push(id),
     keepClip: async () => {},
     peaks: async () => new Uint8Array(),
     dragBeforeMade: async () => true,
@@ -146,7 +150,7 @@ const clip = (id, status, title = "Clip") => ({
 const pills = () => clips.list.map((c) => [c.id, c.status]);
 
 const { clips } = await import("./clips.svelte.ts");
-const { carry } = await import("./dragout.ts");
+const { carry, carrySet } = await import("./dragout.ts");
 
 test("news of a clip that came before the bar's list answers isn't undone by the list", async () => {
   clips.open(1, false);
@@ -410,4 +414,57 @@ test("a pill carried from a clip bar no longer shown is still its clip", { timeo
   for (const cb of [...dragEnds]) cb({ drag: 4, delivered: true, failed: null, finished_only: false, receiver: null });
   send({ type: "pointerup", clientX: 0, clientY: 300, buttons: 0 });
   await done;
+});
+
+// clips.svelte.ts `make`: "One being made only for a drag is put in the clip bar once it's in".
+test("a stretch made a clip while a drag is making it unseen has its pill, and the drag's end leaves it", async () => {
+  for (const edit of [false, true]) {
+    const id = edit ? 31 : 30;
+    if (edit) clips.openEdit(9);
+    else clips.open(9, false);
+    await settle();
+    answer(edit ? "editClips" : "listClips", []);
+    await settle();
+    added.length = deleted.length = 0;
+    const [asks, unseen] = edit ? ["addEditClip", "addEditClip"] : ["addClip", "addPieceClip"];
+    const bar = edit ? { kind: "edit", id: 9 } : { kind: "vod", id: 9 };
+    const made = { ...clip(id, "waiting"), vod_id: 9, bar, start: 10, end: 20 };
+    // Picked up, its file made ahead (dragout.ts, or bulk.ts on an edit); C; let go over nothing, all before an answer.
+    const done = edit
+      ? carrySet(
+          /** @type {any} */ ({
+            items: [{ kind: "span", clip: 9, from: 10, to: 20 }],
+            label: "",
+            stretches: [],
+            files: async () => [await clips.make(10, 20, false)].filter((c) => c),
+            early: true,
+            from: { left: 0, top: 0, width: 10, height: 10 },
+            x: 100,
+            y: 100,
+          }),
+        )
+      : carried(9);
+    const pressed = clips.make(10, 20);
+    send({ type: "pointerup", clientX: 300, clientY: 300, buttons: 0 });
+    await done;
+    await settle();
+    answer(unseen, { ...made, shown: false });
+    await settle();
+    answer(asks, { ...made, shown: true });
+    assert.equal((await pressed)?.shown, true);
+    await settle();
+    assert.deepEqual([clips.shown.map((c) => c.id), deleted], [[id], []], edit ? "an edit's" : "a VOD's");
+  }
+});
+
+test("a stretch picked up as C makes it a clip is that clip, asked for once", async () => {
+  clips.open(10, false);
+  await settle();
+  answer("listClips", []);
+  await settle();
+  added.length = 0;
+  const pressed = clips.make(10, 20);
+  const pulled = clips.make(10, 20, false);
+  answer("addClip", { ...clip(32, "waiting"), vod_id: 10, start: 10, end: 20 });
+  assert.deepEqual([(await pressed)?.id, (await pulled)?.id, added.length], [32, 32, 1]);
 });

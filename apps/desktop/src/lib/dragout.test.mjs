@@ -180,6 +180,8 @@ const fake = {
     /** The clips of the bar shown, as the store has them now. @type {{ id: number, shown: boolean }[]} */
     list: [],
     find: () => undefined,
+    /** What's asked for and not answered yet. @type {() => Promise<unknown> | null} */
+    coming: () => null,
     /** @param {number} start @param {number} end @param {boolean} shown */
     make: async (start, end, shown) => {
       // The note before a site's first download, if the test asks for it.

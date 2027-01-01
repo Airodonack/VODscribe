@@ -60,6 +60,8 @@ class Clips {
     return this.#fromSite;
   }
   #making = new Map<string, Promise<Clip | null>>();
+  /** What's asked for and not answered yet (`coming`). */
+  #coming = new Set<Promise<unknown>>();
   #listening = false;
   #seq = 0;
 
@@ -228,15 +230,38 @@ class Clips {
   make(start: number, end: number, shown = true, footage = false): Promise<Clip | null> {
     const doc = this.doc;
     if (!doc) return Promise.resolve(null);
+    const key = (shown: boolean, footage: boolean) => `${docKey(doc)} ${start} ${end} ${shown} ${footage}`;
     // Asked twice before the first is answered (C pressed twice), it's made once.
-    const key = `${docKey(doc)} ${start} ${end} ${footage}`;
-    const making = this.#making.get(key);
-    if (making) return making;
-    const made = (
-      doc.kind === "edit" ? this.#makeOfEdit(doc.id, start, end, shown) : this.#make(start, end, shown, footage)
-    ).finally(() => this.#making.delete(key));
-    this.#making.set(key, made);
+    const same = this.#making.get(key(true, footage)) ?? (shown ? undefined : this.#making.get(key(false, footage)));
+    if (same) return same;
+    const ask = () =>
+      doc.kind === "edit"
+        ? this.#makeOfEdit(doc.id, start, end, shown)
+        : this.#make(doc.id, start, end, shown, footage);
+    // One being made only for a drag (C pressed as its stretch is carried) is
+    // put in the clip bar once it's in: asked for side by side, the drag's
+    // answer could come last, and take its pill away again.
+    const unseen = shown ? (this.#making.get(key(false, true)) ?? this.#making.get(key(false, false))) : undefined;
+    const made = this.#until(
+      (unseen ? unseen.then(ask) : ask()).finally(() => this.#making.delete(key(shown, footage))),
+    );
+    this.#making.set(key(shown, footage), made);
     return made;
+  }
+
+  /** Has `coming` wait for `asked`. */
+  #until<T>(asked: Promise<T>): Promise<T> {
+    this.#coming.add(asked);
+    const over = () => this.#coming.delete(asked);
+    asked.then(over, over);
+    return asked;
+  }
+
+  /** Resolves once the clips asked for by now have come (or couldn't be
+   *  made); null with none to come. One of them may be a clip that's about to
+   *  be forgotten as it's off the clip bar (dragout.ts `forgetHidden`). */
+  coming(): Promise<unknown> | null {
+    return this.#coming.size ? Promise.allSettled([...this.#coming]) : null;
   }
 
   /** `make` on an edit's clip bar: the app gives the clip of that stretch
@@ -255,9 +280,7 @@ class Clips {
     }
   }
 
-  async #make(start: number, end: number, shown: boolean, footage: boolean): Promise<Clip | null> {
-    const vodId = this.vodId;
-    if (vodId === null) return null;
+  async #make(vodId: number, start: number, end: number, shown: boolean, footage: boolean): Promise<Clip | null> {
     // One made already is the app's to give, as it is or made again (app
     // clips.rs `make_clips`): no note to answer first.
     const made = this.find(start, end, footage);
@@ -289,7 +312,11 @@ class Clips {
    * gives them (of the VOD's `footage`, as it does). On an edit's clip bar,
    * of its timeline.
    */
-  async makeAll(ranges: { start: number; end: number }[], footage = false): Promise<void> {
+  makeAll(ranges: { start: number; end: number }[], footage = false): Promise<void> {
+    return this.#until(this.#makeAll(ranges, footage));
+  }
+
+  async #makeAll(ranges: { start: number; end: number }[], footage: boolean): Promise<void> {
     if (this.doc?.kind === "edit") return this.#makeAllOfEdit(this.doc.id, ranges);
     const vodId = this.vodId;
     if (vodId === null || this.asking) return;
