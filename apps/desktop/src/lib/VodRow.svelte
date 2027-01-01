@@ -354,7 +354,7 @@
       </button>
     {/if}
   {:else if vod.status === "error"}
-    <button class="row-act" onclick={() => act(api.retryVod(vod.id))} title="Retry" aria-label="Retry">
+    <button class="row-act" onclick={() => act(api.retryVod(vod.id))} title="Try again" aria-label="Try again">
       <Icon name="redo" size={15} />
     </button>
   {:else if vod.status === "paused"}

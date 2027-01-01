@@ -189,7 +189,7 @@ export function requestDetail(
 
 /** Asks for every part of `vod` not transcribed, nor asked for yet, to be
  *  transcribed (Transcribe the rest): the requests that failed or are paused
- *  go on, as with Retry in its row, then one request a gap, in time order.
+ *  go on, as with Try again in its row, then one request a gap, in time order.
  *  The page's `api` is passed in, so node's tests can load this module (and
  *  give it one of their own) without the app's. */
 export async function transcribeRest(

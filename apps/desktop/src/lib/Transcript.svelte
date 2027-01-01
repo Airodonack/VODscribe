@@ -1357,7 +1357,7 @@
 </script>
 
 <!-- A part not transcribed: where it is, whether it's asked for, and Transcribe or Stop;
-     Retry or Resume too, for one that failed or is paused. -->
+     Try again or Resume too, for one that failed or is paused. -->
 {#snippet gapRow(gap: Gap)}
   {@const request = gap.request}
   <div class="row gap" data-time={gap.start}>
@@ -1369,7 +1369,8 @@
       {#if request}
         {#if request.status === "error" || request.status === "paused"}
           {@const status = request.status}
-          <button class="link accent" onclick={() => goOn(status)}>{status === "error" ? "Retry" : "Resume"}</button> ·
+          <button class="link accent" onclick={() => goOn(status)}>{status === "error" ? "Try again" : "Resume"}</button
+          > ·
         {/if}
         <button class="link accent" onclick={() => stop(request.id)}>Stop</button>
       {:else}

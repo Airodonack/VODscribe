@@ -3,6 +3,7 @@
 // shown and wasn't so.
 // node --test apps/desktop/src/lib/words.test.mjs
 import assert from "node:assert/strict";
+import { readdirSync, readFileSync } from "node:fs";
 import { test } from "node:test";
 import { textOf } from "./componentText.mjs";
 
@@ -74,4 +75,17 @@ test("why a chat couldn't be fetched is cut after a whole word, and ends in one 
   const long = await head("Twitch sent something that isn't chat, or not all of the page asked for.");
   assert.match(long.text, /Couldn't fetch chat: Twitch sent something that isn't chat, or not…/);
   assert.equal(long.title, "Twitch sent something that isn't chat, or not all of the page asked for.");
+});
+
+// What failed is tried again by a button that says so, the same everywhere: a VOD's row and a part of its transcript
+// had "Retry", and the chat, an edit's footage and the start's own pages "Try again".
+test("a button that does again what failed says Try again", () => {
+  const folder = new URL("./", import.meta.url);
+  const files = readdirSync(folder).filter((name) => name.endsWith(".svelte"));
+  const saying = (/** @type {RegExp} */ word) =>
+    files.filter((name) =>
+      word.test(readFileSync(new URL(name, folder), "utf8").replace(/<!--[^]*?-->|^\s*(\/\/|\*).*$/gm, "")),
+    );
+  assert.deepEqual(saying(/\bRetry\b/), []);
+  for (const name of ["VodRow.svelte", "Transcript.svelte"]) assert.ok(saying(/\bTry again\b/).includes(name), name);
 });

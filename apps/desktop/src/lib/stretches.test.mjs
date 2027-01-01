@@ -108,7 +108,7 @@ test("transcribing the rest asks for each gap not asked for, and nothing else", 
 
 /**
  * stretches.ts `transcribeRest`: "the requests that failed or are paused go
- * on, as with Retry in its row, then one request a gap". T did nothing over
+ * on, as with Try again in its row, then one request a gap". T did nothing over
  * a VOD whose transcription had failed or was paused.
  */
 test("the rest of a VOD goes on with what failed or is paused, and asks for what wasn't", async () => {
