@@ -339,6 +339,18 @@ fn what_is_past_the_vods_end_is_not_imported() {
     assert_eq!(brought("NULL").1.len(), 4);
 }
 
+/// A VOD a file adds is its channel's, whatever spaces the file has round the name, so the search's channels and the
+/// channel's other VODs have it among them (annotations.rs `import_annotations`).
+#[test]
+fn a_vod_a_file_adds_has_its_channels_name_alone() {
+    let db = library();
+    for (id, written, want) in [("v123", " Marlowe \n", Some("Marlowe")), ("v124", "  ", None)] {
+        let mut spaced = file("twitch", id);
+        spaced.source.channel = Some(written.into());
+        assert_eq!(db.import_annotations(&spaced, None).unwrap().0.info.channel.as_deref(), want);
+    }
+}
+
 /// A published VODscription and its version come in together or not at all (annotations.rs `import_published`: "kept
 /// in the same transaction"): with the version not kept, nothing is imported.
 #[test]
