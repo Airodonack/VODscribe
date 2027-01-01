@@ -65,7 +65,7 @@ const TAKEN_WITHIN: Duration = Duration::from_secs(60);
 
 fn serve(listener: TcpListener, host: String, find: Arc<Find>) {
     let answer = Arc::new(move |request: &Request| answer(request, &host, &*find));
-    loopback::serve(listener, "app-server", MAX_ACTIVE, 0, Some(TAKEN_WITHIN), answer);
+    loopback::serve(listener.incoming(), "app-server", MAX_ACTIVE, 0, Some(TAKEN_WITHIN), answer);
 }
 
 fn answer(request: &Request, host: &str, find: &Find) -> Response {

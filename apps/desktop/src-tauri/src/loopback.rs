@@ -114,7 +114,7 @@ impl Response {
 /// What a server answers a request with.
 pub(crate) type Answer = dyn Fn(&Request) -> Response + Send + Sync;
 
-/// Answers each connection to `listener` on a thread of its own, one request
+/// Answers each connection of `incoming` on a thread of its own, one request
 /// per connection, with `answer`; past `max_active` connections at once, with
 /// 503. Always sends the body's length (players need it to seek and to show a
 /// timeline) and closes the connection after. A request's body may be at most
@@ -132,7 +132,7 @@ pub(crate) type Answer = dyn Fn(&Request) -> Response + Send + Sync;
 /// preloads hit that, one preload never got its answer, and the page waited
 /// on it. (tiny_http also drops a `Connection: close` set on a response.)
 pub(crate) fn serve(
-    listener: TcpListener,
+    incoming: impl Iterator<Item = std::io::Result<TcpStream>>,
     name: &str,
     max_active: usize,
     max_body: u64,
@@ -140,7 +140,7 @@ pub(crate) fn serve(
     answer: Arc<Answer>,
 ) {
     let limits = Limits { max_body, head_within: HEAD_WITHIN, taken_within };
-    serve_each(listener.incoming(), name, max_active, limits, answer);
+    serve_each(incoming, name, max_active, limits, answer);
 }
 
 /// What one connection may take.

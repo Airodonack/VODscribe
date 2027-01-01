@@ -20,7 +20,7 @@ fn server(
 ) -> std::net::SocketAddr {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     let addr = listener.local_addr().unwrap();
-    std::thread::spawn(move || serve(listener, name, max_active, max_body, None, Arc::new(answer)));
+    std::thread::spawn(move || serve(listener.incoming(), name, max_active, max_body, None, Arc::new(answer)));
     addr
 }
 

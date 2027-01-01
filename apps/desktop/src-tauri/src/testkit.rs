@@ -320,8 +320,7 @@ impl Drop for TestApp {
         self.threads_done();
         // With every thread that reads the state joined, nothing holds a
         // reference into it (what makes `unmanage` unsafe in a running app).
-        // The media server's thread is left, idle: no request comes in a
-        // test, and it holds no file.
+        // The media server ends with it (media.rs, its `Drop`).
         #[allow(deprecated)]
         drop(self.app.unmanage::<AppState>());
         crate::files::forget_leftovers(&self.leftovers);

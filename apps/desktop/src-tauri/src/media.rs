@@ -53,6 +53,11 @@ pub(crate) struct MediaServer {
     token: String,
     /// For footage alone (`Served`).
     footage_token: String,
+    /// A test's ends with its app (`Drop`): the suite starts one for each
+    /// test, and a thread left for each was more than macOS gives a process.
+    /// The app's own, its only one, goes when the app does.
+    #[cfg(test)]
+    ending: (Arc<std::sync::atomic::AtomicBool>, Option<std::thread::JoinHandle<()>>),
 }
 
 impl MediaServer {
@@ -74,11 +79,36 @@ impl MediaServer {
         // to a limit that a player seeking around never reaches.
         let answer =
             move |request: &Request| respond(&*find, request, &host, &prefixes).unwrap_or_else(Response::empty);
-        std::thread::Builder::new()
-            .name("media".into())
+        #[cfg(test)]
+        let over = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        #[cfg(test)]
+        let ended = over.clone();
+        let _thread = std::thread::Builder::new().name("media".into()).spawn(move || {
+            let incoming = listener.incoming();
+            #[cfg(test)]
+            let incoming = incoming.take_while(|_| !ended.load(std::sync::atomic::Ordering::SeqCst));
             // (A paused player may leave its answer unread for as long as it likes.)
-            .spawn(move || loopback::serve(listener, "media", MAX_ACTIVE, 0, None, Arc::new(answer)))?;
-        Ok(Self { origin, token, footage_token })
+            loopback::serve(incoming, "media", MAX_ACTIVE, 0, None, Arc::new(answer));
+        })?;
+        Ok(Self {
+            origin,
+            token,
+            footage_token,
+            #[cfg(test)]
+            ending: (over, Some(_thread)),
+        })
+    }
+}
+
+#[cfg(test)]
+impl Drop for MediaServer {
+    fn drop(&mut self) {
+        self.ending.0.store(true, std::sync::atomic::Ordering::SeqCst);
+        // A connection, so it looks.
+        let _ = std::net::TcpStream::connect(self.origin.trim_start_matches("http://"));
+        if let Some(thread) = self.ending.1.take() {
+            let _ = thread.join();
+        }
     }
 }
 

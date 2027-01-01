@@ -908,3 +908,14 @@ fn a_footage_section_is_opened_by_its_footage_url() {
     // Not the VODs' link: the footage's token opens no VOD.
     assert!(get(&origin, &path.replace("/footage/", "/"), None, None).0.contains("404"));
 }
+
+/// A test's media server ends with its app (`MediaServer::ending`: "a thread
+/// left for each was more than macOS gives a process").
+#[test]
+fn a_tests_media_server_ends_with_its_app() {
+    let app = crate::testkit::TestApp::new();
+    let addr = app.state().media.origin.trim_start_matches("http://").to_owned();
+    assert!(std::net::TcpStream::connect(&addr).is_ok());
+    drop(app);
+    assert!(std::net::TcpStream::connect(&addr).is_err(), "it still listens");
+}
