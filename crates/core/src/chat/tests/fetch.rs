@@ -455,6 +455,30 @@ fn a_kick_fetch_stops_at_the_vods_start() {
     assert_eq!(count(&db, id), 1);
 }
 
+/// One message Kick gives an older time than those around it, before the VOD or its slice or earlier in it, doesn't end
+/// the chat there: everyone else's are all kept (chat.rs `kick_into`: "one message with an older time than those around
+/// it says nothing of the rest").
+#[test]
+fn a_kick_message_with_an_older_time_does_not_end_the_chat() {
+    let all = spread(4800, 2400.0);
+    for older in [-5.0, 700.0, 1900.0] {
+        let (vod, _) = kick_of_own(2400.0, &[]);
+        let mut said = history(&all);
+        // Sent at 2,000 s, in the last slice: Kick pages by that, whatever time it says.
+        said[4000]["created_at"] = json!(crate::db::utc_time(FAKE_START + older));
+        let net = Net::new();
+        net.kick_vod(&vod.clone().chat(said));
+        let info = kick_vod(&vod, 2400.0);
+        let (db, id) = library_of(&info);
+        assert!(fetched(&info, &db, id).unwrap());
+        let others = |mut chat: Vec<(i64, String)>| {
+            chat.retain(|(_, text)| text != "message 4000");
+            chat
+        };
+        assert!(others(kept(&db, id)) == others(every(&all)), "{older} s: {} of 4800 kept", count(&db, id));
+    }
+}
+
 // Kick's seconds.
 
 /// The texts of VOD `id`'s chat, in the order the library gives it.

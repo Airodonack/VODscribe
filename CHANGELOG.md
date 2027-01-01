@@ -42,6 +42,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - A selection is transcribed only once. T pressed again on one that cut through lines did it a second time.
   - Short stretches of files start sooner. All of a file's sound was read first, minutes for a long one.
   - Q&A no longer comes as `Q<unk>A`. Signs the speech model can't write are left out; Transcribe again puts old transcripts right.
+  - Chat replays aren't cut short. An odd answer or message from Kick or Twitch could end one partway, and it passed for whole.
   - Quitting leaves no empty files. On a Mac, a clip dropped in a folder and still being made left one if you quit.
   - VODs keep trying for their pictures. One its site refused once, or an older one when you were offline, never got its picture.
   - Setup finishes on Windows. The GPU add-on or the speech model could fail at the very end with "Access is denied".

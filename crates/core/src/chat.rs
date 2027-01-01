@@ -576,17 +576,17 @@ fn kick_into(
         let mut held: Vec<(f64, ChatMessage)> = Vec::new();
         loop {
             let (messages, next) = retrying(stop, || page(cursor, stop))?;
-            let mut oldest = (cursor as f64 / 1e6).min(hi);
             for (at, id, msg, subbed_at) in messages {
-                oldest = oldest.min(at.floor());
                 if at >= lo && (at < hi || last && at <= end) && seen.insert(id) {
                     held.push((at, ChatMessage { event_time: subbed_at.map(|t| t - start), ..msg }));
                 }
             }
-            let progress = ((hi - oldest) / (hi - lo)).clamp(0.0, 1.0);
-            // Stop at the slice's start, or when the history runs out or stops moving back.
+            // Stop at the slice's start, or when the history runs out or stops moving back. Where it has got to is its
+            // cursor's to say: one message with an older time than those around it says nothing of the rest.
             match next {
-                Some(next) if next < cursor && oldest >= lo => {
+                Some(next) if next < cursor && next as f64 / 1e6 >= lo => {
+                    let oldest = (next as f64 / 1e6).floor();
+                    let progress = ((hi - oldest) / (hi - lo)).clamp(0.0, 1.0);
                     let (now, later) = held.into_iter().partition(|(at, _)| at.floor() > oldest);
                     held = later;
                     let held_to = held.iter().fold(next as f64, |to, (at, _)| to.max((at.floor() + 1.0) * 1e6));
