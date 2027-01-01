@@ -150,7 +150,7 @@ page.shell = {
 /** The app says `name` of `payload`. @param {string} name @param {unknown} payload */
 const tell = (name, payload) => listeners.get(name)?.forEach((handler) => handler({ payload }));
 
-const { effect_root } = await import(/** @type {string} */ ("svelte/internal/client"));
+const { effect_root, get, set, state } = await import(/** @type {string} */ ("svelte/internal/client"));
 const { edits } = await import("./edits.svelte.ts");
 const { cuts } = await import("./cuts.svelte.ts");
 const { ffmpeg } = await import("./ffmpeg.svelte.ts");
@@ -544,4 +544,53 @@ test("a piece or its edge held as an undo changes the pieces is let go of, and n
     shown.look.onUp();
     assert.deepEqual(said, drag.kind === "resize" ? [["resizing", id, "end", null]] : []);
   }
+});
+
+// Source: Scrubber.svelte: "Another piece trimmed, as the answer to the trim before this one comes, only puts it elsewhere".
+test("a piece's edge, or the piece, held as the trim of another is answered stays held, and does what it's let go for", async () => {
+  await open(4);
+  const endView = end;
+  const [first, second] = edits.pieces.map((p) => p.id);
+  const length = state(60);
+  /** @type {any[]} */
+  const said = [];
+  /** @type {any} */
+  let shown;
+  const range = { start: 200, end: 260, max: null };
+  const props = {
+    get pieces() {
+      const at = /** @type {number} */ (get(length));
+      return [
+        { id: first, start: 0, end: at, label: "", range: { start: 0, end: at, max: null } },
+        { id: second, start: at, end: at + 60, label: "", range },
+      ];
+    },
+    onpiece: {
+      resize: (/** @type {any[]} */ ...of) => void said.push(["resize", ...of]),
+      move: (/** @type {any[]} */ ...of) => void said.push(["move", ...of]),
+      resizing() {},
+    },
+    duration: 120,
+    time: 0,
+  };
+  page.document = { body: { classList: { add() {}, remove() {} } } };
+  const endBar = effect_root(() => void (shown = /** @type {any} */ (Scrubber)(null, props)));
+  end = () => (endBar(), endView(), void delete page.document);
+  await settle();
+  const drags = [
+    { kind: "resize", side: "end", x: 0, from: range, start: 200, end: 230, moved: true, id: second },
+    { kind: "piece", x: 0, dx: -90, to: 0, moved: true, id: second },
+  ];
+  for (const [i, drag] of drags.entries()) {
+    shown.look.press(drag);
+    await settle();
+    set(length, 50 - i);
+    await settle();
+    assert.ok(shown.look.held(), `${drag.kind} held`);
+    shown.look.onUp();
+  }
+  assert.deepEqual(said, [
+    ["resize", second, 200, 230, "end"],
+    ["move", second, 0],
+  ]);
 });

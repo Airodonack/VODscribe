@@ -533,16 +533,23 @@
     e.preventDefault();
   }
 
-  // Which pieces there are, and how they lie.
-  const laid = $derived(pieces?.map((p) => `${p.id} ${p.start} ${p.end} ${p.range?.start}`).join());
-  // They changed while one's held, by an undo: let go, and nothing of it changed, as it was measured on them as they were.
+  /** What a drag of piece `id` is measured on: the piece as it is and, for one being moved, which there are, in order. */
+  function measuredOn(id: number, moving: boolean): string {
+    const piece = pieces?.find((p) => p.id === id);
+    const { start, end } = piece?.range ?? { start: 0, end: piece ? piece.end - piece.start : 0 };
+    return [start, end, ...(moving ? (pieces ?? []).map((p) => p.id) : [])].join();
+  }
+  let held: { drag: Drag; on: string } | null = null;
+  // That changed while it's held, by an undo: let go, and nothing of it changed. (Another piece trimmed, as the
+  // answer to the trim before this one comes, only puts it elsewhere.)
   $effect(() => {
-    void laid;
-    untrack(() => {
-      if (drag?.kind !== "piece" && drag?.kind !== "resize") return;
-      if (drag.kind === "resize") onpiece?.resizing?.(drag.id, drag.side, null);
+    const now = drag?.kind === "piece" || drag?.kind === "resize" ? drag : null;
+    const on = now && measuredOn(now.id, now.kind === "piece");
+    if (now && held?.drag === now && held.on !== on) {
+      if (now.kind === "resize") untrack(() => onpiece?.resizing?.(now.id, now.side, null));
       drag = null;
-    });
+      held = null;
+    } else held = now && { drag: now, on: on! };
   });
 
   // Gone while a piece's edge is held (its edit left, or emptied by an undo): let go.

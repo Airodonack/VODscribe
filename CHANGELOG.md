@@ -25,6 +25,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Clip drags every stretch you picked. With several selected on a VOD's timeline, dragging the Clip button took only the one at the playhead.
   - Only still presses lift a stretch. On the picture, one that moved slowly or ended off it picked the stretch up too.
   - Dragging names a clip that failed. With one among those picked, nothing went out and nothing said why.
+  - Quick trims are no longer dropped. An edge grabbed right after another piece was trimmed in the editor was let go of by itself.
   - Dragging a stretch again keeps it. Picked up while another app was still getting its clip, or made a clip with C meanwhile, it could be lost.
   - Renamed clips keep their names. Dragged out or shown in its folder, one still went by its VOD's date, title and range.
   - Long silences no longer shift the sound. In a .ts file whose sound stops for over ten seconds, playback, clips and transcripts were off after it. Transcribe again puts old lines right.
