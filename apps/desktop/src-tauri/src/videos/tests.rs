@@ -36,12 +36,10 @@
 
 use super::*;
 
-use std::sync::Arc;
 use std::sync::mpsc;
 
 use serde_json::{Value, json};
 use vodscribe_core::db::{ClipStatus, Status};
-use vodscribe_core::fetch::VodInfo;
 use vodscribe_core::testkit::{Gate, Media, PowerCut, WAIT, eventually, library, library::said, yt_dlp};
 
 use crate::testkit::{TestApp, checked_then, near};
@@ -1339,160 +1337,61 @@ fn open_videos_dir_opens_the_kept_videos_folder_made_if_missing() {
     assert!(app.paths().media().is_dir());
 }
 
-// The races at the queue's own points: below the commands, since no gate
-// holds a download between recording its file and its job's end, nor a
-// delete between forgetting a video and deleting its files.
+// A video deleted while its download, or a new one, is under way.
 
-/// A library with one finished YouTube VOD, in a folder of its own
-/// (with the media folder made), deleted when the test ends.
-struct Setup {
-    db: Arc<Mutex<Db>>,
-    videos: Arc<Videos>,
-    paths: Paths,
-    id: i64,
-    /// The test's own, not the queue thread's copy.
-    owner: bool,
-}
-
-impl Drop for Setup {
-    fn drop(&mut self) {
-        if self.owner {
-            let _ = std::fs::remove_dir_all(&self.paths.root);
-        }
-    }
-}
-
-impl Setup {
-    fn new() -> Self {
-        use std::sync::atomic::AtomicU64;
-        static N: AtomicU64 = AtomicU64::new(0);
-        let n = N.fetch_add(1, Ordering::Relaxed);
-        let root = std::env::temp_dir().join(format!("vodscribe-videos-{}-{n}", std::process::id()));
-        let paths = Paths::new(&root);
-        std::fs::create_dir_all(paths.media()).unwrap();
-        let db = Db::open(&root.join("library.sqlite")).unwrap();
-        let info = VodInfo {
-            platform: "youtube".into(),
-            platform_id: "x".into(),
-            url: "https://youtu.be/x".into(),
-            title: "t".into(),
-            channel: None,
-            channel_login: None,
-            channel_url: None,
-            duration: Some(60.0),
-            thumbnail: None,
-            published: None,
-            started_at: None,
-        };
-        let id = db.add_vod(&info).unwrap().0.id;
-        let whole = db.request(id, 0.0, None).unwrap();
-        db.finish_stretch(whole.id).unwrap();
-        Setup { db: Arc::new(Mutex::new(db)), videos: Arc::new(Videos::new()), paths, id, owner: true }
-    }
-
-    /// Where the VOD's video goes, with `ext`.
-    fn file(&self, ext: &str) -> std::path::PathBuf {
-        self.db.lock().unwrap().files().source_video(self.id, ext)
-    }
-
-    /// A video kept as a download leaves it: the file, recorded.
-    fn kept(&self) -> std::path::PathBuf {
-        let file = self.file("mp4");
-        std::fs::write(&file, b"video").unwrap();
-        self.db.lock().unwrap().set_media_path(self.id, Some(&file.to_string_lossy())).unwrap();
-        file
-    }
-
-    fn media_path(&self) -> Option<String> {
-        self.db.lock().unwrap().media_path(self.id).unwrap()
-    }
-
-    /// The queue's thread, running `download` as `download` in videos.rs
-    /// does: begun, then whatever it does in between, its stop passed on.
-    fn run(&self, download: impl Fn(&Setup, &AtomicBool) + Send + 'static) {
-        let me = Setup {
-            db: self.db.clone(),
-            videos: self.videos.clone(),
-            paths: self.paths.clone(),
-            id: self.id,
-            owner: false,
-        };
-        self.videos
-            .0
-            .run("videos-test", move |_, stop| {
-                if begin(&me.db, &me.videos, me.id).unwrap().is_some() {
-                    download(&me, stop);
-                }
-            })
-            .unwrap();
-    }
-
-    /// What "Delete video" does.
-    fn delete_video(&self) {
-        let remove = |paths: &Paths, id| crate::vods::remove_media(&self.db, paths, id);
-        crate::vods::delete_kept_video(&self.db, &self.videos, &self.paths, self.id, remove).unwrap();
-    }
-
-    /// What "Keep video" does to the queue.
-    fn keep_video(&self) {
-        let id = self.id;
-        self.videos.0.push_new((id, 720), |(v, _)| *v == id);
-    }
-}
-
-/// A download that has recorded its file, but whose job hasn't ended yet,
-/// when "Delete video" comes: the file goes with the record (videos.rs
+/// A video deleted as its download ends, recorded and the page told it's
+/// over but the queue not yet done with it, is deleted: its file goes with
+/// its record, and the download's end brings neither back (videos.rs
 /// `Videos::files`: "a delete never takes a download's files, nor leaves a
 /// recorded video behind untracked").
 #[test]
 fn a_video_deleted_as_its_download_ends_is_deleted() {
-    let s = Setup::new();
-    let (recorded, has_recorded) = mpsc::channel();
-    let (end, ends) = mpsc::channel::<()>();
-    let ends = Mutex::new(ends);
-    s.run(move |s, stop| {
-        let file = s.paths.source_video_part(s.id, 720, "mp4");
-        std::fs::write(&file, b"video").unwrap();
-        record(&s.db, &s.videos, &s.paths, s.id, &file, stop).unwrap();
-        recorded.send(()).unwrap();
-        // Still the queue's running job (the pause).
-        let _ = ends.lock().unwrap().recv_timeout(WAIT);
-    });
-    s.keep_video();
-    has_recorded.recv_timeout(WAIT).unwrap();
-    s.delete_video();
-    end.send(()).unwrap();
-    assert_eq!(s.media_path(), None);
-    assert!(!s.file("mp4").exists(), "deleted, not left untracked");
+    let app = TestApp::new();
+    let vod = a_youtube_vod(&app);
+    let (gate, id) = (Gate::new(), vod.id);
+    app.holds_video_ends(&gate);
+    keep(&app, id).unwrap();
+    gate.reached();
+    assert!(app.db().media_path(id).unwrap().is_some() && has_files(&app, id), "not recorded yet");
+    assert_eq!(app.invoke("delete_video", json!({ "id": id })), Ok(Value::Null));
+    gate.open();
+    eventually("the queue done with it", || downloads(&app).is_empty());
+    assert_eq!(app.db().media_path(id).unwrap(), None);
+    assert!(!has_files(&app, id), "left untracked");
 }
 
 /// "Keep video" again while "Delete video" deletes the old one: the new
-/// download's files aren't deleted with it (videos.rs `Videos::files`: "a
-/// delete never takes a download's files").
+/// download begins once the delete is over, so its files aren't deleted
+/// with the old (videos.rs `Videos::files`: "a delete never takes a
+/// download's files").
 #[test]
 fn a_download_started_during_a_delete_keeps_its_files() {
-    let s = Setup::new();
-    let old = s.kept();
-    let (wrote, has_written) = mpsc::channel();
-    s.run(move |s, _| {
-        std::fs::write(s.file("mp4.part"), b"new").unwrap();
-        wrote.send(()).unwrap();
-    });
-    crate::vods::delete_kept_video(&s.db, &s.videos, &s.paths, s.id, |paths, id| {
-        // Mid-delete (the pause): Keep video, and its download given the
-        // time to start.
-        s.keep_video();
-        let _ = has_written.recv_timeout(Duration::from_millis(500));
-        crate::vods::remove_media(&s.db, paths, id);
-    })
-    .unwrap();
-    // The download writes now, if it couldn't during the delete.
-    let deadline = Instant::now() + WAIT;
-    while !s.file("mp4.part").exists() && Instant::now() < deadline {
+    let app = TestApp::new();
+    let vod = a_youtube_vod(&app);
+    keep(&app, vod.id).unwrap();
+    over(&app, vod.id);
+    let old = app.db().media_path(vod.id).unwrap().unwrap();
+    let (deleting, begun) = (Gate::new(), Gate::new());
+    app.holds_video_deletes(&deleting);
+    app.yt_dlp.holds(&begun);
+    let deleted = asking(&app, "delete_video", vod.id);
+    deleting.reached();
+    keep(&app, vod.id).unwrap();
+    // The one wait by the clock: a download that waits for the delete shows
+    // nothing, and one that didn't would write its part well within this.
+    let until = Instant::now() + Duration::from_millis(500);
+    while parts(&app, vod.id).is_empty() && Instant::now() < until {
         std::thread::sleep(Duration::from_millis(10));
     }
-    assert!(!old.exists(), "the old video goes");
-    assert!(s.file("mp4.part").exists(), "the new download's part stays");
+    let early = parts(&app, vod.id);
+    deleting.open();
+    assert_eq!(deleted.recv_timeout(WAIT).unwrap(), Ok(()));
+    assert!(early.is_empty(), "it downloads as the old files go: {early:?}");
+    begun.reached();
+    assert!(!Path::new(&old).exists(), "the old video stayed");
+    assert!(!parts(&app, vod.id).is_empty(), "the new download's part went");
+    begun.open();
+    kept(&app, vod.id);
 }
 
 /// "Keep video" asked while "Delete all videos" is at work leaves that VOD's
