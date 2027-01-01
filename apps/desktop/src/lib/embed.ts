@@ -6,27 +6,24 @@
 //
 // In a build with the embed-takeover feature (off in releases: the sites'
 // terms forbid it), where the app's own player can draw, a YouTube or Twitch
-// VOD's picture is the app's, under their player (bridge): their player stays
-// on top, with its controls, ads and all, and what it fetches the app's
-// player plays, frame-exact (embed_shim.js in their frame, embed.rs).
+// VOD's picture is the app's, under their player (embedBridge.ts): their
+// player stays on top, with its controls, ads and all, and what it fetches
+// the app's player plays, frame-exact (embed_shim.js in their frame, embed.rs).
 // Otherwise their player plays it alone, as served.
 
 import { ownPlayer } from "./ownPlayer.svelte";
-import { cueAt, elementSound, unplayable } from "./media";
+import { elementSound, unplayable } from "./media";
 import { landingSeeks } from "./mediaSeek";
-import { OwnStatus } from "./ownStatus";
 import { HeldMute } from "./heldMute";
 import { HeldPlay } from "./heldPlay";
 import { StartWatch } from "./startWatch";
 import { Starting } from "./starting";
-import { settling } from "./settle";
 import { Clock } from "./playerClock";
 import { mount, unmount } from "svelte";
 import { invoke } from "@tauri-apps/api/core";
-import Screen from "./Screen.svelte";
-import { api, events, type Vod } from "./api";
-import { captions } from "./captions.svelte";
-import * as overlay from "./screenOverlay";
+import { api, type Vod } from "./api";
+import { bridge, type Bridge } from "./embedBridge";
+import { PLAIN } from "./embedMessages";
 import { prefs } from "./playerPrefs.svelte";
 import LocalPlayer from "./LocalPlayer.svelte";
 import NativePlayer from "./NativePlayer.svelte";
@@ -249,7 +246,7 @@ async function youtube(el: HTMLElement, vod: Vod, time: number, play: boolean): 
       }
       if (data.event === "onAdStart") bridged?.adStarted();
       if (data.event === "onAdEnd") bridged?.adEnded();
-      // Where ours show, over our picture (bridge) or in the strip under
+      // Where ours show, over our picture (embedBridge.ts) or in the strip under
       // their plain player, theirs are turned off, through their player's
       // own API, once, when it says its captions module has loaded
       // (apiInfoDelivery naming it), so captions show once. Turned on again
@@ -362,7 +359,7 @@ function clocked(
   clock: Clock,
   tell: { seek(seconds: number, play: boolean): void; play(): void; pause(): void; refused?(): boolean },
   starting: Starting,
-  bridged: ReturnType<typeof bridge> | null,
+  bridged: Bridge | null,
 ) {
   return {
     seek(seconds: number, play: boolean) {
@@ -849,10 +846,6 @@ function playerFor(vod: Vod): CreatePlayer | undefined {
   return Object.hasOwn(players, vod.platform) ? players[vod.platform] : undefined;
 }
 
-/** The name a site's frame gets when its player is to play by itself:
- *  embed_shim.js, in every frame, then leaves it alone. */
-const PLAIN = "vodscribe-plain";
-
 /** Loads `url` in `frame` as their plain player (`PLAIN`), by way of a
  *  blank page: a URL that differs only after its "#" wouldn't load anew. */
 function reloadPlain(frame: HTMLIFrameElement, url: string) {
@@ -872,285 +865,6 @@ async function bridgeable(vod: Vod): Promise<boolean> {
  *  all (embed.rs embed_takeover; off in releases, for the sites' terms). */
 let asked: Promise<boolean> | null = null;
 const takeover = () => (asked ??= invoke<boolean>("embed_takeover").catch(() => false));
-
-/** Appends waiting to reach the app at most: past it, it can't keep up. */
-const MOST_PENDING = 400;
-
-// What the frames' script reported lately, for the tests
-// (tests/e2e/scenarios/site-embed.mjs; not its appends).
-const reports: unknown[] = [];
-(window as unknown as { __vodscribeEmbed: { reports: unknown[] } }).__vodscribeEmbed = { reports };
-const report = (m: object) => {
-  reports.push(m);
-  if (reports.length > 300) reports.splice(0, reports.length - 300);
-};
-
-/** What the site's player in `frame` (at `origin`) appends goes to the app's
- *  player (embed.rs), which shows it under the page in the frame's place;
- *  their player's play, pause, seeks, sound and speed drive it, and its time
- *  is told back to the frame (embed_shim.js). An ad their player plays
- *  itself; what can't be played as the VOD has `reload` bring their plain
- *  player back where it was. */
-function bridge(
-  el: HTMLElement,
-  frame: HTMLIFrameElement,
-  origin: string,
-  vod: Vod,
-  time: number,
-  reload: (at: number, playing: boolean) => void,
-  seekTheirs: (at: number) => void,
-): {
-  stop: () => void;
-  /** What the app's player last said of itself (the frame shown, its rate). */
-  own: OwnStatus;
-  /** Whether the app's player draws the picture still (not fallen back). */
-  drawing: () => boolean;
-  /** The app's controls asked their player to seek. */
-  asked: () => void;
-  /** When the app's player answered the seek their player made after the
-   *  app's controls last asked for one (performance.now()), null while it's
-   *  out, -Infinity if it failed or none was asked. */
-  settled: () => number | null;
-  adStarted: () => void;
-  adEnded: () => void;
-} {
-  let stopped = false;
-  // When an ad's source was last handed to their element (embed_shim.js), so
-  // their player plays it itself.
-  let handedAt = -Infinity;
-  // Whether the app's player plays, as it last said.
-  let playing = false;
-  // When their player last resumed, and when the app's controls last asked it to seek.
-  let resumedAt = -Infinity;
-  let askedAt = -Infinity;
-  // When the app's player answered the seek that followed the last asked
-  // (`settled`), and which of the seeks passed on is the latest.
-  let settledAt: number | null = -Infinity;
-  let seeks = 0;
-  /** Twitch's player, resumed after a pause, now and then seeks itself to
-   *  the very start while what it stands in for is elsewhere (never by
-   *  itself, alone). A seek to the start just after resuming, not asked
-   *  for, from well into the VOD and not from its end, is that. */
-  const spurious = (to: number) =>
-    to < 0.5 &&
-    at > 2 &&
-    performance.now() - resumedAt < 2000 &&
-    performance.now() - askedAt > 2000 &&
-    // (Their stream may end a little before the VOD's length says.)
-    !(vod.duration && at > vod.duration - 3);
-  el.style.position = "relative";
-  // Our screen's box goes under their frame, never over it: their player stays
-  // on top, and the picture shows through it from under the page.
-  el.style.isolation = "isolate";
-  const host = document.createElement("div");
-  host.style.cssText = "position: absolute; inset: 0; pointer-events: none; z-index: -1";
-  el.insertBefore(host, el.firstChild);
-  // Light till their document says (a site's player that says nothing is light).
-  frame.style.colorScheme = "light";
-  const screen = mount(Screen, { target: host, props: { under: true } });
-  // The session embed.rs keeps for this VOD: its token goes with each append and the close.
-  let token: number | null = null;
-  const opened = invoke<number>("embed_open", { vodId: vod.id, at: time }).then(
-    (t) => void (token = t),
-    (e) => {
-      console.warn("embed_open", e);
-      fallback("the app's player didn't open");
-    },
-  );
-  // Their element played or paused, passed on to the app's player once it
-  // stands (settle.ts: Twitch plays and pauses at once on a user's play);
-  // reported, for the tests.
-  const playOrPause = settling((play) => {
-    report({ kind: "told", playing: play });
-    (play ? api.playerPlay() : api.playerPause()).catch(() => {});
-  });
-  // Appends go one at a time, in the order they came: each follows on from
-  // the last. Too many waiting, and the app can't keep up: their player alone.
-  let appends: Promise<unknown> = opened;
-  let pending = 0;
-  const listener = (e: MessageEvent) => {
-    if (e.source !== frame.contentWindow || e.origin !== origin) return;
-    const m = (
-      e.data as {
-        vodscribeShim?: {
-          kind: string;
-          event?: string;
-          time?: number;
-          paused?: boolean;
-          volume?: number;
-          muted?: boolean;
-          rate?: number;
-          id?: number;
-          type?: string;
-          init?: boolean;
-          ranges?: [number, number][];
-          complete?: boolean;
-          bytes?: ArrayBuffer;
-          cover?: number;
-          scheme?: string;
-        };
-      } | null
-    )?.vodscribeShim;
-    if (!m || stopped) return;
-    if (m.kind !== "append") report(m);
-    if (m.kind === "loaded") {
-      frame.contentWindow?.postMessage({ vodscribeVod: { duration: vod.duration ?? 0 } }, origin);
-      return;
-    }
-    if (m.kind === "error") console.warn("embed frame", m);
-    if (m.kind === "ad") {
-      // Their element plays the ad, over our picture; ours waits for the VOD's next source.
-      handedAt = performance.now();
-      playOrPause.stop();
-      api.playerPause().catch(() => {});
-      return;
-    }
-    if (m.kind === "mismatch") return fallback("a source that isn't the VOD's");
-    if (m.kind === "scheme" && typeof m.scheme === "string") {
-      // Their frame in their document's own colour scheme: one that differs
-      // is drawn on an opaque background (a dark app, a light player: grey).
-      frame.style.colorScheme = m.scheme === "normal" ? "light" : m.scheme;
-      return;
-    }
-    if (m.kind === "controls") {
-      // Their controls over the bottom of the picture: our captions above them.
-      controlsCover = m.cover ?? 0;
-      return;
-    }
-    void opened.then(() => {
-      if (stopped) return;
-      if (m.kind === "append" && m.bytes) {
-        const bytes = m.bytes;
-        if (++pending > MOST_PENDING) return fallback("appends piling up");
-        appends = appends.then(() => {
-          pending--;
-          if (stopped || token === null) return;
-          return invoke("embed_append", bytes, {
-            headers: {
-              "x-session": String(token),
-              "x-buffer": String(m.id ?? 0),
-              "x-type": m.type ?? "",
-              "x-init": m.init ? "1" : "0",
-              "x-ranges": JSON.stringify(m.ranges ?? []),
-              "x-complete": m.complete ? "1" : "0",
-            },
-          }).catch((e) => {
-            console.warn("embed_append", e);
-            report({ kind: "appendError", message: String(e) });
-          });
-        });
-      } else if (m.kind === "media" && m.event === "play") {
-        resumedAt = performance.now();
-        playOrPause.want(true);
-      } else if (m.kind === "media" && m.event === "pause") playOrPause.want(false);
-      else if (m.kind === "media" && m.event === "seek" && typeof m.time === "number") {
-        // Their player sent back where it was, as a viewer would.
-        if (spurious(m.time)) {
-          report({ kind: "restored", from: m.time, to: at });
-          seekTheirs(at);
-          return;
-        }
-        const mine = ++seeks;
-        api.playerSeek(m.time, m.paused === false).then(
-          () => mine === seeks && settledAt === null && (settledAt = performance.now()),
-          () => mine === seeks && settledAt === null && (settledAt = -Infinity),
-        );
-      }
-      // The sound is the app's player's: their element is silent.
-      else if (m.kind === "media" && m.event === "volume")
-        api.playerSetVolume(m.muted ? 0 : (m.volume ?? 1)).catch(() => {});
-      else if (m.kind === "media" && m.event === "rate" && typeof m.rate === "number")
-        api.playerSetSpeed(m.rate).catch(() => {});
-    });
-  };
-  window.addEventListener("message", listener);
-  // Statuses can arrive out of order (a command's reply and the events
-  // travel apart): only a newer one is told, or a late "playing" would
-  // undo a pause.
-  const own = new OwnStatus();
-  // Our captions, drawn over our picture (under their frame, as it is): the
-  // cue at the player's time, again whenever it, the box or full screen changes.
-  // Read again as the VOD changes (captions.svelte.ts): a VOD just added gets
-  // its transcript (so its captions) after it opens.
-  const watchingCaptions = captions.watch(vod.id);
-  let at = time;
-  let drawn = "";
-  let controlsCover = 0;
-  const caption = () => {
-    if (stopped) return;
-    const r = host.getBoundingClientRect();
-    const fullscreen = !!host.closest(".fullscreen");
-    const text = prefs.captions && r.width && r.height ? (cueAt(captions.of(vod.id), at)?.text ?? null) : null;
-    const key = JSON.stringify([text, r.width, r.height, fullscreen, controlsCover]);
-    if (key === drawn) return;
-    drawn = key;
-    overlay.show(text ? overlay.caption(text, r.width, r.height, fullscreen, controlsCover) : null);
-  };
-  let tick = requestAnimationFrame(function each() {
-    // Their frame gone (the page moved on while it was still loading): so is this.
-    if (!frame.isConnected) return stop();
-    caption();
-    tick = requestAnimationFrame(each);
-  });
-  const told = events.playerTime((status) => {
-    if (!own.take(status)) return;
-    at = status.time;
-    playing = status.playing;
-    frame.contentWindow?.postMessage(
-      { vodscribeClock: { time: status.time, playing: status.playing && status.running && !status.waiting } },
-      origin,
-    );
-  });
-  const stop = () => {
-    if (stopped) return;
-    stopped = true;
-    playOrPause.stop();
-    cancelAnimationFrame(tick);
-    overlay.show(null);
-    window.removeEventListener("message", listener);
-    void told.then((unlisten) => unlisten());
-    watchingCaptions();
-    unmount(screen);
-    host.remove();
-    // Only this session's: a later VOD's is left be.
-    void opened.then(() => token !== null && invoke("embed_close", { token }));
-    if (hooks.__vodscribeFallback === hook) delete hooks.__vodscribeFallback;
-  };
-  // Something of theirs we can't play as the VOD (an ad in its stream, a
-  // source of another length): their plain player from here, reloaded where
-  // it was, and nothing more of ours this time (no picture, no keeping).
-  const fallback = (reason: string) => {
-    if (stopped) return;
-    report({ kind: "fallback", reason });
-    const [where, was] = [at, playing];
-    stop();
-    reload(where, was);
-  };
-  // For the tests (tests/e2e/scenarios/site-embed.mjs): what an ad in the stream would do.
-  const hooks = window as unknown as { __vodscribeFallback?: () => void };
-  const hook = () => fallback("asked (test)");
-  hooks.__vodscribeFallback = hook;
-  return {
-    stop,
-    own,
-    drawing: () => !stopped,
-    asked: () => {
-      askedAt = performance.now();
-      settledAt = null;
-    },
-    settled: () => settledAt,
-    // An ad began (their player said): the frame hands new sources to their
-    // element. If none comes, the ad is in the stream itself: fall back.
-    adStarted: () => {
-      frame.contentWindow?.postMessage({ vodscribeAd: true }, origin);
-      const began = performance.now();
-      setTimeout(() => {
-        if (handedAt < began - 5000) fallback("an ad in the stream");
-      }, 3000);
-    },
-    adEnded: () => frame.contentWindow?.postMessage({ vodscribeAd: false }, origin),
-  };
-}
 
 /** Creates a player inside `el`, or returns null if there's nothing to play here. */
 export function createPlayer(

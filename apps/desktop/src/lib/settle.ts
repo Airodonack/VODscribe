@@ -1,4 +1,4 @@
-// A site's player played or paused (embed.ts bridge), passed on to the app's
+// A site's player played or paused (embedBridge.ts), passed on to the app's
 // player only once it has settled: Twitch's, on a user's play, plays its
 // element and pauses it at once (to have the gesture count for later plays),
 // then plays it for real, at once or a while after (data to fetch after a

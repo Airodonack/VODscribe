@@ -1,6 +1,6 @@
 // What the app's own player (player.rs) last said of itself, for every view
 // it draws the picture of: a file's or an edit's (nativeDriver.ts), and a
-// site's VOD under their frame (embed.ts). Where the frame on screen is and
+// site's VOD under their frame (embedBridge.ts). Where the frame on screen is and
 // the frame rate there come from here alone, so the playhead and the time
 // shown are the picture's, whichever plays.
 

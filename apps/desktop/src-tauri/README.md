@@ -14,6 +14,7 @@ The Rust around the page: the commands it calls, the queues that do the work, th
 - [`windows`](windows): the Windows installer's template.
 - `Info.plist`: added to the macOS app's Info.plist; it words the local network prompt.
 - `windows-app-manifest.xml`: the Windows app manifest.
+- `tsconfig.json`: how `pnpm check` checks `src/embed_shim.js`.
 - `THIRD-PARTY-NOTICES.txt`: the licence of everything compiled into the app, made by `scripts/third-party-notices.py`.
 - `.gitignore`: the schemas Tauri writes into `gen/`.
 

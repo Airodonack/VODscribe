@@ -1,7 +1,7 @@
 //! A site's VOD plays in the site's own player, in its embed frame, on top;
 //! the app's player draws the picture under it, frame-exact. The site's
 //! player fetches; what it appends to its media buffers comes here
-//! (embed_shim.js in the frame, through the page: embed.ts), and the app's
+//! (embed_shim.js in the frame, by way of embedSession.ts), and the app's
 //! player plays it. Each buffer's appends are kept as runs: media that
 //! follows on, after the buffer's init segment, one file each, in a folder
 //! of the app's that lasts while the VOD is open (a session: what it kept

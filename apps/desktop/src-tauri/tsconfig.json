@@ -1,0 +1,18 @@
+{
+  // The script run in a site's frame, and the messages it shares with the
+  // page (`pnpm check`). Not strict: it stands in for the browser's own
+  // objects, which it builds as it goes.
+  "compilerOptions": {
+    "allowJs": true,
+    "checkJs": true,
+    "noEmit": true,
+    "strict": false,
+    "target": "esnext",
+    "module": "esnext",
+    "moduleResolution": "bundler",
+    "moduleDetection": "legacy",
+    "lib": ["esnext", "dom", "dom.iterable"],
+    "types": []
+  },
+  "include": ["src/embed_shim.js"]
+}

@@ -596,7 +596,7 @@ pub fn run() {
                 None => builder,
             };
             // In a site's player's frame, what it plays goes to the app's player
-            // (embed.ts, embed.rs); it does nothing in other frames. Only where
+            // (embedBridge.ts, embed.rs); it does nothing in other frames. Only where
             // built in (the embed-takeover feature): their frames are otherwise
             // left as they are.
             #[cfg(feature = "embed-takeover")]

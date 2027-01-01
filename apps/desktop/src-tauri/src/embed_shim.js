@@ -13,15 +13,24 @@
 // the frame shows through. Their player is otherwise untouched: its
 // controls, overlays and ads draw as they do. An ad played through a source
 // of its own is handed to a real MediaSource, so their element plays it.
+//
+// What it and the page say to each other is typed once for both
+// (embedMessages.ts); `pnpm check` checks this file by ../tsconfig.json.
+
+/** @import { FromFrame, Posted, ToFrame } from "../../src/lib/embedMessages" */
+
 (() => {
   const host = location.hostname;
   const youtube = /(^|\.)youtube(-nocookie)?\.com$/.test(host) && location.pathname.startsWith("/embed/");
   const twitch = host === "player.twitch.tv";
   if (!youtube && !twitch) return;
   const site = youtube ? "youtube" : "twitch";
+  /** Tells the page. @param {FromFrame} message @param {Transferable[]} [transfer] */
   const post = (message, transfer) => {
     try {
-      window.parent.postMessage({ vodscribeShim: { site, ...message } }, "*", transfer || []);
+      /** @type {Posted} */
+      const posted = { vodscribeShim: { site, ...message } };
+      window.parent.postMessage(posted, "*", transfer || []);
     } catch (e) {
       // Nothing to tell it with.
     }
@@ -336,6 +345,8 @@
       this.scale = 1e-3;
       this.base = null;
       this.init = null;
+      /** As Mp4Reader's; nothing here is passed over unread. */
+      this.failed = null;
     }
     push(bytes) {
       const buf = join(this.pending, bytes);
@@ -436,6 +447,7 @@
       this.updating = true;
       this.fire("updatestart");
       setTimeout(() => {
+        /** @type {[number, number][]} */
         const ranges = [];
         this.reader.sawInit = false;
         try {
@@ -580,8 +592,10 @@
   /** How far (seconds) a source's length may be from the VOD's and be the VOD. */
   const MISMATCH = 2;
   const RealMediaSource = window.MediaSource;
-  window.MediaSource = StandInMediaSource;
-  if (window.ManagedMediaSource) window.ManagedMediaSource = StandInMediaSource;
+  /** The window, its media sources anything. @type {any} */
+  const page = window;
+  page.MediaSource = StandInMediaSource;
+  if (page.ManagedMediaSource) page.ManagedMediaSource = StandInMediaSource;
 
   const createObjectURL = URL.createObjectURL;
   URL.createObjectURL = function (object) {
@@ -615,6 +629,11 @@
       this.told = null;
       /** Till then, what's told is older than what this element was asked. */
       this.quietUntil = 0;
+      /** The element's own opacity, given back once it's its own again (`release`). */
+      this.opacity = "";
+      this.opacityPriority = "";
+      /** The timer watching how far up their controls reach. */
+      this.controls = 0;
     }
     /** Told by the app's player where it is. */
     tell(clock) {
@@ -910,14 +929,16 @@
   let playing = null;
   window.addEventListener("message", (e) => {
     if (e.source !== window.parent) return;
-    const clock = e.data && e.data.vodscribeClock;
-    const vod = e.data && e.data.vodscribeVod;
+    /** @type {ToFrame | null | undefined} */
+    const told = e.data;
+    const clock = told && told.vodscribeClock;
+    const vod = told && told.vodscribeVod;
     if (vod) {
       vodDuration = Number(vod.duration) || 0;
       return;
     }
-    if (e.data && typeof e.data.vodscribeAd === "boolean") {
-      adTold = e.data.vodscribeAd;
+    if (told && typeof told.vodscribeAd === "boolean") {
+      adTold = told.vodscribeAd;
       return;
     }
     if (clock && playing) playing.tell(clock);

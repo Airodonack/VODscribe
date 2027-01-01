@@ -1,7 +1,7 @@
 // Each VOD's captions: its transcript's lines as cues (vods.rs `captions`),
 // for every player that shows them. Player.svelte's captions button and the
 // strip under a site's player, NativePlayer's and LocalPlayer's over a file's
-// picture and embed.ts's over a site's read them here, so a VOD is read once
+// picture and embedBridge.ts's over a site's read them here, so a VOD is read once
 // for all of them. Read while a player `watch`es the VOD, and again whenever
 // the app says it changed ("vod": a stretch transcribed, a transcript
 // imported) and as it's transcribed, in the steps its transcript reads the

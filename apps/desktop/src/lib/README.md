@@ -65,6 +65,11 @@ Svelte components (`.svelte`), modules (`.ts`) and stores (`.svelte.ts`). The we
 - `ownPlayer.svelte.ts`: whether the app's own player draws here.
 - `ownStatus.ts`: what the app's own player last said of itself.
 - `embed.ts`: drives YouTube's and Twitch's players over postMessage, and plays Kick's stream.
+- `embedBridge.ts`: the app's picture under a site's player; the `embed-takeover` feature only, as the four below.
+- `embedMessages.ts`: what the script in a site's frame and the page say to each other, typed for both.
+- `embedSession.ts`: what a site's player appends, sent on to the app's player in order.
+- `theirSeeks.ts`: which of a site's player's seeks nobody asked for, and when one asked for was answered.
+- `embedReport.ts`: what the frame reported lately, for the end-to-end tests.
 - `settle.ts`: a site player's play or pause, passed on once it settles.
 - `heldMute.ts`: a mute set before Twitch's player takes one, held till it does.
 - `heldPlay.ts`: on a Mac, a Play held till Twitch's player has loaded.

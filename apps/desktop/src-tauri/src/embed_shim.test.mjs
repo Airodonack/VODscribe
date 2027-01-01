@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import vm from "node:vm";
+import { PLAIN } from "../../src/lib/embedMessages.ts";
 
 const SHIM = readFileSync(new URL("./embed_shim.js", import.meta.url), "utf8");
 
@@ -130,7 +131,7 @@ function frame({ name = "" } = {}) {
     queueMicrotask,
   });
   vm.runInContext(SHIM, context);
-  // The page telling the frame something (embed.ts's bridge).
+  // The page telling the frame something (embedBridge.ts).
   const tell = (data) => {
     for (const [type, fn] of listeners) if (type === "message") fn({ source: parent, data });
   };
@@ -216,7 +217,7 @@ test("a source whose length isn't the VOD's is reported", async () => {
 });
 
 test("reloaded plain, the shim does nothing", () => {
-  const f = frame({ name: "vodscribe-plain" });
+  const f = frame({ name: PLAIN });
   assert.equal(f.window.MediaSource.name, "RealMediaSource");
   assert.deepEqual(
     f.posted.map((m) => m.kind),

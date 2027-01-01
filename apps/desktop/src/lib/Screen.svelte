@@ -7,7 +7,7 @@
   While a panel or dialog (or anything marked data-over-screen) overlaps the
   box, the surface is hidden, so what's open shows; the frame showing then
   stays in the box, drawn by the page, rather than black.
-  Under a site's player (`under`, embed.ts) the picture goes under the page
+  Under a site's player (`under`, embedBridge.ts) the picture goes under the page
   instead, so their player in the page stays on top: the box is clear, and
   every background behind it is painted around it, not through it. A panel
   over it then simply draws over the picture. Where the surface can't go

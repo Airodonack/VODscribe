@@ -1,5 +1,5 @@
 //! The embed takeover's specs (embed.rs): what a site's player appends to
-//! its media buffers, passed on by the page as it passes it (embed.ts),
+//! its media buffers, passed on by the page as it passes it (embedSession.ts),
 //! kept as runs in the app's folder and played by the app's player, a
 //! session at a time. The sites' players themselves are never in a test
 //! here: what they do is the end-to-end tests' (site-*.mjs).
@@ -126,7 +126,7 @@ mod takeover {
     const WEBM: Feed = (3, r#"video/webm; codecs="vp9""#);
 
     /// What the site's player appended to one of its buffers, as the page
-    /// passes it on (embed.ts: its bytes, and what they are in headers).
+    /// passes it on (embedSession.ts: its bytes, and what they are in headers).
     struct Append {
         feed: Feed,
         init: bool,
