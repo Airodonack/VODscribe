@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-removed-marks"
+description = "Enables the removed_marks command without any pre-configured scope."
+commands.allow = ["removed_marks"]
+
+[[permission]]
+identifier = "deny-removed-marks"
+description = "Denies the removed_marks command without any pre-configured scope."
+commands.deny = ["removed_marks"]

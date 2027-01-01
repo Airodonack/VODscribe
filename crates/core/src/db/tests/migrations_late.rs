@@ -2005,3 +2005,25 @@ fn v48_a_line_kept_over_its_pause_goes_and_no_other() {
     assert_eq!(db.conn.query_row(found, [], |r| r.get::<_, i64>(0)).unwrap(), 6);
     db.conn.execute("INSERT INTO segments_fts (segments_fts, rank) VALUES ('integrity-check', 1)", []).unwrap();
 }
+
+/// The migration that adds the table of marks removed from clips, with the
+/// columns of `marks`, changes nothing else ("A table of its own, with the
+/// columns of `marks`: an older version never reads it"): every table before
+/// it is as it was, and `MARK_COLUMNS` is every column of both but the id.
+#[test]
+fn the_removed_marks_table_is_added_and_no_other_changed() {
+    let its = MIGRATIONS.iter().position(|sql| sql.contains("CREATE TABLE removed_marks")).unwrap();
+    let before = schema_at(its);
+    let mut after = schema_at(its + 1);
+    let removed = after.iter().position(|(t, _)| t == "removed_marks").expect("no removed_marks table");
+    let (_, columns) = after.remove(removed);
+    assert_eq!(after, before);
+    let sorted = |mut columns: Vec<String>| {
+        columns.sort();
+        columns
+    };
+    let (_, marks) = before.into_iter().find(|(t, _)| t == "marks").unwrap();
+    let moved = std::iter::once("id").chain(MARK_COLUMNS.split(", ")).map(String::from).collect();
+    assert_eq!(sorted(columns.clone()), sorted(marks));
+    assert_eq!(sorted(columns), sorted(moved));
+}

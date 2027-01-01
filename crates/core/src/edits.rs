@@ -22,7 +22,8 @@ use rusqlite::{OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
 
 use crate::db::{
-    CLIP_COLUMNS, CLIP_JOIN, COPY_OF, ClipStatus, Db, MARK_DETAIL_COLUMNS, MarkDetail, mark_detail, mark_key, now,
+    CLIP_COLUMNS, CLIP_JOIN, COPY_OF, ClipStatus, Db, MARK_COLUMNS, MARK_DETAIL_COLUMNS, MarkDetail, mark_detail,
+    mark_key, now,
 };
 use crate::footage::{self, Source};
 use crate::render::Piece;
@@ -95,6 +96,8 @@ pub struct EditState {
     pub items: Vec<ItemState>,
     /// Its own marks (chapters, highlights), each on a VOD's moment.
     pub marks: Vec<MarkAt>,
+    /// Its VODs' chapters and highlights removed from it (`Db::delete_mark`).
+    pub removed: Vec<MarkAt>,
 }
 
 /// Something put in an edit (`Db::put`): several things picked, dropped on
@@ -563,6 +566,14 @@ fn own_piece(of_vod: &[Played], moment: f64) -> Option<usize> {
         .filter(|&i| of_vod[i].from > moment && of_vod[i].piece.title == of_vod[first].piece.title)
         .min_by(|&a, &b| of_vod[a].from.total_cmp(&of_vod[b].from));
     Some(second.unwrap_or(first))
+}
+
+/// `removed`, marks taken off a clip (`removed_marks`), to place as if they
+/// were on it, among the `marks` it has: a chapter shows only as far as the
+/// next one. Each has its id below zero, as a mark on the clip can have the
+/// same one.
+pub(crate) fn among(removed: &[(i64, MarkAt)], marks: &[(i64, MarkAt)]) -> Vec<(i64, MarkAt)> {
+    removed.iter().map(|(id, m)| (-id, m.clone())).chain(marks.iter().cloned()).collect()
 }
 
 /// Where a mark's `end` (seconds of its VOD) is on a clip's timeline, its
@@ -1419,7 +1430,9 @@ impl Db {
     /// Puts `start`..`end` of VOD `vod_id` in clip `into` as a group titled
     /// `title`, holding it as one piece, at `index` of its top level (or
     /// last), with the VOD's chapters and highlights there: a highlight goes
-    /// in as a clip's pill does, one band named for it. The group's id.
+    /// in as a clip's pill does, one band named for it. The one that begins
+    /// the stretch comes though it was removed from `into`: put in by itself,
+    /// it's asked for again. The group's id.
     pub fn add_stretch_group(
         &self,
         into: i64,
@@ -1438,6 +1451,15 @@ impl Db {
             let group = db.conn.last_insert_rowid();
             let piece = db.insert_piece(into, vod_id, (start, end), title)?;
             db.conn.execute("UPDATE items SET parent = ?2 WHERE id = ?1", params![piece, group])?;
+            let mut asked = HashSet::new();
+            for m in db.vod_marks_in(vod_id, start, end)?.iter().filter(|m| m.kind == "highlight" && m.at == start) {
+                asked.insert(db.mark_of(m)?);
+            }
+            for (id, m) in db.clip_marks_in("removed_marks", into)? {
+                if asked.contains(&db.mark_of(&m)?) {
+                    db.conn.execute("DELETE FROM removed_marks WHERE id = ?1", [id])?;
+                }
+            }
             db.copy_vod_marks(into, vod_id, start, end)?;
             db.place(into, group, index)?;
             Ok(group)
@@ -1447,9 +1469,14 @@ impl Db {
     /// Clip `id`'s own marks, with their ids, in the order they were made at,
     /// each with which of its VOD's it's a copy of (`COPY_OF`).
     pub fn clip_marks(&self, id: i64) -> Result<Vec<(i64, MarkAt)>> {
+        self.clip_marks_in("marks", id)
+    }
+
+    /// `clip_marks`, of `table`: `marks`, or `removed_marks`.
+    pub(crate) fn clip_marks_in(&self, table: &str, id: i64) -> Result<Vec<(i64, MarkAt)>> {
         let detail = MARK_DETAIL_COLUMNS.replace("imported_as", COPY_OF);
         let mut stmt = self.conn.prepare(&format!(
-            "SELECT m.id, m.vod_id, m.kind, m.at, m.text, {detail} FROM marks m WHERE m.clip_id = ?1 ORDER BY m.at, m.id"
+            "SELECT m.id, m.vod_id, m.kind, m.at, m.text, {detail} FROM {table} m WHERE m.clip_id = ?1 ORDER BY m.at, m.id"
         ))?;
         let rows = stmt.query_map([id], |r| {
             let at = MarkAt {
@@ -1488,6 +1515,47 @@ impl Db {
             pieces.iter().any(|p| p.vod_id == m.vod_id && p.spans().iter().any(|&(a, b)| t >= a && t < b))
         };
         Ok(marks.iter().filter(|(_, m)| plays(m)).map(|(id, _)| *id).collect())
+    }
+
+    /// The chapters and highlights of its VODs removed from clip `id`, each
+    /// where it would show on the clip's timeline (`place_marks`), those that
+    /// would: what `put_back_removed` puts back. Not one the clip has again (an
+    /// older version, which doesn't know of these, brings it with its footage).
+    pub fn removed_marks(&self, id: i64) -> Result<Vec<crate::db::Mark>> {
+        let removed = self.clip_marks_in("removed_marks", id)?;
+        if removed.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut have = HashSet::new();
+        let have_marks = self.clip_marks(id)?;
+        for (_, m) in &have_marks {
+            have.insert(self.mark_of(m)?);
+        }
+        let mut gone = Vec::with_capacity(removed.len());
+        for (mark, m) in removed {
+            if !have.contains(&self.mark_of(&m)?) {
+                gone.push((mark, m));
+            }
+        }
+        let shown = place_marks(&self.edit_pieces(id)?, &among(&gone, &have_marks));
+        Ok(shown.into_iter().filter(|m| m.id < 0).map(|m| crate::db::Mark { id: -m.id, ..m }).collect())
+    }
+
+    /// Puts back in clip `id`, as they were, its VODs' chapters and highlights
+    /// removed from it that would show there (`removed_marks`).
+    pub fn put_back_removed(&self, id: i64) -> Result<()> {
+        self.change(id, None, |db| {
+            for m in db.removed_marks(id)? {
+                db.conn.execute(
+                    &format!(
+                        "INSERT INTO marks ({MARK_COLUMNS}) SELECT {MARK_COLUMNS} FROM removed_marks WHERE id = ?1"
+                    ),
+                    [m.id],
+                )?;
+                db.conn.execute("DELETE FROM removed_marks WHERE id = ?1", [m.id])?;
+            }
+            Ok(())
+        })
     }
 
     /// Puts a mark on clip `clip`, on VOD `vod_id`'s moment `at` (seconds of
@@ -2022,7 +2090,8 @@ impl Db {
             })
             .collect();
         let marks = self.clip_marks(id)?.into_iter().map(|(_, m)| m).collect();
-        Ok(Some(EditState { title, items, marks }))
+        let removed = self.clip_marks_in("removed_marks", id)?.into_iter().map(|(_, m)| m).collect();
+        Ok(Some(EditState { title, items, marks, removed }))
     }
 
     /// Puts clip `id` back as `state` had it: its title, and its items in
@@ -2068,7 +2137,14 @@ impl Db {
                 ids.push((made > 0).then_some(given[i]));
             }
             db.remove_empty_groups(id)?;
-            db.put_back_marks(id, &state.marks)
+            db.put_back_marks(id, &state.marks)?;
+            db.conn.execute("DELETE FROM removed_marks WHERE clip_id = ?1", [id])?;
+            for m in &state.removed {
+                if db.vod(m.vod_id)?.is_some() {
+                    db.insert_mark_in("removed_marks", id, m.vod_id, &m.kind, m.at, m.text.as_deref(), &m.detail)?;
+                }
+            }
+            Ok(())
         })
     }
 
@@ -2209,18 +2285,34 @@ impl Db {
     /// Copies `marks` into clip `into`, with the footage they came with. One
     /// of the VOD's that `into` has already (its footage put in again) isn't
     /// copied beside it: the clip's own stays, as it was renamed or moved
-    /// there. `into` has those of its marks in `has` (`marks_showing`, or for
-    /// a clip's `marks_playing`); one left from footage taken out gives way to
-    /// the one that comes.
+    /// there; nor is one removed from `into`, which stays removed. `into` has
+    /// those of its marks in `has` (`marks_showing`, or for a clip's
+    /// `marks_playing`); one left from footage taken out gives way to the one
+    /// that comes.
     pub(crate) fn bring_marks(&self, into: i64, marks: &[MarkAt], has: &HashSet<i64>) -> Result<()> {
-        let of = |m: &MarkAt| (m.vod_id, m.key());
-        let (own, left): (Vec<_>, Vec<_>) = self.clip_marks(into)?.into_iter().partition(|(id, _)| has.contains(id));
-        let have: HashSet<(i64, String)> = own.iter().map(|(_, m)| of(m)).collect();
-        let coming: Vec<&MarkAt> = marks.iter().filter(|m| !have.contains(&of(m))).collect();
-        for (id, _) in left.iter().filter(|(_, l)| coming.iter().any(|m| of(m) == of(l))) {
+        let (mut have, mut left) = (HashSet::new(), Vec::new());
+        for (id, m) in self.clip_marks(into)? {
+            let of = self.mark_of(&m)?;
+            if has.contains(&id) {
+                have.insert(of);
+            } else {
+                left.push((id, of));
+            }
+        }
+        for (_, m) in self.clip_marks_in("removed_marks", into)? {
+            have.insert(self.mark_of(&m)?);
+        }
+        let mut coming = Vec::with_capacity(marks.len());
+        for m in marks {
+            let of = self.mark_of(m)?;
+            if !have.contains(&of) {
+                coming.push((m, of));
+            }
+        }
+        for (id, _) in left.iter().filter(|(_, l)| coming.iter().any(|(_, of)| of == l)) {
             self.conn.execute("DELETE FROM marks WHERE id = ?1", [id])?;
         }
-        for m in coming {
+        for (m, _) in coming {
             self.insert_mark_with(into, m.vod_id, &m.kind, m.at, m.text.as_deref(), &m.detail)?;
         }
         Ok(())

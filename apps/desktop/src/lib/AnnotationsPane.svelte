@@ -54,6 +54,7 @@
     isShut,
     lengthLabel,
     nestRows,
+    removedLabel,
     shownRows,
     sideStep,
     stepRow,
@@ -486,6 +487,13 @@
         {/each}
       </section>
     {/if}
+
+    {#if mine && cuts.removedShown.length}
+      <p class="muted removed">
+        {removedLabel(cuts.removedShown)}
+        <button class="link" onclick={() => cuts.putBack()}>Put back</button>
+      </p>
+    {/if}
   </div>
 </aside>
 
@@ -862,5 +870,11 @@
   .vod-review {
     padding: 10px 14px;
     border-bottom: 1px solid var(--border);
+  }
+
+  .removed {
+    margin: 0;
+    padding: 10px 14px;
+    font-size: 12px;
   }
 </style>

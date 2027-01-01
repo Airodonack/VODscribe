@@ -767,6 +767,8 @@ fn commands() -> impl Fn(tauri::ipc::Invoke<Rt>) -> bool + Send + Sync + 'static
         edits::edit_captions,
         edits::edit_lines,
         clips::edit_marks,
+        clips::removed_marks,
+        clips::put_back_marks,
         clips::add_edit_mark,
         clips::edit_clips,
         clips::add_edit_clip,

@@ -37,7 +37,7 @@ use vodscribe_core::edits::{self, EditState, ItemState, Put};
 use vodscribe_core::settings::ClipEncoding;
 
 use crate::AppHandle;
-use crate::history::{self, Doc};
+use crate::history::{self, Doc, Made as _};
 use crate::{AppState, CmdResult, err};
 
 /// What Ctrl+C copied last.
@@ -189,7 +189,7 @@ pub(crate) fn unhold(app: &AppHandle, db: &Db, doc: Doc, id: i64, made: &EditSta
     let now = db.edit_state(id)?.context("That clip is gone.")?;
     // Its VOD removed with its video since, it was moved to what was kept.
     let (now, made) = (db.before_kept(&now)?, db.before_kept(made)?);
-    let wanted = crate::clips::bar_doc(&clip) == doc && now.items == made.items && now.marks == made.marks;
+    let wanted = crate::clips::bar_doc(&clip) == doc && now.same(&made);
     if !held_by_cut(app, id) || !wanted {
         return Ok(false);
     }

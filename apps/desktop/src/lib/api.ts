@@ -893,6 +893,10 @@ export const api = {
   refreshDetails: (vodId: number) => invoke<Vod | null>("refresh_details", { vodId }),
   /** Edit `id`'s own marks, each where its moment plays on the edit's timeline. */
   editMarks: (id: number) => invoke<Mark[]>("edit_marks", { id }),
+  /** The chapters and highlights of its VODs removed from edit `id`, where they'd show on its timeline. */
+  removedMarks: (id: number) => invoke<Mark[]>("removed_marks", { id }),
+  /** Puts those back in edit `id`, as one step. */
+  putBackMarks: (id: number) => invoke<void>("put_back_marks", { id }),
   /** A mark (a cut, chapter or highlight) in edit `editId` at `time` seconds of its timeline; its `start` is where
    *  it shows: where the moment first plays, if the edit plays it more than once. One of its kind there already,
    *  less than `within` seconds away, is given instead, but not one at `time` itself, for the page to look for. */

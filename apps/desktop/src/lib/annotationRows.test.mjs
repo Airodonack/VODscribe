@@ -27,6 +27,7 @@ const {
   lengthLabel,
   nestRows,
   pointAt,
+  removedLabel,
   shownRows,
   sideStep,
   stepRow,
@@ -351,4 +352,14 @@ test("the same mark pointed at from another place is pointed at by that place", 
   const got = pointAt({ id: 4, by: pane }, 4, timeline);
   assert.equal(got?.id, 4);
   assert.equal(got?.by, timeline);
+});
+
+/** annotationRows.ts `removedLabel`: "2 chapters and 1 highlight removed". */
+test("what's removed from an edit is said by kind", () => {
+  const chapter = mark(1, "chapter", 1);
+  const highlight = mark(2, "highlight", 2);
+  assert.equal(removedLabel([chapter, highlight, chapter]), "2 chapters and 1 highlight removed");
+  assert.equal(removedLabel([chapter]), "1 chapter removed");
+  assert.equal(removedLabel([highlight, highlight]), "2 highlights removed");
+  assert.equal(removedLabel([]), "");
 });

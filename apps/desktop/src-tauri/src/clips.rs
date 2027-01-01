@@ -2024,6 +2024,23 @@ pub(crate) struct AddedMark {
     there: bool,
 }
 
+/// The chapters and highlights of its VODs removed from edit `id`, those
+/// that would show on its timeline (`Db::removed_marks`).
+#[tauri::command]
+pub(crate) async fn removed_marks(app: AppHandle, id: i64) -> CmdResult<Vec<Mark>> {
+    crate::with_reads(app, move |db| db.removed_marks(id)).await
+}
+
+/// Puts back in edit `id` what `removed_marks` lists, as one step.
+#[tauri::command]
+pub(crate) async fn put_back_marks(app: AppHandle, state: State<'_, AppState>, id: i64) -> CmdResult<()> {
+    let db = state.db.lock().unwrap();
+    history::change(&app, &db, Doc::Edit(id), "Marks put back", |db| db.put_back_removed(id)).map_err(err)?;
+    // A rendered one's video would have its chapters otherwise: its row says so.
+    tell_edit(&app, &db, Doc::Edit(id));
+    Ok(())
+}
+
 /// Puts a mark (a cut, chapter or highlight) in edit `edit_id` at `time`
 /// seconds of its timeline: on the moment of the VOD playing there. Its
 /// `start` is where it shows (`place_marks`): `time`, or, in an edit that
@@ -2188,7 +2205,7 @@ pub(crate) async fn cancel_mark(app: AppHandle, state: State<'_, AppState>, id: 
     let db = state.db.lock().unwrap();
     let Some(doc) = mark_history(&db, id)? else { return Ok(()) };
     let before = history::snapshot(&db, doc).ok().flatten();
-    db.delete_mark(id).map_err(err)?;
+    db.cancel_mark(id).map_err(err)?;
     if state.history.unrecord(&db, doc) {
         history::changed(&app, &db, doc);
     } else {

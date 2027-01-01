@@ -28,6 +28,11 @@ class Cuts {
   vodId = $derived(this.doc?.kind === "vod" ? this.doc.id : null);
   /** Every mark, in time order. */
   all = $state.raw<Mark[]>([]);
+  /** The chapters and highlights of an edit's VODs removed from it, that
+   *  `putBack` puts back; none for a VOD. */
+  removed = $state.raw<Mark[]>([]);
+  /** Those of them the Marks toggles show, as `shown` is of `all`. */
+  removedShown = $derived(shownMarks(this.removed, layers.marks));
   /** Whether `doc`'s marks have been read since it was opened (`all` is
    *  empty until then, not because it has none). */
   read = $state(false);
@@ -141,6 +146,7 @@ class Cuts {
     else toast.drop(this.#errorShown);
   }
   #seq = 0;
+  #removedSeq = 0;
 
   constructor() {
     // A set picked lets go of the stretch, and of a mark selected: Delete
@@ -191,6 +197,7 @@ class Cuts {
     this.editing = null;
     this.doc = doc;
     this.all = [];
+    this.removed = [];
     this.read = false;
     this.length = 0;
     this.now = 0;
@@ -227,15 +234,19 @@ class Cuts {
     if (doc === null) return Promise.resolve();
     const mine = ++this.#seq;
     const changes = this.#changes;
-    const read = () => (doc.kind === "vod" ? api.listMarks(doc.id) : api.editMarks(doc.id));
+    const removing = ++this.#removedSeq;
+    // Both at once: a mark goes from one to the other in one step on screen.
+    const read = () =>
+      Promise.all(doc.kind === "vod" ? [api.listMarks(doc.id)] : [api.editMarks(doc.id), api.removedMarks(doc.id)]);
     // Read without a change made on screen (a mark moved on, its key held),
     // they'd put it back: read once those made are saved, and again if one
     // was made meanwhile.
     return (this.#reading = this.#saved.then(read).then(
-      (list) => {
+      ([list, removed = []]) => {
         if (mine !== this.#seq) return this.#reading;
         if (changes !== this.#changes) return this.#reload();
         this.all = list;
+        if (removing === this.#removedSeq) this.removed = removed;
         this.read = true;
         // A mark gone (undone, or a save that failed) is selected or open no more.
         const there = (id: number | null) => id !== null && list.some((m) => m.id === id);
@@ -255,6 +266,21 @@ class Cuts {
   #changes = 0;
   #saved: Promise<unknown> = Promise.resolve();
 
+  /** Reads what's removed from the edit open again. */
+  #readRemoved() {
+    const doc = this.doc;
+    const mine = ++this.#removedSeq;
+    if (doc?.kind !== "edit") return;
+    api.removedMarks(doc.id).then(
+      (list) => {
+        if (mine === this.#removedSeq) this.removed = list;
+      },
+      (e) => {
+        if (mine === this.#removedSeq) this.error = String(e);
+      },
+    );
+  }
+
   /** Saves a change made on screen already; on failure, shows what's saved. */
   #save(change: Promise<unknown>) {
     this.acted();
@@ -265,6 +291,7 @@ class Cuts {
       this.#reload();
     });
     this.#saved = Promise.all([this.#saved, done]);
+    return done;
   }
 
   #sorted(list: Mark[]) {
@@ -500,10 +527,27 @@ class Cuts {
   }
 
   remove(id: number) {
+    const mark = this.all.find((m) => m.id === id);
     this.all = this.all.filter((m) => m.id !== id);
     if (this.selected === id) this.selected = null;
     if (this.editing === id) this.editing = null;
-    this.#save(api.deleteMark(id));
+    // An edit's copy of a VOD's is now among those removed: there at once, so
+    // the pane doesn't go and come back. The app says whether it is one.
+    if (this.doc?.kind === "edit" && mark && mark.kind !== "cut") {
+      this.#removedSeq++;
+      this.removed = this.#sorted([...this.removed, mark]);
+    }
+    void this.#save(api.deleteMark(id)).then(() => this.#readRemoved());
+  }
+
+  /** Puts back in the edit open the chapters and highlights removed from it. */
+  putBack() {
+    const doc = this.doc;
+    if (doc?.kind !== "edit" || !this.removed.length) return;
+    this.#removedSeq++;
+    this.all = this.#sorted([...this.all, ...this.removed]);
+    this.removed = [];
+    void this.#save(api.putBackMarks(doc.id)).then(() => this.reload(doc));
   }
 
   /** Takes away mark `id`, just added by mistake, as if it had never been. */

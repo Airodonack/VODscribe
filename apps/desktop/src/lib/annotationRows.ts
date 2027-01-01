@@ -157,6 +157,15 @@ export function lengthLabel(start: number, end: number | null): string {
   return s < 60 ? `${Math.max(1, s)} s` : formatTime(s);
 }
 
+/** What the pane says of the marks removed from an edit: "2 chapters and 1 highlight removed". */
+export function removedLabel(removed: Pick<Mark, "kind">[]): string {
+  const said = (["chapter", "highlight"] as const).flatMap((kind) => {
+    const count = removed.filter((m) => m.kind === kind).length;
+    return count ? [`${count} ${kind}${count === 1 ? "" : "s"}`] : [];
+  });
+  return said.length ? `${said.join(" and ")} removed` : "";
+}
+
 /** Where focus goes from row `i` of `count` on `key` (ArrowUp, ArrowDown,
  *  Home, End), or null for another key. Up from the first and down from the
  *  last stay put. */

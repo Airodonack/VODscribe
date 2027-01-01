@@ -11,7 +11,7 @@ use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
 
 use crate::db::{CHAT_COLUMNS, Db, SEGMENT_COLUMNS, now};
-use crate::edits::{PIECE_COLUMNS, PieceRow, marks_in_pieces, piece_from_row};
+use crate::edits::{PIECE_COLUMNS, PieceRow, among, marks_in_pieces, piece_from_row};
 use crate::time::Flicks;
 use crate::transcript::{Word, text_of};
 
@@ -196,9 +196,11 @@ impl Db {
     /// (`add_realized`): its times in `to`'s, its origin where `to` starts in
     /// what it was of. The clip's marks that show in it (its chapters,
     /// highlights and cuts) go with it, on the same moments, or they'd go
-    /// with the VOD. A change to its clip against revision `base`, so one
-    /// made from the clip as it was before (`Stale` otherwise); false if the
-    /// piece is gone or no longer the stretch `to` holds.
+    /// with the VOD; so do those removed from the clip that would show in it.
+    /// Each stays the copy it was of the VOD's (`Db::mark_of`). A change to
+    /// its clip against revision `base`, so one made from the clip as it was
+    /// before (`Stale` otherwise); false if the piece is gone or no longer the
+    /// stretch `to` holds.
     pub fn realize_piece(&self, piece: i64, to: i64, base: i64) -> Result<bool> {
         let sql = format!("SELECT {PIECE_COLUMNS} FROM items WHERE id = ?1");
         let Some(row) = self.conn.query_row(&sql, [piece], piece_from_row).optional()? else { return Ok(false) };
@@ -218,14 +220,22 @@ impl Db {
             // the same one throughout.
             let pieces = db.pieces_before_kept(&db.edit_pieces(row.clip_id)?)?;
             let marks = db.clip_marks(row.clip_id)?;
-            let on: Vec<i64> = marks.iter().filter(|(_, m)| m.vod_id == row.vod_id).map(|(id, _)| *id).collect();
-            let placed = marks_in_pieces(&pieces, &db.marks_before_kept(&marks)?);
-            for (mark, _) in placed.iter().filter(|(mark, its)| *its == piece && on.contains(&mark.id)) {
-                // One before the piece (a chapter trimmed off it) stays before it.
-                db.conn.execute(
-                    "UPDATE marks SET vod_id = ?2, at = at - ?3, end_at = end_at - ?3 WHERE id = ?1",
-                    params![mark.id, to, shift.0],
-                )?;
+            let taken = db.clip_marks_in("removed_marks", row.clip_id)?;
+            for (table, all) in [("marks", marks.clone()), ("removed_marks", among(&taken, &marks))] {
+                let of_table = |id: i64| (id < 0) == (table == "removed_marks");
+                let on: Vec<i64> =
+                    all.iter().filter(|(id, m)| of_table(*id) && m.vod_id == row.vod_id).map(|(id, _)| *id).collect();
+                let placed = marks_in_pieces(&pieces, &db.marks_before_kept(&all)?);
+                for (mark, _) in placed.iter().filter(|(mark, its)| *its == piece && on.contains(&mark.id)) {
+                    if table == "marks" {
+                        db.keep_key(mark.id)?;
+                    }
+                    // One before the piece (a chapter trimmed off it) stays before it.
+                    db.conn.execute(
+                        &format!("UPDATE {table} SET vod_id = ?2, at = at - ?3, end_at = end_at - ?3 WHERE id = ?1"),
+                        params![mark.id.abs(), to, shift.0],
+                    )?;
+                }
             }
             db.conn.execute(
                 "UPDATE items SET vod_id = ?2, start = 0, end = ?3, origin = ?4 WHERE id = ?1",

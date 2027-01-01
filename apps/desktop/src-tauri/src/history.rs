@@ -18,17 +18,18 @@
 //! each change here records the revision it left, and undo and redo say
 //! which they leave.
 //!
-//! A clip on a clip bar is in two histories: its own (the editor), and that
-//! of the VOD or edit whose bar it's on, whose snapshots hold it too. So a
-//! step puts back only the parts of a clip its change touched (`meet`: its
-//! title, its items, its marks), the rest left as it is now. Where one of
-//! those has changed since in the other history, the step is refused, saying
-//! where: the later change is undone there first (`Stacks::put_back`). One
-//! that no step elsewhere leads back from (its history was forgotten, or it
-//! was never a step) doesn't hold the step up for good: it goes through, and
-//! the step back the other way brings back what was there. But a redo whose
-//! clip has had something new done to it in the other history is over
-//! (`Over`): it's dropped, saying why, and the redo after it is next.
+//! A clip on a clip bar is in two histories: its own (the editor), and that of
+//! the VOD or edit whose bar it's on, whose snapshots hold it too. So a step
+//! puts back only the parts of a clip its change touched (`meet`: its title,
+//! its items, its marks, the marks taken off it), the rest left as it is now.
+//! Where one of those has changed since in the other history, the step is
+//! refused, saying where: the later change is undone there first
+//! (`Stacks::put_back`). One that no step elsewhere leads back from (its
+//! history was forgotten, or it was never a step) doesn't hold the step up for
+//! good: it goes through, and the step back the other way brings back what was
+//! there. But a redo whose clip has had something new done to it in the other
+//! history is over (`Over`): it's dropped, saying why, and the redo after it
+//! is next.
 //!
 //! A snapshot names a VOD removed with its video, not the stretches kept of
 //! it the clip is on since (`state_of`): so steps from before the removal and
@@ -41,8 +42,8 @@ use std::sync::Mutex;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use tauri::Manager;
-use vodscribe_core::db::{ClipStatus, Db, MarkState};
-use vodscribe_core::edits::EditState;
+use vodscribe_core::db::{ClipStatus, Db, MarkDetail, MarkState};
+use vodscribe_core::edits::{EditState, MarkAt};
 use vodscribe_core::settings::ClipEncoding;
 
 use crate::AppHandle;
@@ -88,8 +89,22 @@ pub(crate) trait Made {
 /// A clip: its pieces and marks (its title is the clip's).
 impl Made for EditState {
     fn same(&self, other: &Self) -> bool {
-        self.items == other.items && self.marks == other.marks
+        self.items == other.items && same_marks(&self.marks, &other.marks) && same_marks(&self.removed, &other.removed)
     }
+}
+
+/// Whether two clips' marks are the same, whichever of their VODs' marks each
+/// is a copy of (`MarkDetail::imported_as`). For a copy that doesn't keep
+/// that, it's looked up among the VOD's marks as it's read (core db.rs
+/// `COPY_OF`), so it changes with those, and the clip hasn't.
+fn same_marks(a: &[MarkAt], b: &[MarkAt]) -> bool {
+    let own = |m: &MarkAt| MarkAt { detail: MarkDetail { imported_as: None, ..m.detail.clone() }, ..m.clone() };
+    a.len() == b.len() && a.iter().zip(b).all(|(a, b)| own(a) == own(b))
+}
+
+/// Whether two states are of one clip unchanged.
+fn unchanged(a: &EditState, b: &EditState) -> bool {
+    a.title == b.title && a.same(b)
 }
 
 /// What a document holds at one moment.
@@ -171,7 +186,10 @@ impl Entry {
 
     /// Whether it changed clip `id`, or added it or took it away.
     fn changes(&self, id: i64) -> bool {
-        self.before.clip(self.doc, id) != self.after.clip(self.doc, id)
+        match (self.before.clip(self.doc, id), self.after.clip(self.doc, id)) {
+            (Some(before), Some(after)) => !unchanged(before, after),
+            (before, after) => before.is_some() != after.is_some(),
+        }
     }
 }
 
@@ -189,25 +207,28 @@ struct Met {
 /// part by part.
 fn meet(from: &EditState, to: &EditState, now: &EditState) -> Met {
     let mut clash = false;
-    let (title_from, title) = meet_part(&from.title, &to.title, &now.title, &mut clash);
-    let (items_from, items) = meet_part(&from.items, &to.items, &now.items, &mut clash);
-    let (marks_from, marks) = meet_part(&from.marks, &to.marks, &now.marks, &mut clash);
+    let marks_same = |a: &Vec<MarkAt>, b: &Vec<MarkAt>| same_marks(a, b);
+    let (title_from, title) = meet_part(&from.title, &to.title, &now.title, |a, b| a == b, &mut clash);
+    let (items_from, items) = meet_part(&from.items, &to.items, &now.items, |a, b| a == b, &mut clash);
+    let (marks_from, marks) = meet_part(&from.marks, &to.marks, &now.marks, marks_same, &mut clash);
+    let (removed_from, removed) = meet_part(&from.removed, &to.removed, &now.removed, marks_same, &mut clash);
     Met {
-        from: EditState { title: title_from, items: items_from, marks: marks_from },
-        to: EditState { title, items, marks },
+        from: EditState { title: title_from, items: items_from, marks: marks_from, removed: removed_from },
+        to: EditState { title, items, marks, removed },
         clash,
     }
 }
 
-/// `meet` for one part: what it goes from, and to.
-fn meet_part<T: PartialEq + Clone>(from: &T, to: &T, now: &T, clash: &mut bool) -> (T, T) {
-    if from == to {
+/// `meet` for one part, two of which are the same as `same` says: what it goes
+/// from, and to.
+fn meet_part<T: Clone>(from: &T, to: &T, now: &T, same: impl Fn(&T, &T) -> bool, clash: &mut bool) -> (T, T) {
+    if same(from, to) {
         return (now.clone(), now.clone());
     }
-    if now == to {
+    if same(now, to) {
         return (from.clone(), to.clone());
     }
-    *clash |= now != from;
+    *clash |= !same(now, from);
     (now.clone(), to.clone())
 }
 
@@ -540,9 +561,9 @@ impl Stacks {
                 } else {
                     Ok(())
                 }
-            } else if is != had && takes_off(was.bar(), want.bar(), id) {
+            } else if !unchanged(is, had) && takes_off(was.bar(), want.bar(), id) {
                 from.set_clip(doc, id, is.clone());
-                self.may_go(db, entry, undo, id, is, |clip| clip == had)
+                self.may_go(db, entry, undo, id, is, |clip| unchanged(clip, had))
             } else {
                 Ok(())
             };

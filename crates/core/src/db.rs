@@ -927,6 +927,30 @@ const MIGRATE_V48: &str = "-- kept_lines";
 /// version left. An older version never reads it.
 const MIGRATE_V49: &str = "ALTER TABLE vods ADD COLUMN video_left TEXT;";
 
+/// Version 50: the copies of its VODs' chapters and highlights removed from
+/// a clip, each as it was, so that they don't come again with more of the
+/// VOD's footage and can be put back (`Db::put_back_removed`). A table of its
+/// own, with the columns of `marks`: an older version never reads it, and to
+/// it a mark removed is one deleted, as it was before.
+const MIGRATE_V50: &str = "
+CREATE TABLE removed_marks (
+    id INTEGER PRIMARY KEY,
+    clip_id INTEGER NOT NULL REFERENCES clips (id) ON DELETE CASCADE,
+    vod_id INTEGER NOT NULL REFERENCES vods (id) ON DELETE CASCADE,
+    kind TEXT NOT NULL,
+    at INTEGER NOT NULL,
+    text TEXT,
+    source TEXT NOT NULL DEFAULT 'user',
+    created_at INTEGER NOT NULL,
+    end_at INTEGER,
+    category TEXT,
+    note TEXT,
+    people TEXT,
+    icon TEXT,
+    imported_as TEXT
+);
+CREATE INDEX removed_marks_by_clip ON removed_marks (clip_id, at);";
+
 /// Version 39: no path to a file of the library's own is read from the
 /// library; each is built from its kind and its row's id (`Paths`), and the
 /// row keeps what can't be derived: the extension, which says too that the
@@ -1194,6 +1218,11 @@ pub const USER_MARK: &str = "user";
 /// The columns of `marks` that `mark_detail` reads, in its order.
 pub(crate) const MARK_DETAIL_COLUMNS: &str = "end_at, category, note, source, people, icon, imported_as";
 
+/// Every column of `marks`, and of `removed_marks`, but the row's id: what
+/// moves a mark from one to the other whole.
+pub(crate) const MARK_COLUMNS: &str =
+    "clip_id, vod_id, kind, at, text, source, created_at, end_at, category, note, people, icon, imported_as";
+
 /// A mark's detail from row `r`, its `MARK_DETAIL_COLUMNS` from column `from`
 /// on; its end in seconds of its VOD.
 pub(crate) fn mark_detail(r: &rusqlite::Row, from: usize) -> rusqlite::Result<MarkDetail> {
@@ -1340,6 +1369,7 @@ pub(crate) const MIGRATIONS: &[&str] = &[
     MIGRATE_V47,
     MIGRATE_V48,
     MIGRATE_V49,
+    MIGRATE_V50,
 ];
 
 /// How many copies of the library from before upgrades are kept.
@@ -2891,10 +2921,28 @@ impl Db {
         text: Option<&str>,
         detail: &MarkDetail,
     ) -> Result<i64> {
+        self.insert_mark_in("marks", clip, vod_id, kind, at, text, detail)
+    }
+
+    /// Inserts a mark as `insert_mark_with` does, in `table`: `marks`, or
+    /// `removed_marks` for one removed from the clip; its id there.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn insert_mark_in(
+        &self,
+        table: &str,
+        clip: i64,
+        vod_id: i64,
+        kind: &str,
+        at: Flicks,
+        text: Option<&str>,
+        detail: &MarkDetail,
+    ) -> Result<i64> {
         self.conn.execute(
-            "INSERT INTO marks (clip_id, vod_id, kind, at, text, end_at, category, note, source, people, icon, imported_as,
-                created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+            &format!(
+                "INSERT INTO {table} (clip_id, vod_id, kind, at, text, end_at, category, note, source, people, icon,
+                    imported_as, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)"
+            ),
             params![
                 clip,
                 vod_id,
@@ -2977,7 +3025,8 @@ impl Db {
     /// not before `from`, where what it's put in begins. One past the VOD's end
     /// already goes no further on. An end that isn't after its start (0.7.3
     /// left it behind) stays where it is, so moving the mark back before it
-    /// mends it. Put on another VOD, it's no copy of one of that VOD's.
+    /// mends it. Put on another VOD (not another stretch kept of its own), it's no
+    /// copy of one of that VOD's.
     pub(crate) fn put_mark_at(&self, id: i64, vod_id: i64, at: f64, from: f64) -> Result<()> {
         let (in_vod, was, mut end): (i64, i64, Option<i64>) =
             self.conn.query_row("SELECT vod_id, at, end_at FROM marks WHERE id = ?1", [id], |r| {
@@ -2995,9 +3044,9 @@ impl Db {
         self.keep_key(id)?;
         self.conn.execute(
             "UPDATE marks SET vod_id = ?2, at = ?3, end_at = ?4, source = ?5,
-                 imported_as = CASE WHEN vod_id = ?2 THEN imported_as END
+                 imported_as = CASE WHEN ?6 THEN imported_as END
              WHERE id = ?1",
-            params![id, vod_id, at, end, USER_MARK],
+            params![id, vod_id, at, end, USER_MARK, self.first_vod(in_vod)? == self.first_vod(vod_id)?],
         )?;
         Ok(())
     }
@@ -3045,7 +3094,32 @@ impl Db {
         self.change(clip, None, |db| db.put_back_marks(clip, &marks))
     }
 
+    /// Deletes mark `id`; nothing if it's gone. In a clip other than the
+    /// VOD's own, a copy of one of the VOD's chapters or highlights is kept
+    /// as removed from the clip (`removed_marks`), once: the VOD's stays as it
+    /// was, and doesn't come again with more of its footage.
     pub fn delete_mark(&self, id: i64) -> Result<()> {
+        self.change_mark(id, |db| {
+            db.keep_key(id)?;
+            db.conn.execute(
+                &format!(
+                    "INSERT INTO removed_marks ({MARK_COLUMNS}) SELECT {MARK_COLUMNS} FROM marks AS m
+                     WHERE id = ?1 AND imported_as IS NOT NULL
+                       AND clip_id IN (SELECT id FROM clips WHERE whole_of IS NULL)
+                       AND NOT EXISTS (SELECT 1 FROM removed_marks r WHERE r.clip_id = m.clip_id
+                                         AND r.vod_id = m.vod_id AND r.imported_as = m.imported_as)"
+                ),
+                [id],
+            )?;
+            db.conn.execute("DELETE FROM marks WHERE id = ?1", [id])?;
+            Ok(())
+        })?;
+        Ok(())
+    }
+
+    /// Deletes mark `id`, just made by mistake: it's a copy of none, wherever
+    /// it was put. Nothing if it's gone.
+    pub fn cancel_mark(&self, id: i64) -> Result<()> {
         self.change_mark(id, |db| {
             db.conn.execute("DELETE FROM marks WHERE id = ?1", [id])?;
             Ok(())

@@ -1248,6 +1248,25 @@ fn undo_in_an_edit_keeps_what_the_editor_did_to_a_clip_on_its_bar() {
     app.made(clip);
 }
 
+/// A chapter put in a clip in the editor, then one on the VOD at the same
+/// moment: the clip's reads as a copy of the VOD's from then on, but nothing
+/// was done to the clip, so undo in the editor takes its chapter back, and
+/// the VOD's stays (history.rs `same_marks`: "it changes with those, and the
+/// clip hasn't").
+#[test]
+fn a_chapter_added_to_the_vod_doesnt_hold_up_undo_in_its_clip() {
+    let app = TestApp::new();
+    let vod = app.add_video_file("Day 3.mp4", 60.0).id;
+    let clip = app.make_clip(vod, "0:10", "0:20");
+    let own = json!({ "editId": clip.id, "time": 2.0, "kind": "chapter", "text": "Landing" });
+    app.invoke("add_edit_mark", own).unwrap();
+    app.invoke("add_mark", json!({ "vodId": vod, "time": 12.0, "kind": "chapter", "text": "Landing" })).unwrap();
+    assert_eq!(undo(&app, edit_view(clip.id)).as_deref(), Some("Chapter added"));
+    assert_eq!(app.invoke("edit_marks", json!({ "id": clip.id })), Ok(json!([])));
+    assert_eq!(marks(&app, vod), [12.0], "the VOD's own");
+    app.made(clip.id);
+}
+
 /// A later change no undo can take back any more (an import forgets the
 /// VOD's history) doesn't hold up the steps before it for good: the undo
 /// goes through, and its redo brings that change back too (history.rs, its

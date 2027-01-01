@@ -69,6 +69,7 @@
   import { povLibrary } from "./castLink.svelte";
   import StreamerCard from "./StreamerCard.svelte";
   import type { PaneRow } from "./annotationRows";
+  import { NO_PANE, paneNow, paneSet } from "./pane";
 
   // The website's VOD pages open straight onto their one VOD, without the
   // library (`library`), with their review controls in the chapters and
@@ -705,27 +706,17 @@
   let body = $state<HTMLElement>();
 
   // The open VOD's chapters and highlights (or the open edit's), when it has
-  // any shown, in a column of their own on the window's right, full height
+  // any shown (or removed, to put back), in a column of their own on the window's right, full height
   // and scrolling on its own, the library's mirror; on a window too narrow
   // for three columns, the transcript's heading switches between the
   // transcript and them, the one open remembered.
   const paneDoc = $derived<Doc | null>(
     showResults ? null : editOpen ? view : selected ? { kind: "vod", id: selected.id } : null,
   );
+  const paneMarks = $derived([...cuts.shown, ...cuts.removedShown]);
   const paneKinds = $derived({
-    chapters: cuts.shown.some((m) => m.kind === "chapter"),
-    highlights: cuts.shown.some((m) => m.kind === "highlight"),
-  });
-  // While another VOD's marks are read (a few ms), whether there's a pane
-  // stays as it was: it dropped out until they came, and the centre was laid
-  // out twice, wide and then narrow again.
-  // (The marks open are the last VOD's until its player opens the next.)
-  let paneWas = false;
-  const paneShown = $derived.by(() => {
-    if (!paneDoc) return false;
-    const coming = paneDoc.kind === "edit" || playing?.vodId === paneDoc.id;
-    if (cuts.isOf(paneDoc) ? !cuts.read : coming) return paneWas;
-    return (paneWas = cuts.isOf(paneDoc) && (paneKinds.chapters || paneKinds.highlights));
+    chapters: paneMarks.some((m) => m.kind === "chapter"),
+    highlights: paneMarks.some((m) => m.kind === "highlight"),
   });
   const paneName = $derived(
     paneKinds.chapters && paneKinds.highlights
@@ -754,10 +745,6 @@
     if (libraryHidden) pickedRows.clear();
     save(LIBRARY, libraryHidden ? "hidden" : "shown");
   }
-  function togglePane() {
-    paneHidden = !paneHidden;
-    save(PANE, paneHidden ? "hidden" : "shown");
-  }
   // A column of its own once the window has the room for three with a
   // centre wide enough to read: 1440 px with the library, 1000 px without
   // it (hidden, or the website's VOD page). Half of a 2560 px screen (1280
@@ -768,8 +755,48 @@
   // hidden or not, with no edge, as there's no column to hide.
   const columnFrom = $derived(libraryShown ? 1440 : 1000);
   let appWidth = $state(0);
-  const roomForColumn = $derived(paneShown && appWidth >= columnFrom);
-  const column = $derived(roomForColumn && !paneHidden);
+  // Too narrow for the column, a VOD's or an edit's transcript heading has
+  // the switch between the transcript and the pane, greyed while the pane
+  // has nothing to show (so the switch stays where it is as marks come and
+  // go); the pane takes the transcript's place only while it has something.
+  // (Before the window's width is known, neither.)
+  const tabbed = $derived(paneDoc !== null && appWidth > 0 && appWidth < columnFrom);
+  const TAB = "vodscribe.paneTab";
+  let tab = $state<"transcript" | "annotations">(load(TAB) === "annotations" ? "annotations" : "transcript");
+  // Whether there's a pane, and whether it's open, as a column or as the tab.
+  // (The marks open are the last VOD's until its player opens the next.)
+  let paneWas = NO_PANE;
+  // Counts the user's opening and closing it, which `paneWas` has.
+  let paneSets = $state(0);
+  const pane = $derived.by(() => {
+    void paneSets;
+    const mine = cuts.isOf(paneDoc);
+    const coming = paneDoc?.kind === "edit" || playing?.vodId === paneDoc?.id;
+    return (paneWas = paneNow(paneWas, {
+      doc: paneDoc && docKey(paneDoc),
+      reading: mine ? !cuts.read : coming,
+      marks: mine && cuts.shown.some((m) => m.kind !== "cut"),
+      removed: mine && cuts.removedShown.length > 0,
+      hidden: tabbed ? tab === "transcript" : paneHidden,
+    }));
+  });
+  /** Opens or closes the pane; remembered, unless it has only what's removed to put back. */
+  function setPane(open: boolean) {
+    const forGood = !pane.onlyRemoved;
+    paneWas = paneSet(pane, open);
+    paneSets++;
+    if (!forGood) return;
+    if (tabbed) {
+      tab = open ? "annotations" : "transcript";
+      save(TAB, tab);
+    } else {
+      paneHidden = !open;
+      save(PANE, paneHidden ? "hidden" : "shown");
+    }
+  }
+  const togglePane = () => setPane(!pane.open);
+  const roomForColumn = $derived(pane.shown && appWidth >= columnFrom);
+  const column = $derived(roomForColumn && pane.open);
   // The grid's columns: each side column's edge (EdgeStrip.svelte) is one of
   // its own, which stays at the window's edge while the column is hidden.
   const columns = $derived(
@@ -834,19 +861,7 @@
   );
   // The player alone in the column: swappable, and swapped to the player.
   const alone = $derived(swappable && !shortMode.pane);
-  const TAB = "vodscribe.paneTab";
-  let tab = $state<"transcript" | "annotations">(load(TAB) === "annotations" ? "annotations" : "transcript");
-  function openTab(to: "transcript" | "annotations") {
-    tab = to;
-    save(TAB, to);
-  }
-  // Too narrow for the column, a VOD's or an edit's transcript heading has
-  // the switch between the transcript and the pane, greyed while the pane
-  // has nothing to show (so the switch stays where it is as marks come and
-  // go); the pane takes the transcript's place only while it has something.
-  // (Before the window's width is known, neither.)
-  const tabbed = $derived(paneDoc !== null && appWidth > 0 && appWidth < columnFrom);
-  const inTab = $derived(tabbed && paneShown && tab === "annotations");
+  const inTab = $derived(tabbed && pane.open);
   // Once the pane has been the open tab for a VOD (or the pointer rests on
   // its segment), it stays laid out, hidden, while the transcript is: the
   // switch shows one and hides the other, as the transcript is kept; made
@@ -856,14 +871,14 @@
   $effect(() => {
     if (inTab) paneKeptFor = paneKey;
   });
-  const tabPane = $derived(tabbed && paneShown && (inTab || (paneKey !== null && paneKeptFor === paneKey)));
+  const tabPane = $derived(tabbed && pane.shown && (inTab || (paneKey !== null && paneKeptFor === paneKey)));
   const paneTabs = $derived<PaneTabs | null>(
     tabbed
       ? {
           open: inTab ? "annotations" : "transcript",
           label: paneLabel,
-          enabled: paneShown,
-          onopen: openTab,
+          enabled: pane.shown,
+          onopen: (to) => setPane(to === "annotations"),
           onnear: () => (paneKeptFor = paneKey),
         }
       : null,

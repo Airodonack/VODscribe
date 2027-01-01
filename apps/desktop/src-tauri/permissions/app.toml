@@ -67,6 +67,8 @@ permissions = [
   "allow-edit-captions",
   "allow-edit-lines",
   "allow-edit-marks",
+  "allow-removed-marks",
+  "allow-put-back-marks",
   "allow-add-edit-mark",
   "allow-edit-clips",
   "allow-add-edit-clip",

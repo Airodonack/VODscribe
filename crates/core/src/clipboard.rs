@@ -99,7 +99,7 @@ impl Db {
         };
         // A highlight goes in a timeline as a clip's pill does: a band named for it.
         let kind = if matches!(item, Put::Highlight { .. }) { CopiedKind::Clip } else { CopiedKind::Stretch };
-        Ok(Copied { kind, state: EditState { title, items, marks } })
+        Ok(Copied { kind, state: EditState { title, items, marks, removed: Vec::new() } })
     }
 
     /// VOD `vod_id`'s chapters and highlights from `start` to `end`, each
@@ -154,8 +154,10 @@ impl Db {
             }
         }
         let vods: Vec<i64> = items.iter().filter_map(|i| i.vod_id).collect();
-        let marks = state.marks.iter().filter(|m| vods.contains(&m.vod_id)).cloned().collect();
-        Ok((EditState { title: state.title.clone(), items, marks }, dropped))
+        let of_those =
+            |marks: &[MarkAt]| -> Vec<MarkAt> { marks.iter().filter(|m| vods.contains(&m.vod_id)).cloned().collect() };
+        let (marks, removed) = (of_those(&state.marks), of_those(&state.removed));
+        Ok((EditState { title: state.title.clone(), items, marks, removed }, dropped))
     }
 
     /// The VOD whose own clip bar clip `id` is, or whose bar the snippet

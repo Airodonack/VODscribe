@@ -55,6 +55,12 @@ let held = null;
 /** Whether the app refuses the cuts asked for, and how many marks it has made. */
 let failing = false;
 let made = 0;
+/** What's removed from the edit, as the app keeps it.
+ *  @type {{ id: number, kind: string, start: number, text: string }[]} */
+let removed = [];
+/** The edit's marks, as the app keeps them.
+ *  @type {{ id: number, kind: string, start: number, text: string }[]} */
+let marks = [];
 /** @type {(id: number, start: number, kind: string) => Promise<unknown>} */
 const addMark = (id, start, kind) =>
   failing
@@ -65,12 +71,15 @@ const fake = {
   setStarts: () => {},
   api: {
     listMarks: async () => [],
-    editMarks: async () => [],
+    editMarks: async () => marks,
+    removedMarks: async () => removed,
+    putBackMarks: async () => void (removed = []),
     addEditMark: addMark,
     addMark,
     /** @param {number} _id @param {number} start */
     moveMark: async (_id, start) => void sent.push(["move", start]),
-    deleteMark: async () => {},
+    /** @param {number} id */
+    deleteMark: async (id) => void removed.push({ id, kind: "chapter", start: 1, text: "Intro" }),
     /** @param {number} id @param {string | null} text */
     setMarkText: async (id, text) => void written.push([id, text]),
     /** @param {number} id */
@@ -886,7 +895,9 @@ test("a cut put back while its removal is still on its way is there in the end",
 
 test("a cut put where another was moved from, the move still on its way, is one of its own", () =>
   playedTwice(async () => {
-    /** @type {any} */ (globalThis).fake.api.moveMark = () => new Promise(() => {});
+    /** @type {(done?: unknown) => void} */
+    let moved = () => {};
+    /** @type {any} */ (globalThis).fake.api.moveMark = () => new Promise((done) => (moved = done));
     await cuts.toggle(5, 30);
     cuts.move(cuts.list[0].id, 8);
     await cuts.toggle(5, 30);
@@ -894,4 +905,82 @@ test("a cut put where another was moved from, the move still on its way, is one 
       cuts.list.map((m) => m.start),
       [5, 8],
     );
+    // (Marks are read again only once those sent are saved.)
+    moved();
+    await settle();
   }));
+
+/** cuts.svelte.ts `removed`: "The chapters and highlights of an edit's VODs removed from it, that `putBack` puts back; none for a VOD." */
+test("a chapter removed from an edit is listed to put back, and a VOD's isn't", async () => {
+  removed = [];
+  await fresh("edit");
+  cuts.remove(7);
+  await settle();
+  assert.deepEqual(
+    cuts.removed.map((m) => m.id),
+    [7],
+  );
+  cuts.putBack();
+  await settle();
+  assert.deepEqual(cuts.removed, []);
+  assert.deepEqual(removed, [], "the app wasn't asked to put it back");
+  cuts.remove(8);
+  await settle();
+  await fresh("vod");
+  assert.deepEqual(cuts.removed, []);
+  cuts.remove(9);
+  await settle();
+  assert.deepEqual(cuts.removed, []);
+});
+
+/** cuts.svelte.ts `remove`: "there at once, so the pane doesn't go and come back"; `#reload`: "a mark goes from one to the other in one step on screen". */
+test("an edit's last chapter removed or put back is always in one of the two lists", async () => {
+  removed = [];
+  const intro = { id: 7, kind: "chapter", start: 1, text: "Intro" };
+  marks = [intro];
+  await fresh("edit");
+  /** @type {[number, number][]} */
+  const seen = [];
+  const look = () => seen.push([cuts.all.length, cuts.removed.length]);
+  marks = [];
+  cuts.remove(7);
+  look();
+  await settle();
+  look();
+  marks = [intro];
+  cuts.putBack();
+  look();
+  await settle();
+  look();
+  // Undo of it: the app has the chapter removed again.
+  marks = [];
+  removed = [intro];
+  cuts.reload(/** @type {any} */ (cuts.doc));
+  look();
+  await settle();
+  look();
+  assert.deepEqual(seen, [
+    [0, 1],
+    [0, 1],
+    [1, 0],
+    [1, 0],
+    [1, 0],
+    [0, 1],
+  ]);
+  removed = [];
+});
+
+/** cuts.svelte.ts `removedShown`: "Those of them the Marks toggles show". */
+test("what's removed is said only of the marks the toggles show", async () => {
+  marks = [];
+  removed = [{ id: 7, kind: "chapter", start: 1, text: "Intro" }];
+  await fresh("edit");
+  assert.equal(cuts.removedShown.length, 1);
+  // (The toggles faked aren't state: what follows them is read again.)
+  cuts.setSources({ user: false });
+  await fresh("edit");
+  assert.equal(cuts.removed.length, 1);
+  assert.equal(cuts.removedShown.length, 0);
+  cuts.setSources({ user: true });
+  removed = [];
+});

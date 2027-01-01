@@ -29,7 +29,7 @@ fn piece(parent: Option<usize>, vod: i64, start: f64, end: Option<f64>) -> ItemS
 }
 
 fn copy(kind: CopiedKind, items: Vec<ItemState>) -> Copied {
-    Copied { kind, state: EditState { title: "c".into(), items, marks: Vec::new() } }
+    Copied { kind, state: EditState { title: "c".into(), items, marks: Vec::new(), removed: Vec::new() } }
 }
 
 /// What the page is told of a copy: its pieces (its groups aren't), the

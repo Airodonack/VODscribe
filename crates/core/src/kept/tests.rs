@@ -484,3 +484,92 @@ fn a_kept_stretchs_row_says_what_it_is_of() {
         assert_eq!(kept_of(unsaid), None, "{unsaid}");
     }
 }
+
+/// A library with VOD "x", its chapters at 12 s (Intro) and 15 s (Raid), and
+/// an edit of 10-20 s of it with Intro removed: the library, the VOD's id and
+/// the edit's.
+fn with_a_chapter_removed() -> (Db, i64, i64) {
+    let (db, vod, _) = an_edit(&[]);
+    db.add_mark(vod, "chapter", 12.0, Some("Intro")).unwrap();
+    db.add_mark(vod, "chapter", 15.0, Some("Raid")).unwrap();
+    let edit = db.add_edit("f").unwrap().id;
+    db.add_piece(edit, vod, (10.0, 20.0), "p", None).unwrap();
+    db.delete_mark(named(&db, edit, "Intro")).unwrap();
+    (db, vod, edit)
+}
+
+/// The mark of clip `id` whose text is `text`.
+fn named(db: &Db, id: i64, text: &str) -> i64 {
+    db.clip_marks(id).unwrap().into_iter().find(|(_, m)| m.text.as_deref() == Some(text)).unwrap().0
+}
+
+/// Clip `id`'s chapters on its timeline, and those removed from it: each
+/// one's start and name.
+fn chapters(db: &Db, id: i64) -> [Vec<(f64, String)>; 2] {
+    let marks = place_marks(&db.edit_pieces(id).unwrap(), &db.clip_marks(id).unwrap());
+    [marks, db.removed_marks(id).unwrap()].map(|m| m.into_iter().map(|m| (m.start, m.text.unwrap())).collect())
+}
+
+/// A chapter removed from an edit stays removed once its VOD is removed with
+/// its video: it doesn't come with a copy from before, and is put back where
+/// it was (sources.rs `realize_piece`: "so do those removed from the clip
+/// that would show in it").
+#[test]
+fn a_chapter_removed_from_an_edit_stays_so_when_its_vod_is_removed_with_its_video() {
+    let (db, vod, edit) = with_a_chapter_removed();
+    let copy = db.copy_of(&Put::Range { vod_id: vod, start: 10.0, end: 20.0, title: None }).unwrap();
+    remove(&db, vod);
+    let (raid, intro) = ((5.0, "Raid".to_string()), (2.0, "Intro".to_string()));
+    assert_eq!(chapters(&db, edit), [vec![raid.clone()], vec![intro.clone()]]);
+    db.paste(Paste::Timeline { clip: edit, at: 10.0 }, &[copy]).unwrap();
+    assert_eq!(chapters(&db, edit), [vec![raid.clone()], vec![intro.clone()]], "after a paste");
+    db.put_back_removed(edit).unwrap();
+    assert_eq!(chapters(&db, edit), [vec![intro, raid], vec![]]);
+}
+
+/// Undo back to before the VOD was removed with its video keeps what was
+/// removed from the edit, on the stretch kept (`with_kept`: "Its marks, and
+/// those removed from it, go with the pieces they show in").
+#[test]
+fn undo_after_the_removal_keeps_what_was_removed_from_the_edit() {
+    let (db, vod, edit) = with_a_chapter_removed();
+    let state = db.edit_state(edit).unwrap().unwrap();
+    let before = chapters(&db, edit);
+    remove(&db, vod);
+    db.put_back_removed(edit).unwrap();
+    db.restore_edit(edit, &state).unwrap();
+    assert_eq!(chapters(&db, edit), before);
+}
+
+/// A clip is told for what it was before the removal with what's removed from
+/// it too, and with its copies an older version made (`before_kept`: "so what
+/// it was can be told from what it is"; db.rs `COPY_OF`).
+#[test]
+fn a_clip_with_a_chapter_removed_is_told_for_what_it_was() {
+    let (db, vod, edit) = with_a_chapter_removed();
+    db.conn.execute("UPDATE marks SET imported_as = NULL WHERE clip_id = ?1", [edit]).unwrap();
+    let before = db.edit_state(edit).unwrap().unwrap();
+    remove(&db, vod);
+    let now = db.edit_state(edit).unwrap().unwrap();
+    assert_eq!(now.removed.len(), 1);
+    assert_ne!(now.removed, before.removed, "not on the stretch kept");
+    let told = db.before_kept(&now).unwrap();
+    assert_eq!((told.marks, told.removed), (before.marks, before.removed));
+}
+
+/// A chapter of a VOD removed with its video is one chapter on whichever
+/// stretches of it are kept: an edit has it once, and moved from one to
+/// another it's still that one (kept.rs `Db::mark_of`: "one on two stretches
+/// of a VOD is the same").
+#[test]
+fn a_chapter_on_two_stretches_kept_of_a_vod_is_one() {
+    let (db, vod, edit) = with_a_chapter_removed();
+    let other = db.add_edit("g").unwrap().id;
+    db.add_piece(other, vod, (10.0, 20.0), "p", None).unwrap();
+    db.add_piece(edit, vod, (40.0, 50.0), "p", None).unwrap();
+    remove(&db, vod);
+    let far = db.edit_pieces(edit).unwrap()[1].vod_id;
+    db.move_mark_to(named(&db, edit, "Raid"), far, 3.0).unwrap();
+    db.add_group(edit, other, None).unwrap();
+    assert_eq!(chapters(&db, edit), [vec![(13.0, "Raid".to_string())], vec![(2.0, "Intro".to_string())]]);
+}

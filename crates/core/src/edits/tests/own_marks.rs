@@ -213,3 +213,189 @@ fn a_clip_put_in_again_before_later_footage_brings_its_new_name() {
     db.add_group(edit, clip, Some(0)).unwrap();
     assert_eq!(shown(&db, edit), said(&[(2.0, "Cold open")]));
 }
+
+/// Clip `id`'s chapters and highlights removed from it, where they would show.
+fn removed(db: &Db, id: i64) -> Vec<(f64, String)> {
+    db.removed_marks(id).unwrap().into_iter().map(|m| (m.start, m.text.unwrap_or_default())).collect()
+}
+
+/// A VOD's chapter removed from an edit is removed there only, from its file
+/// too, and stays out when its part of the VOD is put in again (db.rs
+/// `Db::delete_mark`: "the VOD's stays as it was, and doesn't come again with
+/// more of its footage").
+#[test]
+fn a_chapter_removed_from_an_edit_stays_out_of_it() {
+    let (db, vod, edit) = with_marks();
+    db.delete_mark(mark(&db, edit, "Intro")).unwrap();
+    db.delete_mark(mark(&db, edit, "Wow")).unwrap();
+    let left = said(&[(5.0, "Raid")]);
+    assert_eq!(shown(&db, edit), left);
+    db.add_piece(edit, vod, (10.0, 20.0), "again", None).unwrap();
+    let clip = db.add_clip(vod, 10.0, 20.0, "c", true).unwrap().id;
+    db.add_group(edit, clip, None).unwrap();
+    let copy = db.copy_of(&Put::Range { vod_id: vod, start: 10.0, end: 20.0, title: None }).unwrap();
+    db.paste(crate::clipboard::Paste::Timeline { clip: edit, at: 0.0 }, &[copy]).unwrap();
+    assert_eq!(shown(&db, edit), left);
+    assert_eq!(db.file_chapters(edit, &db.edit_pieces(edit).unwrap()).unwrap(), left);
+    let all = said(&[(12.0, "Intro"), (15.0, "Raid"), (18.0, "Wow")]);
+    assert_eq!(on_vod(&db, vod), all, "the VOD's as they were");
+    assert_eq!(shown(&db, clip), said(&[(2.0, "Intro"), (5.0, "Raid"), (8.0, "Wow")]), "another clip's too");
+}
+
+/// A highlight removed from an edit and put in it by itself is there again,
+/// with none of it left to put back; a chapter and a highlight removed from
+/// the same stretch stay removed (edits.rs `Db::add_stretch_group`: "The one
+/// that begins the stretch comes though it was removed").
+#[test]
+fn a_highlight_put_in_by_itself_brings_back_no_other_mark() {
+    let (db, vod, edit) = with_marks();
+    db.add_mark(vod, "chapter", 18.0, Some("Prize")).unwrap();
+    db.add_mark(vod, "highlight", 19.0, Some("Again")).unwrap();
+    db.add_piece(edit, vod, (18.0, 20.0), "b", None).unwrap();
+    for text in ["Wow", "Prize", "Again"] {
+        db.delete_mark(mark(&db, edit, text)).unwrap();
+    }
+    let left = said(&[(2.0, "Intro"), (5.0, "Raid")]);
+    assert_eq!(shown(&db, edit), left);
+    db.add_stretch_group(edit, vod, (18.0, 20.0), "Wow", None).unwrap();
+    assert_eq!(shown(&db, edit), [left, said(&[(8.0, "Wow")])].concat());
+    assert_eq!(removed(&db, edit), said(&[(8.0, "Prize"), (9.0, "Again")]));
+}
+
+/// What's removed is put back as it was in the edit, its new name kept, and
+/// is then one of its marks again (edits.rs `Db::put_back_removed`: "as they
+/// were"); only what would show there is (`Db::removed_marks`).
+#[test]
+fn removed_chapters_are_put_back_as_they_were() {
+    let (db, vod, edit) = with_marks();
+    db.add_mark(vod, "highlight", 50.0, Some("Far")).unwrap();
+    db.add_piece(edit, vod, (45.0, 55.0), "b", None).unwrap();
+    db.set_mark_text(mark(&db, edit, "Intro"), Some("Cold open")).unwrap();
+    db.delete_mark(mark(&db, edit, "Cold open")).unwrap();
+    db.delete_mark(mark(&db, edit, "Far")).unwrap();
+    assert_eq!(removed(&db, edit), said(&[(2.0, "Cold open"), (15.0, "Far")]));
+    // The piece the highlight is in goes: there's nowhere to put it back.
+    db.remove_piece(db.piece_rows(edit).unwrap()[1].id).unwrap();
+    assert_eq!(removed(&db, edit), said(&[(2.0, "Cold open")]));
+    db.put_back_removed(edit).unwrap();
+    assert_eq!(shown(&db, edit), said(&[(2.0, "Cold open"), (5.0, "Raid"), (8.0, "Wow")]));
+    assert!(removed(&db, edit).is_empty());
+    // The highlight still is, once its part is there again.
+    db.add_piece(edit, vod, (45.0, 55.0), "b", None).unwrap();
+    assert_eq!(removed(&db, edit), said(&[(15.0, "Far")]));
+}
+
+/// A chapter removed whose footage is then trimmed off isn't there to put
+/// back while the VOD's next one runs where its piece begins; that one
+/// removed too, it is (edits.rs `among`: "a chapter shows only as far as the
+/// next one").
+#[test]
+fn a_removed_chapter_is_to_put_back_only_where_it_would_show() {
+    let (db, _, edit) = with_marks();
+    db.delete_mark(mark(&db, edit, "Intro")).unwrap();
+    let piece = db.piece_rows(edit).unwrap()[0].id;
+    db.set_piece_range(piece, 16.0, 20.0).unwrap();
+    assert!(removed(&db, edit).is_empty());
+    db.delete_mark(mark(&db, edit, "Raid")).unwrap();
+    assert_eq!(removed(&db, edit), said(&[(0.0, "Raid")]));
+}
+
+/// A mark made in the edit, a cut, and a VOD's own chapter are deleted and
+/// not kept as removed: none is a copy of one of a VOD's (db.rs
+/// `Db::delete_mark`: "a copy of one of the VOD's chapters or highlights").
+#[test]
+fn a_mark_that_is_no_copy_is_only_deleted() {
+    let (db, vod, edit) = with_marks();
+    for kind in ["chapter", "cut"] {
+        let own = db.add_clip_mark(edit, vod, kind, 13.0, Some("own")).unwrap();
+        db.delete_mark(own).unwrap();
+    }
+    assert!(removed(&db, edit).is_empty());
+    let on_vod = db.marks(vod).unwrap()[0].id;
+    db.delete_mark(on_vod).unwrap();
+    let kept: i64 = db.conn.query_row("SELECT count(*) FROM removed_marks", [], |r| r.get(0)).unwrap();
+    assert_eq!(kept, 0);
+}
+
+/// Undo and redo of a removal put the edit's marks, and what's removed from
+/// it, back together (edits.rs `EditState::removed`).
+#[test]
+fn undo_of_a_removal_lets_the_chapter_come_again() {
+    let (db, _, edit) = with_marks();
+    let before = db.edit_state(edit).unwrap().unwrap();
+    db.delete_mark(mark(&db, edit, "Intro")).unwrap();
+    let after = db.edit_state(edit).unwrap().unwrap();
+    db.restore_edit(edit, &before).unwrap();
+    assert!(removed(&db, edit).is_empty());
+    assert_eq!(db.edit_state(edit).unwrap().unwrap(), before);
+    db.restore_edit(edit, &after).unwrap();
+    assert_eq!(removed(&db, edit), said(&[(2.0, "Intro")]));
+    assert_eq!(db.edit_state(edit).unwrap().unwrap(), after);
+}
+
+/// A clip copied whole keeps what was removed from it; put in an edit as a
+/// group it doesn't bring those chapters, and the edit may still get them
+/// with the VOD's own footage (clipboard.rs `Db::copy_of`: "a clip whole";
+/// edits.rs `Db::add_group`: "that show in it").
+#[test]
+fn a_copied_clip_keeps_what_was_removed_from_it() {
+    let (db, vod, edit) = with_marks();
+    let clip = db.add_clip(vod, 10.0, 20.0, "c", true).unwrap().id;
+    db.delete_mark(mark(&db, clip, "Intro")).unwrap();
+    let copy = db.copy_of(&Put::Clip { id: clip }).unwrap();
+    let onto = crate::clipboard::Paste::Bar { bar: edit, after: None };
+    let pasted = db.paste(onto, &[copy]).unwrap().clips[0].0;
+    assert_eq!(removed(&db, pasted), said(&[(2.0, "Intro")]));
+    let other = db.add_edit("f").unwrap().id;
+    db.add_group(other, clip, None).unwrap();
+    assert_eq!(shown(&db, other), said(&[(5.0, "Raid"), (8.0, "Wow")]));
+    assert!(removed(&db, other).is_empty());
+    db.add_piece(other, vod, (10.0, 20.0), "a", None).unwrap();
+    assert!(shown(&db, other).iter().any(|(_, text)| text == "Intro"));
+}
+
+/// The same of one an older version copied and removed since: it stays out
+/// (db.rs `Db::delete_mark`: "a copy of one of the VOD's chapters or
+/// highlights").
+#[test]
+fn a_copy_from_before_removed_stays_out() {
+    let (db, vod, edit) = with_marks();
+    as_copied_before(&db, edit);
+    db.move_mark_to(mark(&db, edit, "Raid"), vod, 16.0).unwrap();
+    db.delete_mark(mark(&db, edit, "Intro")).unwrap();
+    db.add_piece(edit, vod, (10.0, 20.0), "again", None).unwrap();
+    assert_eq!(shown(&db, edit), said(&[(6.0, "Raid"), (8.0, "Wow")]));
+    assert_eq!(removed(&db, edit), said(&[(2.0, "Intro")]));
+}
+
+/// A removed chapter the edit has again, brought by an older version, isn't
+/// listed as removed nor put back beside it; removed once more, it's kept
+/// once (edits.rs `Db::removed_marks`: "Not one the clip has again").
+#[test]
+fn put_back_brings_none_the_edit_has() {
+    let (db, vod, edit) = with_marks();
+    db.delete_mark(mark(&db, edit, "Intro")).unwrap();
+    // As 0.7.3 copies it.
+    db.insert_mark(edit, vod, "chapter", Flicks::from_seconds(12.0), Some("Intro")).unwrap();
+    let all = said(&[(2.0, "Intro"), (5.0, "Raid"), (8.0, "Wow")]);
+    assert!(removed(&db, edit).is_empty());
+    db.put_back_removed(edit).unwrap();
+    assert_eq!(shown(&db, edit), all);
+    db.delete_mark(mark(&db, edit, "Intro")).unwrap();
+    assert_eq!(removed(&db, edit), said(&[(2.0, "Intro")]));
+    db.put_back_removed(edit).unwrap();
+    assert_eq!(shown(&db, edit), all);
+}
+
+/// A mark just made and cancelled leaves nothing removed, though the VOD has
+/// one at its moment (db.rs `Db::cancel_mark`: "it's a copy of none, wherever
+/// it was put").
+#[test]
+fn a_mark_cancelled_is_not_kept_as_removed() {
+    let (db, vod, edit) = with_marks();
+    db.add_mark(vod, "chapter", 13.0, Some("Later")).unwrap();
+    let own = db.add_clip_mark(edit, vod, "chapter", 13.0, None).unwrap();
+    db.cancel_mark(own).unwrap();
+    assert!(removed(&db, edit).is_empty());
+    assert_eq!(shown(&db, edit).len(), 3);
+}

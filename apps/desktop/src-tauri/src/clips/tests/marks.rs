@@ -690,3 +690,35 @@ fn a_chapter_canceled_in_a_rendered_edit_shows_on_its_row_at_once() {
     cancel(add());
     assert!(shown_as_rendered(&app, edit), "as before it was added");
 }
+
+/// A VOD's chapter deleted in an edit is listed as removed from it and put
+/// back by one step, which undo takes back (app clips.rs `removed_marks`,
+/// `put_back_marks`: "as one step"). The VOD's own stays throughout.
+#[test]
+fn a_chapter_removed_from_an_edit_is_put_back_as_one_step() {
+    let app = TestApp::new();
+    let vod = app.add_video_file("Day 3.mp4", 60.0).id;
+    app.add_mark(vod, 5.0, Some("chapter"), Some("Intro")).unwrap();
+    app.add_mark(vod, 8.0, Some("highlight"), Some("Wow")).unwrap();
+    let edit = app.edit_of(&[(vod, 0.0, 30.0)]);
+    let both = app.edit_marks(edit);
+    let removed = |app: &TestApp| -> Vec<Seen> {
+        let marks = app.invoke("removed_marks", json!({ "id": edit })).unwrap();
+        marks.as_array().unwrap().iter().map(seen).collect()
+    };
+    assert_eq!((both.len(), removed(&app).len()), (2, 0));
+    let ids: Vec<i64> = app.db().clip_marks(edit).unwrap().into_iter().map(|(id, _)| id).collect();
+    for id in ids {
+        app.invoke("delete_mark", json!({ "id": id })).unwrap();
+    }
+    assert_eq!((app.edit_marks(edit), removed(&app)), (Vec::new(), both.clone()));
+    let steps = app.steps(history::Doc::Edit(edit));
+    app.invoke("put_back_marks", json!({ "id": edit })).unwrap();
+    assert_eq!((app.edit_marks(edit), removed(&app)), (both.clone(), Vec::new()));
+    assert_eq!(app.steps(history::Doc::Edit(edit)), steps + 1);
+    let edits = app.invoke("list_edits", json!({})).unwrap();
+    assert_eq!(app.heard("edit").last(), edits.as_array().unwrap().first(), "the page wasn't told of the change");
+    assert_eq!(app.undo(edit_doc(edit)).as_deref(), Some("Marks put back"));
+    assert_eq!((app.edit_marks(edit), removed(&app)), (Vec::new(), both));
+    assert_eq!(app.marks(vod).len(), 2);
+}

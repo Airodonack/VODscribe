@@ -11,6 +11,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
 - The library scrolls while you drag. Hold clips, stretches or VODs near its top or bottom to reach another edit.
 - Search finds words said apart. Typing `eagle landed` finds "the eagle has landed" too, below the exact matches, and quotes still find only the phrase.
 - Everyday phrases are found faster. This is for a big library, and words as common as "you know what".
+- Removed chapters stay out of edits. A chapter or highlight taken out of an edit doesn't return with more of its video, and Put back, under the list, returns it.
 - Remove says what stays and goes. Of a file you added, its second button now says it deletes the transcript, as the file always stays.
 - Fixes:
   - A VOD you add is selected. It opened, but Ctrl+click (⌘-click) on others could leave it out of what Remove takes.
