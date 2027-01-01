@@ -182,6 +182,7 @@ const fake = {
     find: () => undefined,
     /** What's asked for and not answered yet. @type {() => Promise<unknown> | null} */
     coming: () => null,
+    failed: () => false,
     /** @param {number} start @param {number} end @param {boolean} shown */
     make: async (start, end, shown) => {
       // The note before a site's first download, if the test asks for it.
@@ -677,6 +678,34 @@ test("refused to Resolve while still being made, then switched to MOV: made agai
   } finally {
     fake.clips.ready = ready;
   }
+});
+
+// dragout.ts `remade`: "null if it can't be, which is said". A piece of an edit's clip: its VOD isn't the one shown.
+test("a clip refused to Resolve that can't be made again as MOV says so", async () => {
+  await inEditFour(async () => {
+    const { vodId } = fake.clips;
+    const { setClipRange } = fake.api;
+    fake.clips.vodId = 0;
+    Object.assign(fake.api, {
+      addPieceClip: async () => ({ id: 9, start: 0, end: 5, status: "ready", file_path: "/9.mp4" }),
+      setClipRange: () => Promise.reject("That clip is gone."),
+    });
+    try {
+      const done = carried(5);
+      move(120, 120);
+      move(0, 300);
+      await tick();
+      fake.ended({ delivered: false, failed: null, finished_only: false, receiver: null, resolve: "refused" });
+      await done;
+      fake.settings.value.clip_format = "mov";
+      fake.remake?.();
+      await tick();
+      assert.equal(fake.clips.error, "That clip is gone.");
+    } finally {
+      fake.clips.vodId = vodId;
+      Object.assign(fake.api, { setClipRange, addPieceClip: async () => null });
+    }
+  });
 });
 
 // (The races review's case: a stretch carried out, its clip still being cut

@@ -16,6 +16,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Twitch starts once it fits. On a Mac, its player had to be told again after it had been too small to start.
   - Timeline thumbnails no longer stay missing. Quitting while they were being made could leave gaps for good.
   - Failed clips aren't hidden by others. With several stretches picked, C kept quiet about one that couldn't be made once the rest were.
+  - Dragging names a clip that failed. With one among those picked, nothing went out and nothing said why.
   - Dragging a stretch again keeps it. Picked up while another app was still getting its clip, or made a clip with C meanwhile, it could be lost.
   - Renamed clips keep their names. Dragged out or shown in its folder, one still went by its VOD's date, title and range.
   - Long silences no longer shift the sound. In a .ts file whose sound stops for over ten seconds, playback, clips and transcripts were off after it. Transcribe again puts old lines right.

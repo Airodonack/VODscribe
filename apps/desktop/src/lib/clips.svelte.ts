@@ -11,8 +11,11 @@ import { toast } from "./toasts.svelte";
 
 /** What a clip canceled from the list of jobs has for its error (src-tauri clips.rs). */
 const CANCELED = "Canceled";
-/** What's said when `clip` couldn't be made. */
-const notMade = (clip: Clip) => `Couldn't make the clip “${clip.title}”: ${clip.error ?? "unknown error"}`;
+/** What's said of `clip`, which couldn't be made. */
+const notMade = (clip: Clip) =>
+  clip.error === CANCELED
+    ? `The clip “${clip.title}” was canceled.`
+    : `Couldn't make the clip “${clip.title}”: ${clip.error ?? "unknown error"}`;
 
 class Clips {
   /** Whose clip bar this is: a VOD's or an edit's. */
@@ -368,14 +371,22 @@ class Clips {
     return shown ?? (await this.#listOf(doc).catch(() => [])).find((c) => c.id === id) ?? null;
   }
 
+  /** The first of `list` that couldn't be made, if one couldn't, is said: it has no file to hand over. */
+  failed(list: Clip[]): boolean {
+    const clip = list.find((c) => c.status === "error");
+    if (clip) this.error = notMade(clip);
+    return !!clip;
+  }
+
   /** Waits, while `still()`, for clip `id`'s file: the clip once made, else null.
-   *  A clip of a VOD other than the one shown (`vodId`) is asked for. */
+   *  A clip of a VOD other than the one shown (`vodId`) is asked for. One that
+   *  fails meanwhile is said, unless it was canceled: that's the user's doing. */
   async ready(id: number, still: () => boolean, vodId?: number): Promise<Clip | null> {
     for (;;) {
       let clip = this.list.find((c) => c.id === id);
       if (!clip && vodId !== undefined && vodId !== this.vodId)
         clip = (await api.listClips(vodId).catch(() => [])).find((c) => c.id === id);
-      if (clip?.status === "error") this.error = notMade(clip);
+      if (clip?.status === "error" && clip.error !== CANCELED) this.error = notMade(clip);
       if (!clip || clip.status === "error") return null;
       if (clip.status === "ready") return clip;
       if (!still()) return null;

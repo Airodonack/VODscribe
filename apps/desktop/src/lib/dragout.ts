@@ -386,7 +386,7 @@ export function madeAsWanted(
 
 /** Clip `clip` (of VOD `vodId`; with none, of the open edit's clip bar) to
  *  be as clips are made now (format, codec and quality: `madeAsWanted`): as
- *  it is, or being made again; null if it can't be. */
+ *  it is, or being made again; null if it can't be, which is said. */
 async function remade(clip: Clip, vodId?: number): Promise<Clip | null> {
   await settings.load();
   if (clip.status !== "ready" || madeAsWanted(clip, settings.value ?? { clip_format: "mp4" })) return clip;
@@ -401,7 +401,10 @@ async function remade(clip: Clip, vodId?: number): Promise<Clip | null> {
     await clips.move(clip.id, clip.start, clip.end);
     return { ...clip, status: "waiting", file_path: null };
   }
-  return api.setClipRange(clip.id, clip.start, clip.end).catch(() => null);
+  return api.setClipRange(clip.id, clip.start, clip.end).catch((e) => {
+    clips.error = String(e);
+    return null;
+  });
 }
 
 /** Clip `clip` (of VOD `vodId`, or the open edit's clip bar), carried in a
@@ -905,6 +908,8 @@ function carryWith(p: Payload): Promise<void> {
       const promised = beforeMade();
       try {
         made = await (ahead ?? heldOnceIn(files));
+        // One picked with others may have failed before (ClipStrip.svelte `canDrag`): none go, and that's said.
+        if (clips.failed(made)) return;
         const waits = !(await promised);
         const ready: Clip[] = [];
         for (const clip of made) {

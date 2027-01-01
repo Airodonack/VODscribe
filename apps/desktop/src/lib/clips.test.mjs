@@ -500,3 +500,46 @@ test("one of several that can't be made, or moved, stays said as the others go w
   await second;
   assert.equal(clips.error, "That clip is gone.");
 });
+
+/** Pills `list` of the clip bar shown, picked and carried together, as bulk.ts carries them. @param {object[]} list */
+const carriedPills = (list) =>
+  carrySet(
+    /** @type {any} */ ({
+      items: list.map((c) => ({ kind: "clip", id: /** @type {{ id: number }} */ (c).id })),
+      label: "",
+      stretches: [],
+      files: async () => list,
+      early: true,
+      from: { left: 0, top: 0, width: 10, height: 10 },
+      x: 100,
+      y: 100,
+    }),
+  );
+
+test("pills dragged out with one that failed or was canceled among them: none go, and it's said which", async () => {
+  const ready = { ...clip(35, "ready"), file_path: "/35.mp4" };
+  for (const [error, says] of [
+    ["No such video.", "Couldn't make the clip “Two”: No such video."],
+    ["Canceled", "The clip “Two” was canceled."],
+  ]) {
+    clips.error = null;
+    dragged.length = 0;
+    const done = carriedPills([ready, { ...clip(36, "error", "Two"), error }]);
+    send({ type: "pointermove", clientX: 0, clientY: 300, buttons: 1 });
+    await done;
+    assert.deepEqual([dragged, clips.error], [[], says]);
+  }
+});
+
+// clips.svelte.ts `ready`: "said, unless it was canceled: that's the user's doing".
+test("a clip canceled while a drag waits for it isn't said to have failed", async () => {
+  clips.open(12, false);
+  await settle();
+  answer("listClips", [{ ...clip(37, "error"), vod_id: 12, error: "Canceled" }]);
+  await settle();
+  assert.equal(await clips.ready(37, () => true), null);
+  assert.equal(clips.error, null);
+  heard.clip({ ...clip(37, "error"), vod_id: 12, error: "No such video." });
+  assert.equal(await clips.ready(37, () => true), null);
+  assert.equal(clips.error, "Couldn't make the clip “Clip”: No such video.");
+});
