@@ -35,6 +35,7 @@ What changed in each release, for people who use VODscribe. The entry for the ve
   - Renaming a clip keeps your place. After Enter or Escape, the keyboard's focus was on nothing.
   - Pasting a dragged-out clip can be undone. It went on the clip bar, but was said to be there already.
   - Dragging many clips out stays smooth. With the library busy, the window could freeze for seconds.
+  - Show in folder holds nothing up. On an exFAT drive, where it copies the clip, all else waited until that was done.
   - Copies cut short don't pile up. After a crash, one being made for Show in folder stayed on an exFAT drive for good.
   - Marking a clip doesn't restart it. A highlight or a cut added while it was being made began it again.
   - Lines cut in edits read right. In a language without spaces they gained some, and a line you had corrected went back to the old words.

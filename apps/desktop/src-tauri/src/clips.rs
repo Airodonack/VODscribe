@@ -74,6 +74,9 @@ pub(crate) struct Cutter {
     /// (`encoding_to_make`, or the file a pasted one is given a copy of),
     /// whatever Settings › Encoding says since. Taken before `copies`.
     making: Arc<Mutex<Option<Making>>>,
+    /// Held while a clip's (or an edit's) file is copied for Show in folder
+    /// (`shown`).
+    showing: Mutex<()>,
     /// Pictures of clips to make again (`picture_again`), a listing's at a
     /// time: each clip's id and its file.
     pictures: Jobs<Vec<(i64, String)>>,
@@ -101,6 +104,7 @@ impl Cutter {
             giving: Arc::default(),
             promised: Mutex::default(),
             making: Arc::default(),
+            showing: Mutex::default(),
             pictures: Jobs::new(),
             pictured: Mutex::default(),
         }
@@ -558,43 +562,23 @@ pub(crate) fn thumb_path(app: &AppHandle, id: i64) -> PathBuf {
     app.state::<AppState>().paths.clip_thumb(id)
 }
 
-/// Clip `id`'s file `file` as it's handed out (dragged to another app,
-/// shown in its folder): under `name`, the name a user knows it by
-/// (`drag_name`), beside the clip's own file
-/// (`Paths::clip_names`). A hard link, the same file under a second name,
-/// where the disk allows (no space taken); a copy where it doesn't; never a
-/// symbolic link, which would break when the clip's file is made again. One
-/// handed out before under that name is given again while it's still this
-/// file; once the clip is made again (a new file) or retitled, the old name
-/// stays as it was, for the editor whose project uses it, and the next hand
-/// out gets a name of its own. The clip's own file if none can be made: the
-/// caller notes which went (`hand_out`), as the clip's own file is then the
-/// other app's, never deleted.
-pub(crate) fn handed_out(paths: &vodscribe_core::Paths, id: i64, file: &Path, name: &str) -> PathBuf {
-    named(paths, id, file, name, true).unwrap_or_else(|e| {
-        eprintln!("clip {id}: handing out its file as {name}: {e}");
-        file.to_path_buf()
-    })
-}
-
-/// `handed_out`, but never a copy: where the disk takes no hard link, the
-/// clip's own file. For a drag, whose receiver asks on the main thread: a
-/// copy of the whole clip there froze the window till it was written.
-fn linked_out(paths: &vodscribe_core::Paths, id: i64, file: &Path, name: &str) -> PathBuf {
-    named(paths, id, file, name, false).unwrap_or_else(|e| {
-        eprintln!("clip {id}: handing out its file as {name}: {e}");
-        file.to_path_buf()
-    })
-}
-
-fn named(paths: &vodscribe_core::Paths, id: i64, file: &Path, name: &str, may_copy: bool) -> std::io::Result<PathBuf> {
-    let dir = paths.clip_names(id);
-    // A link there (a library from elsewhere may hold one) leads out of the
-    // clips folder: no name is written through it, as none is deleted
-    // (`delete_names`).
-    if std::fs::symlink_metadata(&dir).is_ok_and(|m| !m.is_dir()) {
-        return Err(std::io::Error::other(format!("{} isn't a folder", vodscribe_core::tools::shown(&dir))));
-    }
+/// Clip (or edit) `id`'s file `file` as it's handed out (dragged to another
+/// app, shown in its folder): under `name`, the name a user knows it by
+/// (`drag_name`), beside the clip's own file (`Paths::clip_names`), where
+/// `put` puts it (a hard link; or a copy, moved there). Never a symbolic
+/// link, which would break when the clip's file is made again. One handed out
+/// before under that name is given again while it's still this file; once the
+/// clip is made again (a new file) or retitled, the old name stays as it was,
+/// for the editor whose project uses it, and the next hand out gets a name of
+/// its own.
+pub(crate) fn handed_out(
+    paths: &vodscribe_core::Paths,
+    id: i64,
+    file: &Path,
+    name: &str,
+    put: impl Fn(&Path) -> std::io::Result<()>,
+) -> std::io::Result<PathBuf> {
+    let dir = names_folder(paths, id)?;
     let (stem, ext) = name.rsplit_once('.').unwrap_or((name, ""));
     let names = std::iter::once(name.to_string()).chain((2..).map(|n| format!("{stem} ({n}).{ext}")));
     for candidate in names {
@@ -606,24 +590,120 @@ fn named(paths: &vodscribe_core::Paths, id: i64, file: &Path, name: &str, may_co
             continue;
         }
         std::fs::create_dir_all(&dir)?;
-        if let Err(e) = hard_link(file, &at) {
-            if !may_copy {
-                // (The folder only if it's empty: made for this name alone.)
-                let _ = std::fs::remove_dir(&dir);
-                return Err(e);
-            }
-            // Copied under a name of its own first, so a copy cut short is
-            // never handed out; its time kept, so it's known as this file.
-            let part = dir.join(format!(".{}.part", at.file_name().unwrap_or_default().to_string_lossy()));
-            vodscribe_core::fresh::copy(file, &part)?;
-            if let Ok(modified) = std::fs::metadata(file).and_then(|m| m.modified()) {
-                std::fs::File::options().write(true).open(&part)?.set_modified(modified)?;
-            }
-            std::fs::rename(&part, &at)?;
+        if let Err(e) = put(&at) {
+            // (The folder only if it's empty: made for this name alone.)
+            let _ = std::fs::remove_dir(&dir);
+            return Err(e);
         }
         return Ok(at);
     }
     unreachable!("names never run out")
+}
+
+/// The folder of clip `id`'s names, there or not. A link there (a library
+/// from elsewhere may hold one) leads out of the clips folder: no name is
+/// written through it, as none is deleted (`delete_names`).
+fn names_folder(paths: &vodscribe_core::Paths, id: i64) -> std::io::Result<PathBuf> {
+    let dir = paths.clip_names(id);
+    if std::fs::symlink_metadata(&dir).is_ok_and(|m| !m.is_dir()) {
+        return Err(std::io::Error::other(format!("{} isn't a folder", vodscribe_core::tools::shown(&dir))));
+    }
+    Ok(dir)
+}
+
+/// Clip (or edit) `id`'s file `file` for a drag: under `name` (`handed_out`), a
+/// hard link, the same file under a second name, which takes no space. Where
+/// the disk takes none, the clip's own file, never a copy: the receiver asks
+/// on the main thread, and a copy of the whole clip there froze the window
+/// till it was written. The caller notes which went (`hand_out`), as the
+/// clip's own file is then the other app's, never deleted.
+pub(crate) fn linked_out(paths: &vodscribe_core::Paths, id: i64, file: &Path, name: &str) -> PathBuf {
+    handed_out(paths, id, file, name, |at| hard_link(file, at)).unwrap_or_else(|e| not_named(id, file, name, &e))
+}
+
+/// Clip `id`'s own file `file`, handed out as no `name` could be made for it.
+fn not_named(id: i64, file: &Path, name: &str, e: &std::io::Error) -> PathBuf {
+    eprintln!("clip {id}: handing out its file as {name}: {e}");
+    file.to_path_buf()
+}
+
+/// A copy of clip (or edit) `id`'s file `file`, to be given `name`, beside
+/// that name till it is (core clips.rs `delete_left` deletes one cut short by
+/// a crash): so one that isn't whole is never handed out. Its time is kept,
+/// so it's known as this file.
+fn copied_beside(paths: &vodscribe_core::Paths, id: i64, file: &Path, name: &str) -> std::io::Result<Part> {
+    let dir = names_folder(paths, id)?;
+    std::fs::create_dir_all(&dir)?;
+    // (Gone again if it fails: a part of it would keep a full disk full.)
+    let part = Part(dir.join(format!(".{name}.part")));
+    vodscribe_core::fresh::copy(file, &part.0)?;
+    #[cfg(test)]
+    crate::testkit::copied_to_show(&part.0);
+    if let Ok(modified) = std::fs::metadata(file).and_then(|m| m.modified()) {
+        std::fs::File::options().write(true).open(&part.0)?.set_modified(modified)?;
+    }
+    Ok(part)
+}
+
+/// A copy being made (`copied_beside`): gone once it's dropped, unless it was
+/// given its name, with the folder made for it.
+struct Part(PathBuf);
+
+impl Drop for Part {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+        if let Some(dir) = self.0.parent() {
+            let _ = std::fs::remove_dir(dir);
+        }
+    }
+}
+
+/// Clip (or edit) `id`'s file under the name it's handed out by, for Show in
+/// folder: what `of` says it has now, its file and name, noted by `note` as
+/// another app's from then on, in one with its naming: a remake that ended in
+/// between let go of the name (`let_go_make`), and a delete left it. Where the
+/// disk takes no hard link it's a copy, which can take minutes for a long one:
+/// made with the library let go of, and looked at again after. Renamed by
+/// then, it goes by its new name; made again, it's copied again; deleted, the
+/// copy goes. The clip's own file if no name can be made.
+pub(crate) fn shown(
+    app: &AppHandle,
+    id: i64,
+    of: impl Fn(&Db) -> CmdResult<(PathBuf, String)>,
+    note: impl Fn(&Db, &Path) -> CmdResult<()>,
+) -> CmdResult<PathBuf> {
+    let state = app.state::<AppState>();
+    let paths = &state.paths;
+    let noted = |db: &Db, given: PathBuf| {
+        #[cfg(test)]
+        crate::testkit::named_to_show(&given);
+        note(db, &given).map(|()| given)
+    };
+    let mut copying = None;
+    loop {
+        let (file, name) = {
+            let db = state.db.lock().unwrap();
+            let (file, name) = of(&db)?;
+            if let Ok(given) = handed_out(paths, id, &file, &name, |at| hard_link(&file, at)) {
+                return noted(&db, given);
+            }
+            (file, name)
+        };
+        // One copy at a time: asked for again meanwhile, it's the one made for
+        // the first, so it's looked at again once that's done.
+        if copying.is_none() {
+            copying = Some(state.clips.showing.lock().unwrap_or_else(|e| e.into_inner()));
+            continue;
+        }
+        let copy = copied_beside(paths, id, &file, &name);
+        let db = state.db.lock().unwrap();
+        let (now, name) = of(&db)?;
+        if now != file {
+            continue;
+        }
+        let given = copy.and_then(|part| handed_out(paths, id, &file, &name, |at| std::fs::rename(&part.0, at)));
+        return noted(&db, given.unwrap_or_else(|e| not_named(id, &file, &name, &e)));
+    }
 }
 
 /// A hard link from `from` at `to`; in a test, none where its library's disk
@@ -1841,25 +1921,39 @@ pub(crate) fn after_delete(app: &AppHandle, id: i64, file: Option<String>, hande
 }
 
 /// Shows clip `id`'s file in the system file manager, under the name it's
-/// handed out by (`handed_out`): from there it's the user's to take.
+/// handed out by (`shown`): from there it's the user's to take.
 #[tauri::command]
-pub(crate) async fn show_clip(app: AppHandle, state: State<'_, AppState>, id: i64) -> CmdResult<()> {
-    let path = {
-        let db = state.db.lock().unwrap();
-        let clip = db.clip(id).map_err(err)?;
-        let path = PathBuf::from(clip.and_then(|c| c.file_path).ok_or("That clip's file isn't made yet.")?);
+pub(crate) async fn show_clip(app: AppHandle, id: i64) -> CmdResult<()> {
+    let of = move |app: &AppHandle, db: &Db| {
+        let paths = &app.state::<AppState>().paths;
+        let clip = db.clip(id).map_err(err)?.ok_or("That clip is gone.")?;
+        let path = PathBuf::from(clip.file_path.ok_or("That clip's file isn't made yet.")?);
         if !path.is_file() {
-            return Err(match gone::is_gone(&state.paths, &path) {
+            return Err(match gone::is_gone(paths, &path) {
                 true => "That clip's file is gone.".into(),
                 false => "That clip's file isn't there. Its disk may not be connected.".into(),
             });
         }
-        let format = Settings::load(&state.paths.settings()).clip_encoding().format();
-        let name = as_file(&shown_name(&db, format, id), &path);
-        let shown = handed_out(&state.paths, id, &path, &name);
-        hand_out(&db, &state.paths, id, &shown).map_err(err)?;
-        shown
+        let format = Settings::load(&paths.settings()).clip_encoding().format();
+        let name = as_file(&shown_name(db, format, id), &path);
+        Ok((path, name))
     };
+    show(app, id, of, move |app, db, given| hand_out(db, &app.state::<AppState>().paths, id, given).map_err(err)).await
+}
+
+/// Shows clip (or edit) `id`'s file in the system file manager (`shown`),
+/// off the threads the commands run on, as it may be copied.
+pub(crate) async fn show(
+    app: AppHandle,
+    id: i64,
+    of: impl Fn(&AppHandle, &Db) -> CmdResult<(PathBuf, String)> + Send + 'static,
+    note: impl Fn(&AppHandle, &Db, &Path) -> CmdResult<()> + Send + 'static,
+) -> CmdResult<()> {
+    let named = app.clone();
+    let path = tauri::async_runtime::spawn_blocking(move || {
+        shown(&named, id, |db| of(&named, db), |db, given| note(&named, db, given))
+    });
+    let path = path.await.map_err(err)??;
     keep_note(&app);
     crate::system::reveal(&app, &path)
 }
@@ -2404,7 +2498,7 @@ fn shown_name(db: &Db, format: vodscribe_core::settings::ClipFormat, id: i64) ->
 /// `name` (`drag_name`), ending as `file` itself does: a clip whose video is
 /// gone keeps the file it had, whatever clips are made as since
 /// (`edits::settled`).
-fn as_file(name: &str, file: &Path) -> String {
+pub(crate) fn as_file(name: &str, file: &Path) -> String {
     match (name.rsplit_once('.'), file.extension()) {
         (Some((stem, _)), Some(ext)) => format!("{stem}.{}", ext.to_string_lossy()),
         _ => name.to_string(),

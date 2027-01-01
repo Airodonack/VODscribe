@@ -476,6 +476,20 @@ impl TestApp {
         self.holds(Held::Copies, gate);
     }
 
+    /// The copy of a clip's (or an edit's) file made for Show in folder where
+    /// the disk takes no hard links waits at `gate` once it's written, before
+    /// it has its name (`clips::copied_beside`), as a long one on a slow disk
+    /// would take a while.
+    pub(crate) fn holds_copies_to_show(&self, gate: &Gate) {
+        self.holds(Held::CopiesToShow, gate);
+    }
+
+    /// A clip's (or an edit's) file, given a name for Show in folder, waits
+    /// at `gate` before that's noted (`clips::shown`).
+    pub(crate) fn holds_named(&self, gate: &Gate) {
+        self.holds(Held::Named, gate);
+    }
+
     /// A clip's cut, or an edit's render, once its encode is over (ffmpeg
     /// done, failed or stopped), waits at `gate` before the library is taken
     /// to record it (`clips::cut`, `edits::render_edit`): the moment between
@@ -1385,6 +1399,10 @@ fn relay(run: &mut Run) -> i32 {
 enum Held {
     /// A pasted clip's copy of its file, written (`TestApp::holds_copies`).
     Copies,
+    /// A copy made for Show in folder, written (`TestApp::holds_copies_to_show`).
+    CopiesToShow,
+    /// A file named for Show in folder, not yet noted (`TestApp::holds_named`).
+    Named,
     /// A clip's cut, its encode over (`TestApp::holds_cut_ends`).
     CutEnds,
     /// A clip's or edit's new file being recorded, this many of its writes
@@ -1472,6 +1490,18 @@ fn lets_addon_end(clips: &Path) {
 /// test holds copies (`TestApp::holds_copies`).
 pub(crate) fn copied(to: &Path) {
     hold(Held::Copies, to);
+}
+
+/// A file to show in its folder was just copied to `part`: it waits there if
+/// its test holds those (`TestApp::holds_copies_to_show`).
+pub(crate) fn copied_to_show(part: &Path) {
+    hold(Held::CopiesToShow, part);
+}
+
+/// A file to show in its folder was just named `given`, not yet noted: it
+/// waits there if its test holds those (`TestApp::holds_named`).
+pub(crate) fn named_to_show(given: &Path) {
+    hold(Held::Named, given);
 }
 
 /// A clip's encode into `out` is over: it waits there if its test holds

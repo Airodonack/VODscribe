@@ -810,45 +810,41 @@ pub(crate) async fn stop_render(app: AppHandle, state: State<'_, AppState>, id: 
     Ok(())
 }
 
-/// Edit `id`'s rendered video under the name it's handed out by: its title
-/// (`clips::handed_out`). Named under the library's lock, as a clip's is
-/// (`clips::hand_out_made`): a delete in between left a name made after it
-/// had looked for them, a full-size file nothing removed. Noted as handed
-/// out once another app has it (`taken`).
-fn handed_out(app: &AppHandle, id: i64) -> CmdResult<PathBuf> {
-    let state = app.state::<AppState>();
-    let format = Settings::load(&state.paths.settings()).clip_encoding().format();
-    let db = state.db.lock().unwrap();
+/// Edit `id`'s rendered video, and the name it's handed out by: its title.
+fn handed_out(app: &AppHandle, db: &Db, id: i64) -> CmdResult<(PathBuf, String)> {
+    let paths = &app.state::<AppState>().paths;
+    let format = Settings::load(&paths.settings()).clip_encoding().format();
     let edit = db.edit(id, made_now(app)).map_err(err)?.ok_or("That edit is gone.")?;
     let path = PathBuf::from(edit.file_path.ok_or("This edit isn't rendered yet.")?);
     if !path.is_file() {
-        return Err(match gone::is_gone(&state.paths, &path) {
+        return Err(match gone::is_gone(paths, &path) {
             true => "The edit's video is gone. Render it again.".into(),
             false => "The edit's video isn't there. Its disk may not be connected.".into(),
         });
     }
-    let name = crate::clips::drag_name(&db, format, id);
-    Ok(crate::clips::handed_out(&state.paths, id, &path, &name))
+    let name = crate::clips::as_file(&crate::clips::drag_name(db, format, id), &path);
+    Ok((path, name))
 }
 
-/// Edit `id`'s video went to another app as `given` (`handed_out`): under its
+/// Notes that edit `id`'s video went to another app as `given`: under its
 /// title, or its own file itself where no name could be made, which the app
 /// then never deletes (`Db::hand_out_clip_file`).
-fn taken(app: &AppHandle, id: i64, given: &Path) {
-    let state = app.state::<AppState>();
-    let named = given.starts_with(state.paths.clip_names(id));
+fn taken(app: &AppHandle, db: &Db, id: i64, given: &Path) {
+    let named = given.starts_with(app.state::<AppState>().paths.clip_names(id));
     let note = move |db: &Db| if named { db.hand_out_edit(id) } else { db.hand_out_clip_file(id) };
-    crate::clips::note_given(app, &state.db.lock().unwrap(), note);
+    crate::clips::note_given(app, db, note);
 }
 
-/// Shows edit `id`'s video in the system file manager, under its title:
-/// from there it's the user's to take.
+/// Shows edit `id`'s video in the system file manager, under its title
+/// (`clips::shown`): from there it's the user's to take.
 #[tauri::command]
 pub(crate) async fn show_edit(app: AppHandle, id: i64) -> CmdResult<()> {
-    let path = handed_out(&app, id)?;
-    taken(&app, id, &path);
-    crate::clips::keep_note(&app);
-    crate::system::reveal(&app, &path)
+    let of = move |app: &AppHandle, db: &Db| handed_out(app, db, id);
+    let note = move |app: &AppHandle, db: &Db, given: &Path| {
+        taken(app, db, id, given);
+        Ok(())
+    };
+    crate::clips::show(app, id, of, note).await
 }
 
 /// Starts dragging edit `id`'s video out of the window, as for a clip
@@ -866,14 +862,25 @@ pub(crate) async fn drag_edit(
     // render ending meanwhile leaves the name, which the drop may yet take
     // (`clips::let_go_make`).
     let giving = std::sync::Mutex::new(Some(app.state::<AppState>().clips.giving(&[id])));
-    let path = handed_out(&app, id)?;
-    // Its own video, where no name could be made, is noted as handed out now,
-    // as a clip's is (`clips::hand_out_made`): a render ending before the
-    // drop would otherwise delete it from under the app that has it.
-    if !path.starts_with(app.state::<AppState>().paths.clip_names(id)) {
-        taken(&app, id, &path);
-    }
-    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    // Named under the library's lock, as a clip's is (`clips::hand_out_made`):
+    // a delete in between left a name made after it had looked for them, a
+    // full-size file nothing removed.
+    let (path, name) = {
+        let state = app.state::<AppState>();
+        let db = state.db.lock().unwrap();
+        let (file, name) = handed_out(&app, &db, id)?;
+        let path = crate::clips::linked_out(&state.paths, id, &file, &name);
+        // Its own video, where no name could be made, is noted as handed out
+        // now, as a clip's is: a render ending before the drop would otherwise
+        // delete it from under the app that has it.
+        if path == file {
+            taken(&app, &db, id, &path);
+            (path, name)
+        } else {
+            let name = path.file_name().map_or(name, |n| n.to_string_lossy().into_owned());
+            (path, name)
+        }
+    };
     let settings = Settings::load(&app.state::<AppState>().paths.settings());
     let resolve = crate::resolve::Watch::new(crate::resolve::applies(&settings, &[name.as_str()]));
     // (Its own video is noted already, above. A render since has given the
