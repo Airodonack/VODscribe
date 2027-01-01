@@ -183,4 +183,4 @@ const AGREES = 0.3;
 /** How near a seek's target a report must be to count as there, and how
  *  long reports from elsewhere are set aside before the seek is given up on. */
 const NEAR = 2;
-const SEEK_GIVE_UP = 15;
+export const SEEK_GIVE_UP = 15;

@@ -2,6 +2,8 @@
 // (embedBridge.ts): which it made on its own, and when the app's player
 // answered the last one the app's controls asked for.
 
+import { SEEK_GIVE_UP } from "./playerClock";
+
 /** How long after resuming its player may seek itself to the start, and how
  *  long a seek the app's controls asked for may take to be made (ms). */
 const LATELY = 2000;
@@ -63,8 +65,10 @@ export class TheirSeeks {
 
   /** When the app's player answered the seek their player made after the
    *  app's controls last asked for one (performance.now()), null while it's
-   *  out, -Infinity if it failed or none was asked. */
+   *  out, -Infinity if it failed, none was asked, or their player hasn't
+   *  made it for so long that it won't (one asked during an ad, say). */
   settled(): number | null {
+    if (this.#settledAt === null && performance.now() - this.#askedAt > SEEK_GIVE_UP * 1000) return -Infinity;
     return this.#settledAt;
   }
 }

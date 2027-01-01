@@ -2,7 +2,11 @@
 // node --test apps/desktop/src/lib/theirSeeks.test.mjs
 import assert from "node:assert/strict";
 import { beforeEach, mock, test } from "node:test";
-import { TheirSeeks } from "./theirSeeks.ts";
+import { loadStoresWithShell } from "./shellFake.mjs";
+
+loadStoresWithShell();
+const { PlayerReading } = await import("./playerReading.svelte.ts");
+const { TheirSeeks } = await import("./theirSeeks.ts");
 
 let now = 0;
 mock.method(performance, "now", () => now);
@@ -68,4 +72,51 @@ test("only the latest seek's answer counts, and one that failed ends the wait", 
   second(new Error("refused"));
   await settle();
   assert.equal(seeks.settled(), -Infinity);
+});
+
+/** What the controls show of a VOD whose frame on screen is at 10 s, sought
+ *  to 200 s by them, as their player's clock says at once. @param {boolean} playing */
+function sought(playing) {
+  const seeks = new TheirSeeks(600);
+  const reading = new PlayerReading(0);
+  const at = { time: 10, shown: 10 };
+  const read = () =>
+    reading.read({
+      time: () => at.time,
+      shown: () => at.shown,
+      fps: () => 60,
+      playing: () => playing,
+      settled: () => seeks.settled(),
+    });
+  read();
+  reading.at(200);
+  at.time = 200;
+  seeks.asked();
+  read();
+  assert.equal(reading.actual, 200, "the time asked for, while the seek is out");
+  return { seeks, reading, at, read };
+}
+
+for (const playing of [false, true])
+  test(`a seek their player never makes lets the time go back to the picture's, ${playing ? "playing" : "paused"}`, () => {
+    const { reading, read } = sought(playing);
+    now += 14_000;
+    read();
+    assert.equal(reading.actual, 200, "it may come yet");
+    now += 2_000;
+    read();
+    assert.equal(reading.actual, 10);
+  });
+
+test("an answer after the seek was given up on moves nothing till its frame shows", async () => {
+  const { seeks, reading, at, read } = sought(false);
+  now += 16_000;
+  read();
+  seeks.passedOn(Promise.resolve());
+  await settle();
+  read();
+  assert.equal(reading.actual, 10);
+  at.shown = 200;
+  read();
+  assert.equal(reading.actual, 200);
 });
