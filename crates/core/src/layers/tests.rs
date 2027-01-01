@@ -200,8 +200,8 @@ fn damaged_layers_that_cant_be_set_aside_are_an_error_and_stay() {
 
 /// An event kind a later version added loses only itself: the rest is read,
 /// the file isn't moved away, and the kind is still in it after a change here
-/// (`parse`: "its layers read, and only a kind is new"; `save`: "keeping the
-/// event kinds `load` left out of it for the version that wrote them").
+/// (`parse`: "its layers read, and only a kind or a key is new"; `save`:
+/// "keeping what `load` left out of it for the version that wrote it").
 #[test]
 fn an_event_kind_a_later_version_added_loses_only_itself() {
     let dir = TempDir::new("layers");
@@ -217,6 +217,43 @@ fn an_event_kind_a_later_version_added_loses_only_itself() {
     let written: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     assert_eq!(written["events"], serde_json::json!(["tip", "raid"]));
     assert_eq!(load(&path).unwrap(), read);
+}
+
+/// What a later version added to the file, to whose marks are shown, to a layer
+/// or to one of its terms is still there after a change here, and goes with a
+/// layer or a term that's deleted (`keep_unknown`).
+#[test]
+fn what_a_later_version_added_outlasts_a_change_here() {
+    let dir = TempDir::new("layers");
+    let path = dir.join("layers.json");
+    let mut file = serde_json::to_value(fresh()).unwrap();
+    file["order"] = serde_json::json!(["hype", "clip"]);
+    file["marks"]["shared"] = false.into();
+    for layer in 0..3 {
+        file["layers"][layer]["opacity"] = (layer + 1).into();
+        file["layers"][layer]["terms"][1]["whole"] = true.into();
+    }
+    file["layers"][1]["terms"][1]["emote"] = "https://cdn.7tv.app/a/1x.webp".into();
+    fs::write(&path, file.to_string()).unwrap();
+    let mut read = load(&path).unwrap();
+    read.events = vec![Kind::Tip];
+    read.marks.user = false;
+    read.layers[1].visible = true;
+    read.layers[1].terms.remove(0);
+    read.layers[1].terms[0].emote = None;
+    read.layers[2].terms.remove(1);
+    read.layers.remove(0);
+    save(&path, &read).unwrap();
+    assert_eq!(load(&path).unwrap(), read);
+
+    (file["events"], file["marks"]["user"]) = (serde_json::json!(["tip"]), false.into());
+    file["layers"][1]["visible"] = true.into();
+    file["layers"][1]["terms"].as_array_mut().unwrap().remove(0);
+    file["layers"][1]["terms"][0]["emote"] = Value::Null;
+    file["layers"][2]["terms"].as_array_mut().unwrap().remove(1);
+    file["layers"].as_array_mut().unwrap().remove(0);
+    let written: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(written, file);
 }
 
 /// 0.2.0: layers can be edited and deleted (`defaults`: "to edit or

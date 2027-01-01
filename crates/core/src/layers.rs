@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::chat::Kind;
 
@@ -107,26 +107,76 @@ pub fn load(path: &Path) -> Result<Timeline> {
 /// What the page says of layers it couldn't be given, before the reason.
 const UNREAD: &str = "Your timeline layers can't be read";
 
-/// The timeline in `bytes`, or the plain list of layers there; and the event
-/// kinds left out of it, as this version doesn't know them. That's how a
-/// later version's file is told from a damaged one: its layers read, and only
-/// a kind is new.
-fn parse(bytes: &[u8]) -> serde_json::Result<(Timeline, Vec<Value>)> {
-    let mut file: Value = serde_json::from_slice(bytes)?;
-    if file.is_array() {
-        return Ok((of(serde_json::from_value(file)?), Vec::new()));
+/// The timeline in `bytes`, or the plain list of layers there, without the
+/// event kinds this version doesn't know; and the whole file, for what a later
+/// version added to it (`keep_unknown`). That's how a later version's file is
+/// told from a damaged one: its layers read, and only a kind or a key is new.
+fn parse(bytes: &[u8]) -> serde_json::Result<(Timeline, Value)> {
+    let file: Value = serde_json::from_slice(bytes)?;
+    let file = if file.is_array() { json!({ "layers": file }) } else { file };
+    let mut known = file.clone();
+    if let Some(Value::Array(events)) = known.get_mut("events") {
+        events.retain(is_known);
     }
-    let mut unknown = Vec::new();
-    if let Some(Value::Array(events)) = file.get_mut("events") {
-        events.retain(|kind| {
-            let known = Kind::deserialize(kind).is_ok();
-            if !known {
-                unknown.push(kind.clone());
-            }
-            known
-        });
+    Ok((serde_json::from_value(known)?, file))
+}
+
+/// Whether an event kind in the file is one this version has.
+fn is_known(kind: &Value) -> bool {
+    Kind::deserialize(kind).is_ok()
+}
+
+/// Puts back in `file`, about to be written, what `there`, the one it's
+/// written over, holds that this version doesn't know: event kinds, and keys
+/// beside its own in the file, in whose marks are shown, in each layer (by its
+/// id) and in each of a layer's terms (by its text). Whether there was any.
+/// (Its own keys are all written, an emote or a channel there isn't as null,
+/// so one taken out isn't put back.)
+fn keep_unknown(file: &mut Value, there: &Value) -> bool {
+    let mut kept = keep_keys(file, there);
+    if let (Some(marks), Some(were)) = (file.get_mut("marks"), there.get("marks")) {
+        kept |= keep_keys(marks, were);
     }
-    Ok((serde_json::from_value(file)?, unknown))
+    kept |= keep_in_each(file.get_mut("layers"), there.get("layers"), "id", |layer, was| {
+        let of_layer = keep_keys(layer, was);
+        keep_in_each(layer.get_mut("terms"), was.get("terms"), "text", keep_keys) || of_layer
+    });
+    if let (Some(Value::Array(events)), Some(Value::Array(were))) = (file.get_mut("events"), there.get("events")) {
+        let known = events.len();
+        events.extend(were.iter().filter(|kind| !is_known(kind)).cloned());
+        kept |= events.len() > known;
+    }
+    kept
+}
+
+/// `keep` for each of `list` and the one of `there` with the same `key`;
+/// whether any had something to keep.
+fn keep_in_each(
+    list: Option<&mut Value>,
+    there: Option<&Value>,
+    key: &str,
+    keep: impl Fn(&mut Value, &Value) -> bool,
+) -> bool {
+    let (Some(Value::Array(list)), Some(Value::Array(there))) = (list, there) else { return false };
+    let mut kept = false;
+    for one in list {
+        if let Some(was) = there.iter().find(|was| was.get(key) == one.get(key)) {
+            kept |= keep(one, was);
+        }
+    }
+    kept
+}
+
+/// Gives `object` the keys of `there` it doesn't have; whether there were any.
+fn keep_keys(object: &mut Value, there: &Value) -> bool {
+    let (Value::Object(object), Value::Object(there)) = (object, there) else { return false };
+    let own = object.len();
+    for (key, value) in there {
+        if !object.contains_key(key) {
+            object.insert(key.clone(), value.clone());
+        }
+    }
+    object.len() > own
 }
 
 /// A timeline of `layers`, the rest as it is at first.
@@ -140,22 +190,15 @@ pub fn taken_aside(path: &Path) -> Option<PathBuf> {
     crate::settings::taken_aside(path)
 }
 
-/// Writes `timeline` over the file at `path`, keeping the event kinds `load`
-/// left out of it for the version that wrote them. A file that can't be read
-/// isn't written over.
+/// Writes `timeline` over the file at `path`, keeping what `load` left out of
+/// it for the version that wrote it (`keep_unknown`). A file that can't be
+/// read isn't written over.
 pub fn save(path: &Path, timeline: &Timeline) -> Result<()> {
     let _turn = crate::settings::turn();
     let there = crate::settings::bytes_of(path).context(UNREAD)?;
-    let unknown = there.and_then(|bytes| parse(&bytes).ok()).map(|(_, unknown)| unknown).unwrap_or_default();
-    let text = if unknown.is_empty() {
-        serde_json::to_string_pretty(timeline)?
-    } else {
-        let mut file = serde_json::to_value(timeline)?;
-        if let Some(Value::Array(events)) = file.get_mut("events") {
-            events.extend(unknown);
-        }
-        serde_json::to_string_pretty(&file)?
-    };
+    let mut file = serde_json::to_value(timeline)?;
+    let kept = there.and_then(|bytes| parse(&bytes).ok()).is_some_and(|(_, there)| keep_unknown(&mut file, &there));
+    let text = if kept { serde_json::to_string_pretty(&file)? } else { serde_json::to_string_pretty(timeline)? };
     crate::settings::write_over(path, &text)
 }
 
