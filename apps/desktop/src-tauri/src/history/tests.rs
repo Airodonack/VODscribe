@@ -412,6 +412,39 @@ fn an_undo_that_cant_be_put_back_is_refused_and_kept_to_try_again() {
     app.made(clip.id);
 }
 
+/// An undo that fails part-way (the library's disk fills) has put some of it
+/// back: the page hears what document that's in, at its revision now, and so
+/// shows it (history.rs `step`: "What was put back by then is shown"). The
+/// rest comes with the next try. One that put nothing back says nothing.
+#[test]
+fn an_undo_that_fails_part_way_shows_what_it_put_back() {
+    use vodscribe_core::testkit::library::refuses;
+    let app = TestApp::new();
+    let vod = app.add_video_file("Day 3.mp4", 60.0).id;
+    let clips = [app.make_clip(vod, "0:10", "0:20").id, app.make_clip(vod, "0:30", "0:40").id];
+    app.invoke("delete_clips", json!({ "ids": clips })).unwrap();
+    let here = || clips.map(|id| app.clip(id).is_some());
+    let revision = || {
+        let db = app.db();
+        db.revision(db.vod_clip(vod).unwrap().unwrap()).unwrap().unwrap()
+    };
+    let library = app.paths().db();
+
+    let none = refuses(&library, "INSERT ON clips");
+    undo_in(&app, vod_view(vod)).unwrap_err();
+    assert_eq!((here(), app.heard("restored")), ([false, false], vec![]), "nothing put back");
+    none.takes();
+
+    let second = refuses(&library, &format!("INSERT ON clips WHEN NEW.id = {}", clips[1]));
+    undo_in(&app, vod_view(vod)).unwrap_err();
+    assert_eq!(here(), [true, false], "put back part-way");
+    assert_eq!(app.heard("restored"), [json!({ "kind": "vod", "id": vod, "revision": revision() })]);
+    second.takes();
+
+    assert_eq!(undo(&app, vod_view(vod)).as_deref(), Some("Clips deleted"));
+    assert_eq!((here(), app.heard("restored").len()), ([true, true], 2));
+}
+
 /// A change that couldn't be recorded (a damaged mark in the library: what the
 /// VOD had can't be read) leaves nothing to undo, rather than an undo of the
 /// change before it, which would take both away (history.rs `record`: "with

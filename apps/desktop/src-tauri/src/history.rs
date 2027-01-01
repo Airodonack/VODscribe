@@ -699,17 +699,25 @@ fn order_bar<M: Made>(db: &Db, bar: i64, to: &[BarClip<M>], now: &[BarClip<M>]) 
 }
 
 /// Steps `view`'s history back (`undo`) or forward, and tells the page which
-/// document changed (`restored`).
+/// document changed (`restored`). What was put back by the time one fails is
+/// shown too: a clip bar goes back one clip at a time (`restore_bar`).
 fn step(app: &AppHandle, view: Doc, undo: bool) -> CmdResult<Option<Done>> {
     let state = app.state::<AppState>();
     let db = state.db.lock().unwrap();
     let mut s = state.history.stacks.lock().unwrap();
     let Some(mut entry) = History::take(&mut s, view, undo) else { return Ok(None) };
     let (from, to) = if undo { (&entry.after, &entry.before) } else { (&entry.before, &entry.after) };
+    let was = revision(&db, entry.doc);
     if let Err(e) = restore(app, &db, crate::edits::made_now(app), entry.doc, from, to) {
         // Kept, to try again: it's the newest of its stack still.
+        let doc = entry.doc;
         let stacks = if undo { &mut s.undo } else { &mut s.redo };
-        stacks.entry(entry.doc).or_default().push(entry);
+        stacks.entry(doc).or_default().push(entry);
+        let revision = revision(&db, doc);
+        if revision != was {
+            changed(app, &db, doc);
+            crate::page::emit(app, "restored", Restored { doc, revision });
+        }
         return Err(err(e));
     }
     if undo && let Err(e) = take_along(app, &db, &s, &entry) {
