@@ -114,6 +114,20 @@ test("an error that comes up is spoken by a screen reader", async () => {
   assert.ok(seen > 15, `${seen} errors found`);
 });
 
+// UpdateBanner.svelte: nothing of an update is said before it's here, and a download that fails says nothing.
+test("the banner shows once an update is ready to install, with what went wrong installing it", async () => {
+  const updates = {};
+  const banner = async (/** @type {object} */ state) => {
+    Object.assign(updates, { ready: null, downloading: null, installing: false, error: null }, state);
+    return (await textOf(at("UpdateBanner"), {}, { "./updates.svelte": { updates } })).text;
+  };
+  assert.equal(await banner({ downloading: "9.9.9", error: "offline" }), "");
+  const ready = { version: "9.9.9" };
+  assert.equal(await banner({ ready }), "VODscribe 9.9.9 is ready. Restart to update What's new");
+  assert.equal(await banner({ ready, installing: true }), "Updating to 9.9.9…");
+  assert.match(await banner({ ready, error: "It was refused." }), /is ready\. Restart to update .* It was refused\.$/);
+});
+
 // 0.7.4 said a newer version was out only in the library and in Settings, which whoever may need it most never sees:
 // with a library that won't open or needs a newer version, or not set up yet.
 test("a newer version is offered on the screens shown instead of the library", async () => {

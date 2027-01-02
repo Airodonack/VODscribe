@@ -21,8 +21,8 @@ Svelte components (`.svelte`), modules (`.ts`) and stores (`.svelte.ts`). The we
 - `NewerLibrary.svelte`: the screen for a library that needs a newer version, which this one doesn't open.
 - `setup.ts`: whether the library shows or setup, and what's still to come behind it.
 - `Setup.svelte`: first-run setup, which downloads the tools.
-- `UpdateBanner.svelte`: the note that a newer version is out.
-- `updates.svelte.ts`: checks for updates and installs one when asked.
+- `UpdateBanner.svelte`: the note that a newer version is ready to install.
+- `updates.svelte.ts`: checks for updates, downloads one and installs it when asked.
 - `theme.svelte.ts`: light, dark or the system's colours.
 - `pixelRatio.svelte.ts`: the scale of the screen the window is on, for what draws in its pixels.
 - `platform.ts`: this computer's OS.

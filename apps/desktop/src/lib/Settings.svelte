@@ -26,6 +26,7 @@
   import { openLink, openOutside } from "./openLink";
   import DeleteAll from "./DeleteAll.svelte";
   import DownloadStep from "./DownloadStep.svelte";
+  import Progress from "./Progress.svelte";
   import { DEFAULT_HEIGHT, HEIGHTS, formatBytes, os, videoSize } from "./platform";
   import { foundVodscription, shows } from "./asks";
   import Tip from "./Tip.svelte";
@@ -630,15 +631,28 @@
         {:else if !updates.asks}
           <p class="muted hint">{CANNOT}</p>
         {:else}
-          <p class="muted hint">VODscribe checks at every start and once a day, and asks before installing anything.</p>
-          {#if updates.available}
+          <p class="muted hint">
+            VODscribe checks at every start and once a day, and downloads new versions. They install only when you say
+            so.
+          </p>
+          {#if updates.ready}
             <button class="primary" onclick={() => updates.install()} aria-disabled={updates.installing}>
-              {updates.installing ? "Updating…" : `Update to ${updates.available.version} and restart`}
+              {updates.installing ? "Updating…" : `Restart to update to ${updates.ready.version}`}
             </button>
           {:else}
-            <button onclick={() => updates.check(true)} aria-disabled={updates.checking}>
-              {updates.checking ? "Checking…" : "Check for updates"}
+            <button
+              onclick={() => updates.check(true)}
+              aria-disabled={updates.checking || updates.downloading !== null}
+            >
+              {updates.checking
+                ? "Checking…"
+                : updates.downloading
+                  ? `Downloading ${updates.downloading}…`
+                  : "Check for updates"}
             </button>
+            {#if updates.downloading}
+              <Progress value={updates.progress ?? 0} indeterminate={updates.progress === null} />
+            {/if}
           {/if}
         {/if}
         {#if updates.error}
@@ -669,10 +683,10 @@
         <p class="muted hint">
           VODscribe only goes online to get the VODs you add, to play them, to download the parts it needs to run{!updates.asks
             ? ""
-            : ", to check for updates"}, to show the emotes of the providers you turn on in Appearance and, unless you
-          turn them off below, to look for VODscriptions and streamers' cards and to show streamers' pictures. Those
-          parts{updates.asks ? " and updates" : ""} are checked before they're used, to make sure they haven't been tampered
-          with. Video files from your computer never leave it.
+            : ", to check for updates and download them"}, to show the emotes of the providers you turn on in Appearance
+          and, unless you turn them off below, to look for VODscriptions and streamers' cards and to show streamers'
+          pictures. Those parts{updates.asks ? " and updates" : ""} are checked before they're used, to make sure they haven't
+          been tampered with. Video files from your computer never leave it.
         </p>
         <label class="toggle">
           <input

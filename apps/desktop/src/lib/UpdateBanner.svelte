@@ -1,6 +1,6 @@
 <script lang="ts">
   // Shown at the top of the library, or of what stands in its place (Setup,
-  // LibraryProblem, NewerLibrary), when a newer version is out.
+  // LibraryProblem, NewerLibrary), once a newer version is ready to install.
   import Icon from "./Icon.svelte";
   import { releaseNotes } from "./links";
   import { openLink } from "./openLink";
@@ -8,16 +8,16 @@
   import { updates } from "./updates.svelte";
 </script>
 
-{#if updates.available}
+{#if updates.ready}
   <div class="banner">
     {#if updates.installing}
-      <span>Updating to {updates.available.version}…</span>
-      <Progress value={updates.progress ?? 0} indeterminate={updates.progress === null} thin />
+      <span>Updating to {updates.ready.version}…</span>
+      <Progress value={0} indeterminate thin />
     {:else}
-      <span><Icon name="download" size={14} /> VODscribe {updates.available.version} is out.</span>
+      <span><Icon name="check" size={14} /> VODscribe {updates.ready.version} is ready.</span>
       <div class="actions">
-        <button class="primary" onclick={() => updates.install()}>Update and restart</button>
-        <button class="link accent" onclick={() => openLink(releaseNotes(updates.available!.version))}
+        <button class="primary" onclick={() => updates.install()}>Restart to update</button>
+        <button class="link accent" onclick={() => openLink(releaseNotes(updates.ready!.version))}
           >What's new <Icon name="external" size={12} /></button
         >
       </div>

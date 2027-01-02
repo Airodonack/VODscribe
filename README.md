@@ -49,7 +49,7 @@ On first start it downloads what it needs to transcribe, about 1 GB, and checks 
 - **Clip format.** Clips are MP4 with H.264 unless Settings › Encoding picks H.265, DNxHR or ProRes, at a Proxy, Standard or High quality. DaVinci Resolve on Linux needs DNxHR or ProRes.
 - **Keys.** The keyboard button at the right of the player's controls lists them, and Settings › Controls changes them.
 - **Search.** Quote a phrase to match it exactly, and add `from:name` to search one chatter's messages.
-- **Updates.** VODscribe checks at start and once a day, and installs only when you say so; [vodscribe.com/releases](https://vodscribe.com/releases) has every version's changes. A package that something else updates can [turn this off](packaging/README.md#turning-the-apps-updates-off).
+- **Updates.** VODscribe checks at start and once a day, downloads new versions, and installs them only when you say so; [vodscribe.com/releases](https://vodscribe.com/releases) has every version's changes. A package that something else updates can [turn this off](packaging/README.md#turning-the-apps-updates-off).
 
 Your library, transcripts and searches stay on your computer. There is no account and nothing is collected. The [privacy page](https://vodscribe.com/privacy) lists every server the app talks to. Everything is in VODscribe's data folder:
 

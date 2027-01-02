@@ -26,6 +26,7 @@ Clips now resize by dragging their edges, whole VODs and edits drag out of the l
 - Settings shows what deleted clips take. Their files, kept so undo can bring them back, can be deleted sooner in Settings › Storage.
 - Linked library folders aren't opened. When a folder of the library's videos or clips is a link to another folder, VODscribe says so at start, and how to put it right.
 - More keys can be changed. Settings › Controls now has those that move a VOD or edit up and down the library, rename a clip, and add what's picked to an edit.
+- Updates download by themselves. VODscribe says when one is ready, and restarts for it only when you say so.
 - Fixes:
   - A VOD you add is selected. It opened, but Ctrl+click (⌘-click) on others could leave it out of what Remove takes.
   - Failed removals are all named. Of several VODs or edits that couldn't be removed, only the last was.
@@ -101,7 +102,6 @@ Clips now resize by dragging their edges, whole VODs and edits drag out of the l
   - Unreadable file names are pointed out. On Linux and Windows, one among the files you dropped kept them all out, with nothing said.
   - Mac zips give only their videos. Dragged out of one, the hidden file beside each video was received too, and failed.
   - Setup finishes on Windows. The GPU add-on or the speech model could fail at the very end with "Access is denied".
-  - Updates ask again once downloaded. A render begun while one downloaded was interrupted without a word.
   - Updates are offered without a library. If yours won't open, needs a newer version or isn't set up yet, that screen has them too.
   - Repair goes on past a locked folder. Downloads it had already deleted were still taken to be there.
   - Screen readers speak more errors. Those of transcribing, setup and updates were only shown.

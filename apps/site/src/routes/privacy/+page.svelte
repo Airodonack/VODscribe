@@ -97,8 +97,9 @@
       WebView2, which shows VODscribe's window, the installer gets it from Microsoft.
     </li>
     <li>
-      <strong>Check for updates.</strong> At every start and once a day it fetches a small file from dl.vodscribe.com that
-      names the latest version. Updates install only when you say so, and only if they're signed with VODscribe's key.
+      <strong>Check for updates.</strong> At every start and once a day, and once more if that fails, it fetches a small file
+      from dl.vodscribe.com that names the latest version, then that version's update if yours is older. Updates install only
+      when you say so, and only if they're signed with VODscribe's key.
     </li>
   </ul>
   <p>

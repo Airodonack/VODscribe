@@ -49,6 +49,9 @@ const fakes = {
   "./DownloadStep.svelte": component,
   "./EmoteProviders.svelte": component,
   "./Icon.svelte": component,
+  "./Progress.svelte": `export default function Progress(out, { value, indeterminate }) {
+    out.push(indeterminate ? "[so far unknown]" : "[" + value * 100 + "%]");
+  }`,
   "./Tip.svelte": component,
 };
 const hooks = `
@@ -77,7 +80,7 @@ export async function load(url, context, next) {
 register("data:text/javascript," + encodeURIComponent(hooks), import.meta.url);
 
 /** What the page has of the app's updates (updates.svelte.ts). */
-page.updates = { asks: true, from: null };
+page.updates = { asks: true, from: null, ready: null, downloading: null };
 
 /** The command the app refuses. @type {string | null} */
 let refuses = null;
@@ -329,9 +332,28 @@ test("a copy that can't update itself doesn't say it checks for updates", () => 
     return words(render(Settings, { props: { oncleared() {} } }).body);
   };
   assert.match(said("updates", true), /VODscribe checks at every start and once a day/);
-  assert.match(said("privacy", true), /, to check for updates, /);
+  assert.match(said("privacy", true), /, to check for updates and download them, /);
   assert.match(said("updates", false), /^(Settings )?.*Updates This copy can't\./);
   assert.doesNotMatch(said("updates", false), /checks at every start|Check for updates/);
   assert.doesNotMatch(said("privacy", false), /updates/);
   page.updates.asks = true;
+});
+
+test("Settings' button says what the update is doing, and restarts once it's ready", () => {
+  page.tries = (/** @type {any} */ made) => made;
+  page.section = "updates";
+  const before = page.updates;
+  const said = (/** @type {object} */ state) => {
+    page.updates = Object.assign(before, { checking: false, downloading: null, ready: null, installing: false }, state);
+    const text = words(render(Settings, { props: { oncleared() {} } }).body);
+    return text.match(/only when you say so\. (.*) Video downloader/)?.[1];
+  };
+  assert.equal(said({}), "Check for updates");
+  assert.equal(said({ checking: true }), "Checking…");
+  assert.equal(said({ downloading: "9.9.9", progress: null }), "Downloading 9.9.9… [so far unknown]");
+  assert.equal(said({ downloading: "9.9.9", progress: 0.5 }), "Downloading 9.9.9… [50%]");
+  assert.equal(said({ ready: { version: "9.9.9" } }), "Restart to update to 9.9.9");
+  assert.equal(said({ ready: { version: "9.9.9" }, downloading: "9.9.10" }), "Restart to update to 9.9.9");
+  assert.equal(said({ ready: { version: "9.9.9" }, installing: true }), "Updating…");
+  said({});
 });
