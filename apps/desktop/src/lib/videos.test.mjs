@@ -44,7 +44,7 @@ globalThis.fake = {
 };
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
-const { videoDownloads, videosLeft } = await import("./videos.svelte.ts");
+const { givenAsks, videoDownloads, videosLeft } = await import("./videos.svelte.ts");
 
 test("a download that ended before the list of downloads answers isn't shown waiting", async () => {
   videoDownloads.start();
@@ -91,13 +91,22 @@ test("the videos Delete all left are told, those still to come too", () => {
   );
   assert.equal(
     videosLeft({ stopping: 0, coming: 0, unkept: 0, given: 1 }),
-    "1 video you dragged into another app stays in the videos folder. Delete it there once that app is done with it.",
+    "1 video once dragged into another app stays in the videos folder, as that app may still be using it. " +
+      "Delete it there if you don't need it.",
   );
   assert.equal(
     videosLeft({ stopping: 1, coming: 0, unkept: 0, given: 3 }),
     "1 kept: its transcription is still stopping. Try again in a moment. " +
-      "3 videos you dragged into other apps stay in the videos folder. Delete them there once those apps are done with them.",
+      "3 videos once dragged into other apps stay in the videos folder, as those apps may still be using them. " +
+      "Delete them there if you don't need them.",
   );
+});
+
+// Settings › Storage, before Delete all downloaded videos.
+test("Delete all says how many videos were dragged into other apps, if any", () => {
+  assert.equal(givenAsks(0), "");
+  assert.equal(givenAsks(1), "\n\n1 of them was once dragged into another app, which may still be using the file.");
+  assert.equal(givenAsks(2), "\n\n2 of them were once dragged into other apps, which may still be using the files.");
 });
 
 // VodRow.svelte's download button says: "Couldn't download the video: <why> Click to try again.". It read "Couldn't

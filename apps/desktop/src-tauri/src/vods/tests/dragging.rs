@@ -4,7 +4,7 @@
 
 use std::path::PathBuf;
 
-use serde_json::json;
+use serde_json::{Value, json};
 use vodscribe_core::db::ClipStatus;
 use vodscribe_core::testkit::{Media, eventually, library};
 
@@ -172,9 +172,9 @@ fn on_an_editor() -> LetGo {
 
 /// A downloaded VOD goes out as a file named for its title, the video itself
 /// under a second name and no copy of it; once an app has it, it stays when
-/// the video is deleted, whichever way, and it's said that it does (videos.rs
-/// `linked_out`: "by a hard link …, so a video of any length goes at once";
-/// `taken`; `VideosDeleted`: "Those another app was given").
+/// the video is deleted, whichever way, with the user not told of it
+/// (videos.rs `linked_out`: "by a hard link …, so a video of any length goes
+/// at once"; `taken`).
 #[test]
 fn a_downloaded_vod_goes_out_under_its_title_and_stays_with_the_app_it_went_to() {
     for way in ["delete_video", "delete_all_videos", "delete_vod"] {
@@ -202,9 +202,8 @@ fn a_downloaded_vod_goes_out_under_its_title_and_stays_with_the_app_it_went_to()
         app.erasures_done();
         assert!(!video.exists(), "{way}: the video stays");
         match way {
-            "delete_video" => assert_eq!(answer["stays"], true, "it isn't said that the file stays"),
-            "delete_all_videos" => assert_eq!(answer, json!({ "stopping": 0, "coming": 0, "unkept": 0, "given": 1 })),
-            _ => {}
+            "delete_all_videos" => assert_eq!(answer, all_but(1)),
+            _ => assert_eq!(answer, Value::Null),
         }
         let app = TestApp::on(app.quit());
         app.erasures_done();
@@ -234,25 +233,154 @@ fn a_video_given_as_the_library_refused_to_note_it_stays_once_deleted_later() {
     }
 }
 
-/// What another app was given of a VOD's video is shown in the file manager:
-/// its name, or the app's file itself; and once that's gone too, that it is
-/// (videos.rs, the doc comment of `show_given_video`: "Shows in the file
-/// manager what stays of VOD `id`'s deleted video").
+/// What the page is told before it asks whether to delete videos, as it gives
+/// it back with the answer.
+fn told(app: &TestApp) -> Value {
+    app.invoke("given_videos", json!({})).unwrap()
+}
+
+/// Delete video on VOD `vod` (`all`: Delete all videos), the user told `told`.
+fn delete(app: &TestApp, vod: i64, all: bool, told: &Value) -> Value {
+    let (command, args) = if all {
+        ("delete_all_videos", json!({ "told": told }))
+    } else {
+        ("delete_video", json!({ "id": vod, "told": told }))
+    };
+    app.invoke(command, args).unwrap()
+}
+
+/// What Delete all videos answers with `given` videos left for other apps.
+fn all_but(given: usize) -> Value {
+    json!({ "stopping": 0, "coming": 0, "unkept": 0, "given": given })
+}
+
+/// The user told that another app was given it, a video goes with the name it
+/// was given by, or as the file itself, and its space is freed; that app's own
+/// copy and a VOD's video no app was given aren't told of (vods.rs
+/// `delete_video`: "One another app was given goes too if the user was `told`
+/// of it"; videos.rs `delete_all_videos`).
 #[test]
-fn what_stays_of_a_deleted_video_is_shown_in_its_folder() {
-    for links in [true, false] {
+fn a_given_video_goes_with_its_names_once_the_user_was_told() {
+    for (all, links) in [(false, true), (false, false), (true, true), (true, false)] {
         let app = TestApp::new();
         if !links {
             app.takes_no_hard_links();
         }
-        let (vod, _) = downloaded(&app, "Their stream");
+        let (vod, video) = downloaded(&app, "Their stream");
+        let (other, _) = downloaded(&app, "Another");
+        assert_eq!(told(&app)["vods"], json!([]));
         let given = dragged_out(&app, &[vod], on_an_editor()).remove(0);
-        app.invoke("delete_video", json!({ "id": vod })).unwrap();
-        app.invoke("show_given_video", json!({ "id": vod })).unwrap();
-        assert_eq!(app.desktop().shown(), std::slice::from_ref(&given), "links: {links}");
-        std::fs::remove_file(&given).unwrap();
-        assert_eq!(app.invoke("show_given_video", json!({ "id": vod })), Err(json!("Its file is gone.")));
+        dragged_out(&app, &[other], LetGo::On(Receiver::taking_copies("Explorer")));
+        let told = told(&app);
+        assert_eq!(told["vods"], json!([vod]), "all: {all}, links: {links}");
+        let answer = delete(&app, vod, all, &told);
+        assert_eq!(answer, if all { all_but(0) } else { Value::Null });
+        assert!(!given.exists() && !video.exists(), "its space isn't freed (all: {all}, links: {links})");
+        assert!(!app.paths().given_names(vod).exists(), "its folder of names stays");
+        assert_eq!(app.db().video_left(vod).unwrap(), None, "still to delete at each start");
     }
+}
+
+/// A video given out between the question and the answer stays, whether the
+/// user was told of none or of a drag before; so does one a drag is handing
+/// out as it's deleted (videos.rs `Videos::told_of`: "no other app was given it
+/// since"; `Videos::going`).
+#[test]
+fn a_video_given_since_the_user_was_told_stays() {
+    for all in [false, true] {
+        for (before, over) in [(false, true), (true, true), (true, false)] {
+            let app = TestApp::new();
+            let (vod, video) = downloaded(&app, "Their stream");
+            if before {
+                dragged_out(&app, &[vod], on_an_editor());
+            }
+            let told = told(&app);
+            assert_eq!(told["vods"], if before { json!([vod]) } else { json!([]) });
+            app.drag_out_rows(&[format!("vod:{vod}")]).unwrap();
+            let drag = app.drags().last();
+            let let_go = || {
+                drag.let_go(on_an_editor());
+                app.drag_ended();
+            };
+            if over {
+                let_go();
+            }
+            let answer = delete(&app, vod, all, &told);
+            if !over {
+                let_go();
+            }
+            let case = format!("all: {all}, told of one before: {before}, the drag over: {over}");
+            assert_eq!(answer, if all { all_but(1) } else { Value::Null }, "{case}");
+            assert!(!video.exists(), "{case}: the video is still kept");
+            assert!(drag.given()[0].is_file(), "{case}: a file the user wasn't asked about went");
+        }
+    }
+}
+
+/// A given name that can't be deleted yet, as on Windows while the other app
+/// has it open, goes a moment later, or at the next start (vods.rs
+/// `delete_left`). Here it's its folder that doesn't let it go.
+#[cfg(unix)]
+#[test]
+fn a_given_video_that_was_open_goes_a_moment_later_or_at_the_next_start() {
+    use std::os::unix::fs::PermissionsExt;
+    for quit in [false, true] {
+        let app = TestApp::new();
+        let (vod, video) = downloaded(&app, "Their stream");
+        let given = dragged_out(&app, &[vod], on_an_editor()).remove(0);
+        let names = app.paths().given_names(vod);
+        let mode = |m| std::fs::set_permissions(&names, std::fs::Permissions::from_mode(m)).unwrap();
+        let told = told(&app);
+        mode(0o555);
+        delete(&app, vod, false, &told);
+        let was = given.is_file();
+        let app = if quit {
+            let folder = app.quit();
+            mode(0o755);
+            TestApp::on(folder)
+        } else {
+            mode(0o755);
+            app
+        };
+        assert!(was, "its folder let it go");
+        eventually(&format!("deleted, quit meanwhile: {quit}"), || !given.exists() && !video.exists());
+        assert!(app.db().media_path(vod).unwrap().is_none());
+    }
+}
+
+/// A deletion the library refuses (its disk full) leaves the video known as
+/// given, for the user to be told of it again (vods.rs `forget_video`: "Both
+/// at once").
+#[test]
+fn a_given_video_whose_deletion_was_refused_is_told_of_again() {
+    let app = TestApp::new();
+    let (vod, video) = downloaded(&app, "Their stream");
+    let given = dragged_out(&app, &[vod], on_an_editor()).remove(0);
+    let before = told(&app);
+    let refusing = library::refuses(&app.paths().db(), "UPDATE OF video_ext ON vods");
+    let why = app.invoke("delete_video", json!({ "id": vod, "told": before })).unwrap_err();
+    assert!(why.as_str().unwrap().contains("disk is full"), "{why}");
+    refusing.takes();
+    assert!(given.is_file() && video.is_file(), "deleted all the same");
+    assert_eq!(told(&app), before);
+}
+
+/// Removing a VOD keeps what other apps were given, though Delete video was
+/// asked about it before (vods.rs `erase_source`: "What another app was given
+/// of its video stays").
+#[test]
+fn a_removed_vods_given_video_stays() {
+    let app = TestApp::new();
+    let (vod, _) = downloaded(&app, "Their stream");
+    let given = dragged_out(&app, &[vod], on_an_editor()).remove(0);
+    told(&app);
+    app.invoke("delete_vod", json!({ "id": vod, "deleteVideo": true })).unwrap();
+    app.erasures_done();
+    assert!(given.is_file(), "the file another app has went");
+    // Nor does Delete all videos take it: it's told of no more, but counted.
+    assert_eq!(told(&app)["vods"], json!([]));
+    assert_eq!(delete(&app, vod, true, &told(&app)), all_but(1));
+    assert!(given.is_file(), "the file another app has went");
 }
 
 /// Called off, or copied by the app it's let go on, a VOD's name goes with
@@ -270,7 +398,7 @@ fn a_downloaded_vod_no_app_took_leaves_nothing_once_its_video_is_deleted() {
         if by_hand {
             std::fs::remove_file(&video).unwrap();
         }
-        assert_eq!(app.invoke("delete_video", json!({ "id": vod })), Ok(json!({ "unkept": null, "stays": false })));
+        assert_eq!(app.invoke("delete_video", json!({ "id": vod })), Ok(Value::Null));
         assert!(!video.exists() && !app.paths().given_names(vod).exists(), "a whole video stays (by hand: {by_hand})");
         assert_eq!(app.db().video_left(vod).unwrap(), None, "still to delete at each start");
     }
@@ -292,7 +420,9 @@ fn a_kept_video_that_is_a_link_goes_out_as_it_is() {
     assert_eq!(app.drags().last().names(), ["Their stream.mp4"]);
     assert!(app.drags().last().only_copied(), "the library's own file could be moved");
     assert!(!app.paths().given_names(vod).exists(), "a second link was made");
-    assert_eq!(app.invoke("delete_video", json!({ "id": vod })), Ok(json!({ "unkept": null, "stays": true })));
+    // Nothing of it goes, so there's nothing to tell.
+    assert_eq!(told(&app)["vods"], json!([]));
+    assert_eq!(delete(&app, vod, false, &told(&app)), Value::Null);
     assert!(video.is_file(), "the file another app has went");
 }
 
@@ -314,7 +444,7 @@ fn a_downloaded_vod_goes_out_as_its_own_file_where_the_disk_takes_no_links() {
     assert_eq!(drag.names(), ["Their stream.mp4"]);
     assert!(drag.only_copied(), "the library's own file could be moved");
     assert!(!app.paths().given_names(vod).exists(), "a copy was written");
-    assert_eq!(app.invoke("delete_video", json!({ "id": vod })), Ok(json!({ "unkept": null, "stays": true })));
+    assert_eq!(app.invoke("delete_video", json!({ "id": vod })), Ok(Value::Null));
     assert_eq!(app.db().media_path(vod).unwrap(), None, "it says its video is kept");
     let _app = TestApp::on(app.quit());
     assert!(video.is_file(), "the file another app has went");
@@ -366,7 +496,7 @@ fn a_vods_video_deleted_mid_drag_is_still_handed_over() {
         }
         let (vod, _) = downloaded(&app, "Their stream");
         app.drag_out_rows(&[format!("vod:{vod}")]).unwrap();
-        assert_eq!(app.invoke("delete_video", json!({ "id": vod })), Ok(json!({ "unkept": null, "stays": true })));
+        assert_eq!(app.invoke("delete_video", json!({ "id": vod })), Ok(Value::Null));
         let drag = app.drags().last();
         drag.let_go(on_an_editor());
         assert_eq!(app.drag_ended()["delivered"], true);

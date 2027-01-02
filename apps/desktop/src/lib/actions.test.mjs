@@ -555,7 +555,7 @@ test("Cancel on a VOD's row says so when an edit's transcription stops with it",
 });
 
 test("Delete video speaks of a transcript only if there is one", () => {
-  const asks = (/** @type {object} */ of) => deleteVideoAsks(vod(1, of), "").split("? ")[1];
+  const asks = (/** @type {object} */ of) => deleteVideoAsks(vod(1, of), "", false).split("? ")[1];
   const here = "plays here again once it's downloaded again (rumble.com has no player VODscribe can show).";
   assert.equal(asks({ status: "none", transcribed: "none" }), "The video plays on YouTube instead.");
   assert.equal(asks({ status: "paused", transcribed: "none" }), "The video plays on YouTube instead.");
@@ -571,7 +571,14 @@ test("Delete video speaks of a transcript only if there is one", () => {
     asks({ status: "transcribing", transcribed: "none" }),
     "Transcribing it stops, what's transcribed so far stays, and the video plays on YouTube instead.",
   );
-  assert.ok(
-    deleteVideoAsks(vod(1, { status: "done", transcribed: "all" }), " Its clips stay.").endsWith(". Its clips stay."),
-  );
+  const done = vod(1, { status: "done", transcribed: "all" });
+  assert.ok(deleteVideoAsks(done, " Its clips stay.", false).endsWith(". Its clips stay."));
+});
+
+test("Delete video says in a paragraph of its own that the video was once dragged into another app", () => {
+  const one = vod(1, { status: "done", transcribed: "all" });
+  const [asks, used, ...more] = deleteVideoAsks(one, " Its clips stay.", true).split("\n\n");
+  assert.equal(asks, deleteVideoAsks(one, " Its clips stay.", false));
+  assert.equal(used, "It was once dragged into another app, which may still be using the file.");
+  assert.deepEqual(more, []);
 });

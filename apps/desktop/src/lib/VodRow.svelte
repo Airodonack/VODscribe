@@ -191,8 +191,11 @@
   // plays it from there instead; any other site's plays here only once downloaded again.
   async function deleteVideo() {
     const clips = inEdits(" Its clips in ", " stay as they are, but can't be made longer without downloading again.");
-    const sure = await ask(deleteVideoAsks(vod, clips), "Delete video", "Keep");
-    if (sure) act(deleteKeptVideo(vod));
+    onerror(null);
+    const told = await api.givenVideos().catch((e) => (onerror(String(e)), null));
+    if (!told) return;
+    const sure = await ask(deleteVideoAsks(vod, clips, told.vods.includes(vod.id)), "Delete video", "Keep");
+    if (sure) act(deleteKeptVideo(vod, told));
   }
 
   async function cancel() {

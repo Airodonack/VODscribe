@@ -9,9 +9,10 @@
 //!
 //! What another app took stays usable once the VOD's video is deleted: the
 //! VOD's row says what one has (`Given`), and the video's names go with it
-//! only if none has any (`let_go`). They go before the video: killed in
-//! between, the app deletes the video at its next start
-//! (`pipeline::finish_media`), and finds by it the names still to go.
+//! only if none has any (`let_go`), or if the user, told that one may still
+//! use the file, said it goes all the same (`Db::take_back_video`). They go
+//! before the video: killed in between, the app deletes the video at its next
+//! start (`pipeline::finish_media`), and finds by it the names still to go.
 
 use std::ffi::OsStr;
 use std::fs;
@@ -61,6 +62,15 @@ impl Db {
         }
         Ok(())
     }
+
+    /// The user said VOD `id`'s video goes, though another app was given it:
+    /// it's the app's own again, to delete with all its names. Names of a
+    /// video it had before, which that app may have too and no one was asked
+    /// about, aren't.
+    pub fn take_back_video(&self, id: i64) -> Result<()> {
+        self.conn.execute("UPDATE vods SET video_given = '-' WHERE id = ?1 AND video_given IS NOT NULL", [id])?;
+        Ok(())
+    }
 }
 
 /// VOD `vod_id`'s whole video, if it's here and the app's own: the one kept,
@@ -89,15 +99,26 @@ pub fn taken_as_it_goes(db: &Db, vod_id: i64) -> Result<()> {
     db.give_video(vod_id, name.as_deref().unwrap_or(&file))
 }
 
-/// Whether some of VOD `vod_id`'s kept video stays on this computer once
-/// it's deleted, as another app was given it.
-pub fn stays(db: &Db, vod_id: i64) -> Result<bool> {
-    let Some(file) = db.media_path(vod_id)?.map(PathBuf::from) else { return Ok(false) };
-    Ok(match db.video_given(vod_id)? {
-        None | Some(Given::Before) => false,
-        Some(Given::Name) => !names_of(db.files(), vod_id, &file).is_empty(),
-        Some(Given::File(_)) => file.is_file(),
-    })
+/// The VODs whose kept video another app was given and may use where it is:
+/// what the user is told before it's deleted. Not one whose given name is gone
+/// (moved away by that app, say), nor a link left for a file moved elsewhere:
+/// deleting the video leaves those as they are.
+pub fn once_given(db: &Db) -> Result<Vec<i64>> {
+    let mut stmt = db.conn.prepare("SELECT id FROM vods WHERE video_given <> '-' ORDER BY id")?;
+    let given: Vec<i64> = stmt.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+    let mut here = Vec::new();
+    for id in given {
+        let Some(file) = db.media_path(id)?.map(PathBuf::from) else { continue };
+        let is_here = match db.video_given(id)? {
+            None | Some(Given::Before) => false,
+            Some(Given::Name) => !names_of(db.files(), id, &file).is_empty(),
+            Some(Given::File(_)) => fs::symlink_metadata(&file).is_ok_and(|m| m.is_file()),
+        };
+        if is_here {
+            here.push(id);
+        }
+    }
+    Ok(here)
 }
 
 /// Deletes the names of `file`, VOD `vod_id`'s video, which is about to be
@@ -236,18 +257,6 @@ pub fn is_folder(dir: &Path) -> bool {
 pub fn same_file(a: &Path, b: &Path) -> bool {
     let stat = |p: &Path| fs::symlink_metadata(p).ok().filter(|m| m.is_file()).map(|m| (m.len(), m.modified().ok()));
     stat(a).is_some_and(|a| Some(a) == stat(b))
-}
-
-/// What stays of VOD `vod_id`'s deleted video as another app has it: the
-/// file itself, or the newest name of one (`Given`). None once it's gone.
-pub fn left_of(db: &Db, paths: &Paths, vod_id: i64) -> Result<Option<PathBuf>> {
-    if let Some(file) = given_away(db, paths, vod_id)?.into_iter().find(|file| file.is_file()) {
-        return Ok(Some(file));
-    }
-    let changed = |file: &PathBuf| fs::symlink_metadata(file).and_then(|m| m.modified()).ok();
-    let there = is_folder(&paths.vod_home(vod_id).given());
-    let names = if there { videos_in(&paths.given_names(vod_id)) } else { Vec::new() };
-    Ok(names.into_iter().max_by_key(changed))
 }
 
 /// How many videos are among the kept ones only because another app

@@ -96,4 +96,4 @@ One file per scenario, each on an empty library. A scenario's `expects` says wha
 - `upgrade.mjs`: opening 0.3.0's library and settings.
 - `video-files.mjs`: video files of several kinds, each transcribed and played.
 - `vod-actions.mjs`: a VOD's Transcribe, Cancel, Pause and Resume.
-- `vod-drag-out.mjs`: a downloaded VOD dragged into a file manager, alone and with another row, its video then deleted.
+- `vod-drag-out.mjs`: downloaded VODs dragged into a file manager, alone and with other rows, their videos then deleted.

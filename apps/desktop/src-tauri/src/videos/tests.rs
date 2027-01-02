@@ -908,7 +908,7 @@ fn a_video_on_a_disk_thats_away_isnt_forgotten_with_what_edits_use_of_it() {
         if mounted {
             std::fs::create_dir(&folder).unwrap();
         }
-        let why = json!({ "unkept": "Its video isn't there. Its disk may not be connected.", "stays": false });
+        let why = json!("Its video isn't there. Its disk may not be connected.");
         assert_eq!(app.invoke("delete_video", json!({ "id": vod.id })), Ok(why), "mounted: {mounted}");
         let left = json!({ "stopping": 0, "coming": 0, "unkept": 1, "given": 0 });
         assert_eq!(app.invoke("delete_all_videos", json!({})), Ok(left), "mounted: {mounted}");
@@ -918,7 +918,7 @@ fn a_video_on_a_disk_thats_away_isnt_forgotten_with_what_edits_use_of_it() {
         std::fs::rename(&away, &folder).unwrap();
         let file = app.db().media_path(vod.id).unwrap();
         assert!(file.is_some_and(|file| Path::new(&file).is_file()), "its video is lost, mounted: {mounted}");
-        assert_eq!(app.invoke("delete_video", json!({ "id": vod.id })), Ok(json!({ "unkept": null, "stays": false })));
+        assert_eq!(app.invoke("delete_video", json!({ "id": vod.id })), Ok(Value::Null));
         assert_eq!(app.db().media_path(vod.id).unwrap(), None);
         let footage = crate::footage::find(app.handle(), &app.db(), vod.id, 40.0, 50.0);
         assert!(footage.is_some(), "what the edit uses is gone, mounted: {mounted}");
@@ -937,7 +937,7 @@ fn a_video_deleted_by_hand_is_forgotten_without_asking() {
     let file = std::path::PathBuf::from(app.db().media_path(vod.id).unwrap().unwrap());
     std::fs::write(file.with_file_name("99.mp4"), b"another").unwrap();
     std::fs::remove_file(&file).unwrap();
-    assert_eq!(app.invoke("delete_video", json!({ "id": vod.id })), Ok(json!({ "unkept": null, "stays": false })));
+    assert_eq!(app.invoke("delete_video", json!({ "id": vod.id })), Ok(Value::Null));
     assert_eq!(app.db().media_path(vod.id).unwrap(), None);
 }
 
@@ -1026,8 +1026,8 @@ fn asking(app: &TestApp, command: &'static str, id: i64) -> mpsc::Receiver<CmdRe
             match command {
                 "keep_video" => keep_video(handle.clone(), state, id, None).await,
                 "stop_video" => stop_video(handle.clone(), state, id).await,
-                "delete_video" => crate::vods::delete_video(handle.clone(), state, id, None).await.map(|_| ()),
-                "delete_all_videos" => delete_all_videos(handle.clone(), state).await.map(|_| ()),
+                "delete_video" => crate::vods::delete_video(handle.clone(), state, id, None, None).await.map(|_| ()),
+                "delete_all_videos" => delete_all_videos(handle.clone(), state, None).await.map(|_| ()),
                 other => panic!("not one of these: {other}"),
             }
         });
@@ -1383,7 +1383,7 @@ fn a_video_deleted_as_its_download_ends_is_deleted() {
     keep(&app, id).unwrap();
     gate.reached();
     assert!(app.db().media_path(id).unwrap().is_some() && has_files(&app, id), "not recorded yet");
-    assert_eq!(app.invoke("delete_video", json!({ "id": id })), Ok(json!({ "unkept": null, "stays": false })));
+    assert_eq!(app.invoke("delete_video", json!({ "id": id })), Ok(Value::Null));
     gate.open();
     eventually("the queue done with it", || downloads(&app).is_empty());
     assert_eq!(app.db().media_path(id).unwrap(), None);

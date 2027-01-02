@@ -22,6 +22,7 @@ use vodscribe_core::{Paths, clips, fetch, given, local, pipeline, thumbs, tools,
 
 use crate::AppHandle;
 use crate::clips::{Made, Outgoing};
+use crate::videos::GivenVideos;
 use crate::worker::{self, Stop};
 use crate::{AppState, CmdResult, emit_vod, err, thumbnails};
 
@@ -1332,15 +1333,6 @@ fn erase_unused(app: &AppHandle, job: Sweep, stop: &AtomicBool) -> anyhow::Resul
     }
 }
 
-/// What Delete video came to.
-#[derive(Serialize, Debug, PartialEq)]
-pub(crate) struct VideoDeleted {
-    /// Why what edits use of it couldn't be kept: nothing was deleted then.
-    pub(crate) unkept: Option<String>,
-    /// Its file stays all the same: another app was given it.
-    pub(crate) stays: bool,
-}
-
 /// Deletes the video kept for VOD `id`, keeping its transcript. It then
 /// plays in its site's player where the app shows one, and elsewhere is
 /// downloaded again when played (`pipeline::keeps_video`). Its transcription,
@@ -1348,16 +1340,17 @@ pub(crate) struct VideoDeleted {
 /// audio may be the video. What edits use of it is kept first
 /// (`footage::keep_used`); if it can't be (a full disk), nothing is deleted
 /// and the answer is why, for the page to ask what then. With `anyway`, it's
-/// deleted without that. Deleted, the answer is whether its file stays all the
-/// same, as another app was given it (`given::stays`).
+/// deleted without that. One another app was given goes too if the user was
+/// `told` of it (`GivenVideos`); else its file stays for that app.
 #[tauri::command]
 pub(crate) async fn delete_video(
     app: AppHandle,
     state: State<'_, AppState>,
     id: i64,
     anyway: Option<bool>,
-) -> CmdResult<VideoDeleted> {
-    let anyway = anyway.unwrap_or(false);
+    told: Option<GivenVideos>,
+) -> CmdResult<Option<String>> {
+    let (anyway, told) = (anyway.unwrap_or(false), told.unwrap_or_default());
     let handle = app.clone();
     let kept = tauri::async_runtime::spawn_blocking(move || -> CmdResult<anyhow::Result<()>> {
         let keep = || if anyway { Ok(()) } else { crate::footage::keep_used(&handle, id) };
@@ -1371,19 +1364,19 @@ pub(crate) async fn delete_video(
     .await
     .map_err(err)??;
     if let Err(e) = kept {
-        return Ok(VideoDeleted { unkept: Some(format!("{e:#}")), stays: false });
+        return Ok(Some(format!("{e:#}")));
     }
-    let stays = {
+    {
         // Transcribing all of it, asked from here, waits till its files are gone.
         let _turn = crate::videos::turn_to_delete(&app, id);
         let remove = |paths: &Paths, id| remove_kept(&state.storyboards, &state.db, paths, id);
-        delete_kept_video(&state.db, &state.videos, &state.paths, id, remove)?
-    };
+        delete_kept_video(&state.db, &state.videos, &state.paths, id, &told, remove)?;
+    }
     crate::storyboards::forget_gone(&app, id);
     crate::footage::moved(&app, id);
     emit_vod(&app, &state.db.lock().unwrap(), id)?;
     delete_left(&app, id);
-    Ok(VideoDeleted { unkept: None, stays })
+    Ok(None)
 }
 
 /// Deletes VOD `id`'s kept video and what's left of downloading it
@@ -1470,24 +1463,26 @@ pub(crate) fn delete_left(app: &AppHandle, id: i64) {
     drop(thread);
 }
 
-/// `delete_video`'s work, and whether the video stays: `remove` deletes the files (`remove_kept`).
+/// `delete_video`'s work: `remove` deletes the files (`remove_kept`).
 pub(crate) fn delete_kept_video(
     db: &Mutex<Db>,
     videos: &crate::videos::Videos,
     paths: &Paths,
     id: i64,
+    told: &GivenVideos,
     remove: impl FnOnce(&Paths, i64),
-) -> CmdResult<bool> {
+) -> CmdResult<()> {
     // Through to the files' deletion: a download recorded meanwhile, or one
     // a "Keep video" begins meanwhile, waits for it (`Videos::files`).
     let _files = videos.files();
-    let (had, stays) = {
+    let had = {
         let db = db.lock().unwrap();
         let vod = db.vod(id).map_err(err)?.ok_or("That VOD is gone.")?;
         if busy(vod.status) {
             return Err("Its video is still in use: wait until it's transcribed.".into());
         }
-        (vod.media, forget_video(&db, videos, id).map_err(err)?)
+        forget_video(&db, videos, id, told).map_err(err)?;
+        vod.media
     };
     // Forgotten first, so nothing starts on it; deleted with the library let
     // go (a big video can take a moment). Only with a video kept (`had`):
@@ -1497,7 +1492,7 @@ pub(crate) fn delete_kept_video(
     if had {
         remove(paths, id);
     }
-    Ok(stays)
+    Ok(())
 }
 
 /// Whether a VOD is being transcribed, or waiting to be: its kept video may be in use.
@@ -1507,14 +1502,18 @@ pub(crate) fn busy(status: Status) -> bool {
 
 /// Forgets VOD `id`'s kept video (its audio, when that's the video, is
 /// known from it and so goes with it); the caller deletes the files
-/// (`pipeline::remove_media`), once it has let the library go. Whether its
-/// file stays then, as another app was given it (`given::stays`); one a drag
-/// is handing out now is that app's from here (`Videos::going`).
-pub(crate) fn forget_video(db: &Db, videos: &crate::videos::Videos, id: i64) -> anyhow::Result<bool> {
-    videos.going(db, id)?;
-    let stays = given::stays(db, id)?;
-    db.set_media_path(id, None)?;
-    Ok(stays)
+/// (`pipeline::remove_media`), once it has let the library go. One another
+/// app was given is among them if the user was `told` of it
+/// (`Videos::told_of`), but one a drag is handing out now is that app's from
+/// here (`Videos::going`). Both at once: a video still kept mustn't read as
+/// one no app was given, or the next question wouldn't say it was.
+pub(crate) fn forget_video(db: &Db, videos: &crate::videos::Videos, id: i64, told: &GivenVideos) -> anyhow::Result<()> {
+    db.atomically(|db| {
+        if !videos.going(db, id)? && videos.told_of(id, told) {
+            db.take_back_video(id)?;
+        }
+        db.set_media_path(id, None)
+    })
 }
 
 /// Puts VOD `id`'s requests in one of `which` (paused, failed) back in their

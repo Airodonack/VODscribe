@@ -72,7 +72,7 @@ One module per subject.
 - [`footage`](footage): its tests.
 - `fresh.rs`: writes or copies a file where a link may be, never through it.
 - [`fresh`](fresh): its tests.
-- `given.rs`: VODs' videos given to other apps, and what stays of them when the video is deleted.
+- `given.rs`: VODs' videos given to other apps, and what goes or stays of them when the video is deleted.
 - [`given`](given): its tests.
 - `gone.rs`: whether a file that isn't where it was is surely gone, not on a disk that's away.
 - [`gone`](gone): its tests.

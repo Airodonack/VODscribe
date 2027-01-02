@@ -61,6 +61,17 @@ class VideoDownloads {
 
 export const videoDownloads = new VideoDownloads();
 
+/** What Delete all downloaded videos asks of the `count` among them that other apps were given once, a paragraph
+ *  of its own; empty if none. VODscribe can't know whether those apps use them still, and they go too. */
+export function givenAsks(count: number): string {
+  if (!count) return "";
+  const were =
+    count === 1
+      ? "1 of them was once dragged into another app, which may still be using the file."
+      : `${count} of them were once dragged into other apps, which may still be using the files.`;
+  return `\n\n${were}`;
+}
+
 /** What Settings says of the videos Delete all downloaded videos left, if any. */
 export function videosLeft({ stopping, coming, unkept, given }: VideosLeft): string | null {
   const notes: string[] = [];
@@ -81,8 +92,8 @@ export function videosLeft({ stopping, coming, unkept, given }: VideosLeft): str
   if (given)
     notes.push(
       given === 1
-        ? "1 video you dragged into another app stays in the videos folder. Delete it there once that app is done with it."
-        : `${given} videos you dragged into other apps stay in the videos folder. Delete them there once those apps are done with them.`,
+        ? "1 video once dragged into another app stays in the videos folder, as that app may still be using it. Delete it there if you don't need it."
+        : `${given} videos once dragged into other apps stay in the videos folder, as those apps may still be using them. Delete them there if you don't need them.`,
     );
   return notes.join(" ") || null;
 }

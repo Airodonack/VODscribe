@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-given-videos"
+description = "Enables the given_videos command without any pre-configured scope."
+commands.allow = ["given_videos"]
+
+[[permission]]
+identifier = "deny-given-videos"
+description = "Denies the given_videos command without any pre-configured scope."
+commands.deny = ["given_videos"]

@@ -57,7 +57,7 @@ fn a_video_deleted_while_its_storyboard_is_made_is_deleted() {
     is_reading.recv_timeout(WAIT).unwrap();
 
     let remove = |paths: &vodscribe_core::Paths, id| crate::vods::remove_kept(&storyboards, &db, paths, id);
-    crate::vods::delete_kept_video(&db, &videos, &paths, id, remove).unwrap();
+    crate::vods::delete_kept_video(&db, &videos, &paths, id, &Default::default(), remove).unwrap();
     // Then `forget_gone`, as delete_video does.
     storyboards.stop(id);
     let deleted_under_it = has_ended.recv_timeout(WAIT).unwrap();

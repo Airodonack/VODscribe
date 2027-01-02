@@ -96,8 +96,9 @@ export function cancelAsks(vod: Vod, stretches: Pick<Stretch, "status" | "asked_
 }
 
 /** What deleting `vod`'s kept video asks, `clips` being what it says of the edits with its clips. Its
- *  transcript is spoken of only if it has one. */
-export function deleteVideoAsks(vod: Vod, clips: string): string {
+ *  transcript is spoken of only if it has one. One `given` to another app once says so, in a paragraph of its
+ *  own: VODscribe can't know whether that app uses it still, and the file goes too. */
+export function deleteVideoAsks(vod: Vod, clips: string, given: boolean): string {
   const site = siteName(vod);
   // Being transcribed, or waiting to be.
   const transcribing = ["queued", "downloading", "ready", "transcribing"].includes(vod.status);
@@ -109,7 +110,8 @@ export function deleteVideoAsks(vod: Vod, clips: string): string {
   const plays = hasSitePlayer(vod)
     ? `plays on ${site} instead`
     : `plays here again once it's downloaded again (${site} has no player VODscribe can show)`;
-  return `Delete the video of “${vod.title}” to free up space? ${video} ${plays}.${clips}`;
+  const used = given ? "\n\nIt was once dragged into another app, which may still be using the file." : "";
+  return `Delete the video of “${vod.title}” to free up space? ${video} ${plays}.${clips}${used}`;
 }
 
 /** The actions of `target`, in the order a menu lists them. */

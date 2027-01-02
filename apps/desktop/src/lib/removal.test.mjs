@@ -11,7 +11,6 @@ const fakes = {
   "./api": `export const api = globalThis.fake.api;`,
   "./ask": `export const choose = async (...asked) => (globalThis.fake.asked.push(asked), globalThis.fake.choice);`,
   "./edits.svelte": `export const edits = { forVod: () => globalThis.fake.edits };`,
-  "./toasts.svelte": `export const toast = globalThis.fake.toast;`,
 };
 const hooks = `
 import { stripTypeScriptTypes } from "node:module";
@@ -39,30 +38,15 @@ const fake = {
   api: {
     /** @param {unknown[]} args */
     deleteVod: (...args) => (fake.removes.push(args), new Promise((resolve) => (answer = resolve))),
-    /** The app's answers to Delete video, in order. @param {number} id @param {boolean} anyway */
-    deleteVideo: async (id, anyway) => (
-      fake.deletes.push([id, anyway]),
-      { unkept: fake.answers.shift() ?? null, stays: fake.stays.has(id) }
-    ),
-    /** @param {number} id */
-    showGivenVideo: async (id) => void fake.shown.push(id),
-  },
-  toast: {
-    /** @param {string} message @param {{ label: string, run: () => void }} [action] */
-    show: (message, action) => fake.toasts.push([message, action]),
+    /** The app's answers to Delete video, in order. @param {number} id @param {object} told @param {boolean} anyway */
+    deleteVideo: async (id, told, anyway) => (fake.deletes.push([id, told, anyway]), fake.answers.shift() ?? null),
   },
   /** What each Remove was asked: the VOD, its video too, anyway. @type {unknown[][]} */
   removes: [],
-  /** @type {[number, boolean][]} */
+  /** What each Delete video was asked: the VOD, what the user was told, anyway. @type {[number, object, boolean][]} */
   deletes: [],
   /** @type {(string | null)[]} */
   answers: [],
-  /** The VODs whose deleted video's file stays. */
-  stays: new Set(),
-  /** What the toasts said, each with its button. @type {[string, { label: string, run: () => void } | undefined][]} */
-  toasts: [],
-  /** The VODs whose video was shown in its folder. @type {number[]} */
-  shown: [],
   /** @type {string[][]} */
   asked: [],
   /** The button pressed; null for the last one, or Escape (ask.ts `choose`). @type {string | null} */
@@ -71,6 +55,8 @@ const fake = {
   edits: [],
 };
 Object.assign(globalThis, { fake });
+/** What the user was told of videos given to other apps (api.ts `GivenVideos`). */
+const TOLD = { vods: [7], drags: 1 };
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 const { removing, removeVod, deletingVideo, deleteKeptVideo } = await import("./removal.svelte.ts");
@@ -91,12 +77,12 @@ test("a VOD whose Remove has answered isn't shown being removed, though no news 
 test("a video being deleted is shown so till it's gone, and isn't asked for twice", async () => {
   const vod = /** @type {any} */ ({ id: 7, title: "A talk" });
   Object.assign(fake, { answers: [null], deletes: [] });
-  const deleted = deleteKeptVideo(vod);
+  const deleted = deleteKeptVideo(vod, TOLD);
   assert.ok(deletingVideo.has(7), "not shown while its video is deleted");
-  const again = deleteKeptVideo(vod);
+  const again = deleteKeptVideo(vod, TOLD);
   assert.ok(deletingVideo.has(7), "taken for over by the second ask");
   await Promise.all([deleted, again]);
-  assert.deepEqual(fake.deletes, [[7, false]]);
+  assert.deepEqual(fake.deletes, [[7, TOLD, false]]);
   assert.ok(!deletingVideo.has(7), "still shown once it's gone");
 });
 
@@ -106,12 +92,12 @@ test("a video whose used footage can't be kept is deleted only if it's said to g
   const vod = /** @type {any} */ ({ id: 7, title: "A talk" });
   const chosen = async (/** @type {string} */ choice, /** @type {(string | null)[]} */ ...answers) => {
     Object.assign(fake, { choice, answers, asked: [], deletes: [], edits: [{ title: "Best of" }] });
-    await deleteKeptVideo(vod);
+    await deleteKeptVideo(vod, TOLD);
     return fake.deletes;
   };
   assert.deepEqual(await chosen("Try again", "No space left on device", null), [
-    [7, false],
-    [7, false],
+    [7, TOLD, false],
+    [7, TOLD, false],
   ]);
   assert.deepEqual(fake.asked, [
     [
@@ -123,11 +109,11 @@ test("a video whose used footage can't be kept is deleted only if it's said to g
     ],
   ]);
   assert.deepEqual(await chosen("Delete anyway", "No space left on device.", null), [
-    [7, false],
-    [7, true],
+    [7, TOLD, false],
+    [7, TOLD, true],
   ]);
-  assert.deepEqual(await chosen("Keep the video", "No space left on device"), [[7, false]]);
-  assert.deepEqual(await chosen("Keep the video", null), [[7, false]]);
+  assert.deepEqual(await chosen("Keep the video", "No space left on device"), [[7, TOLD, false]]);
+  assert.deepEqual(await chosen("Keep the video", null), [[7, TOLD, false]]);
   assert.deepEqual(fake.asked, [], "asked though it was deleted");
 });
 
@@ -152,17 +138,4 @@ test("a VOD whose stretches in edits can't be kept stays if the question is call
       "Keep the VOD",
     ],
   ]);
-});
-
-// removal.svelte.ts `deleteKeptVideo`: "One another app was given in a drag stays for it, which is said".
-test("a video deleted says so only if its file stays for another app", async () => {
-  Object.assign(fake, { answers: [], deletes: [], stays: new Set([8]), toasts: [] });
-  await deleteKeptVideo(/** @type {any} */ ({ id: 7, title: "A talk" }));
-  assert.equal(fake.toasts.length, 0);
-  await deleteKeptVideo(/** @type {any} */ ({ id: 8, title: "Day 4" }));
-  const [said, action] = fake.toasts[0];
-  assert.match(said, /^“Day 4” was dragged into another app, so its video file stays\./);
-  assert.equal(action?.label, "Show in folder");
-  action?.run();
-  assert.deepEqual(fake.shown, [8]);
 });

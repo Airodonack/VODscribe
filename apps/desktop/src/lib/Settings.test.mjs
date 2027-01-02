@@ -43,7 +43,7 @@ const fakes = {
     export const SECTIONS = [], settingsWindow = { get section() { return globalThis.section; } };`,
   "./toasts.svelte": `export const toast = {};`,
   "./updates.svelte": `export const CANNOT = "This copy can't.", updates = globalThis.updates;`,
-  "./videos.svelte": `export const videosLeft = () => null;`,
+  "./videos.svelte": `export const givenAsks = () => "", videosLeft = () => null;`,
   "./Controls.svelte": component,
   "./DeleteAll.svelte": component,
   "./DownloadStep.svelte": component,

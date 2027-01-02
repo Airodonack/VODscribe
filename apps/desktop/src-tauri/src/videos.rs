@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tauri::{Manager, State};
 use vodscribe_core::asked::Queue;
 use vodscribe_core::db::{Db, Vod};
@@ -40,9 +40,25 @@ pub(crate) const HEIGHTS: [u32; 3] = [480, 720, 1080];
 /// VODs' whole videos downloaded one at a time: each VOD's id, and the
 /// height its video is capped at. Then the lock on the kept videos' files
 /// (`files`), the VODs whose kept video wasn't there as they were opened
-/// (`look_for_kept`) or asked to download (`lacks_video`), and those whose
-/// video a drag is handing out (`giving`).
-pub(crate) struct Videos(Jobs<(i64, u32)>, Mutex<()>, Mutex<HashSet<i64>>, Arc<Mutex<HashMap<i64, usize>>>);
+/// (`look_for_kept`) or asked to download (`lacks_video`), those whose
+/// video a drag is handing out (`giving`), and those whose video one has
+/// handed out since the app started (`taken`).
+pub(crate) struct Videos(
+    Jobs<(i64, u32)>,
+    Mutex<()>,
+    Mutex<HashSet<i64>>,
+    Arc<Mutex<HashMap<i64, usize>>>,
+    Mutex<HandedOut>,
+);
+
+/// The drags that handed out VODs' videos since the app started: how many,
+/// and of each VOD which was its last. So what the user was told before one
+/// (`GivenVideos`) isn't taken for an answer about it.
+#[derive(Default)]
+struct HandedOut {
+    drags: u64,
+    last: HashMap<i64, u64>,
+}
 
 /// Where a VOD's video download is, for the interface: `progress` is None
 /// once it's over (done, stopped or failed), and `error` is set if it failed.
@@ -66,7 +82,7 @@ impl VideoProgress {
 
 impl Videos {
     pub(crate) fn new() -> Self {
-        Videos(Jobs::new(), Mutex::default(), Mutex::default(), Arc::default())
+        Videos(Jobs::new(), Mutex::default(), Mutex::default(), Arc::default(), Mutex::default())
     }
 
     /// Ends the queue for good (`Jobs::close`).
@@ -107,9 +123,20 @@ impl Videos {
     /// `Db::set_gone`), to be deleted: one a drag is handing out now is the
     /// other app's from here, which may yet take it. Under the library's hold
     /// it's let go of under, which a drag names it under too (`linked_out`).
-    pub(crate) fn going(&self, db: &Db, id: i64) -> Result<()> {
+    /// Whether one is.
+    pub(crate) fn going(&self, db: &Db, id: i64) -> Result<bool> {
         let out = self.3.lock().unwrap().contains_key(&id);
-        if out { given::taken_as_it_goes(db, id) } else { Ok(()) }
+        if out {
+            given::taken_as_it_goes(db, id)?;
+        }
+        Ok(out)
+    }
+
+    /// Whether VOD `id`'s video is one the user was told of in `told`, and no
+    /// other app was given it since.
+    pub(crate) fn told_of(&self, id: i64, told: &GivenVideos) -> bool {
+        let last = self.4.lock().unwrap().last.get(&id).copied().unwrap_or(0);
+        told.vods.contains(&id) && last <= told.drags
     }
 
     /// Starts the queue's thread, once the app's state is in place, with
@@ -895,6 +922,27 @@ async fn keep_used(app: &AppHandle, videos: Vec<i64>) -> CmdResult<Vec<i64>> {
     tauri::async_runtime::spawn_blocking(move || videos.into_iter().filter(kept).collect()).await.map_err(err)
 }
 
+/// The VODs whose kept video another app was given once (`given::once_given`),
+/// as the user is told when asked whether to delete it. The page gives it back
+/// with the answer: the files of those go too, and of no other, nor of one
+/// given out again since (`Videos::told_of`).
+#[derive(Serialize, Deserialize, Default, Debug, Clone, PartialEq)]
+pub(crate) struct GivenVideos {
+    vods: Vec<i64>,
+    /// How many drags had handed out videos by then (`HandedOut`).
+    drags: u64,
+}
+
+/// What to tell the user, as it is now, before Delete video or Delete all
+/// videos.
+#[tauri::command]
+pub(crate) async fn given_videos(state: State<'_, AppState>) -> CmdResult<GivenVideos> {
+    // (A drag over is noted under the library's hold: `taken`.)
+    let db = state.db.lock().unwrap();
+    let drags = state.videos.4.lock().unwrap().drags;
+    Ok(GivenVideos { vods: given::once_given(&db).map_err(err)?, drags })
+}
+
 /// How many VODs have their video after Delete all videos, or will, for
 /// Settings to say.
 #[derive(Serialize)]
@@ -906,8 +954,8 @@ pub(crate) struct Left {
     coming: usize,
     /// Kept, as what edits use of them couldn't be (`footage::keep_used`).
     unkept: usize,
-    /// Those another app was given, of VODs that no longer have them, now or
-    /// from before (`given::left_for_others`).
+    /// Those another app was given, of VODs that no longer have them: removed,
+    /// or given it once the user had been asked (`given::left_for_others`).
     given: usize,
 }
 
@@ -919,9 +967,16 @@ pub(crate) struct Left {
 /// on, with that video. What edits use of each is kept first
 /// (`footage::keep_used`); a video it can't be kept from stays. What's kept of
 /// a removed VOD for the edits that use it stays too (`footage::is_kept`): no
-/// site has it. Returns how many are left, those another app was given too.
+/// site has it. The files of those another app was given go if the user was
+/// `told` of it (`GivenVideos`). Returns how many are left, those that stay
+/// for another app too.
 #[tauri::command]
-pub(crate) async fn delete_all_videos(app: AppHandle, state: State<'_, AppState>) -> CmdResult<Left> {
+pub(crate) async fn delete_all_videos(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    told: Option<GivenVideos>,
+) -> CmdResult<Left> {
+    let told = told.unwrap_or_default();
     state.videos.stop_all(&app);
     let videos: Vec<i64> = {
         let vods = state.db.lock().unwrap().vods().map_err(err)?;
@@ -960,7 +1015,7 @@ pub(crate) async fn delete_all_videos(app: AppHandle, state: State<'_, AppState>
                 continue;
             }
             if vod.media
-                && let Err(e) = crate::vods::forget_video(&db, &state.videos, vod.id)
+                && let Err(e) = crate::vods::forget_video(&db, &state.videos, vod.id, &told)
             {
                 failed = Err(err(e));
                 break;
@@ -1049,22 +1104,21 @@ pub(crate) fn linked_out(app: &AppHandle, id: i64, used: &[String]) -> Option<Li
 }
 
 /// VODs' videos went to another app, each as the file `linked_out` gave, so
-/// that stays when the video is deleted (`given::let_go`). Not noted before: a
-/// drag called off leaves the names the app's to delete.
+/// that stays when the video is deleted (`given::let_go`), unless the user is
+/// told of it first (`GivenVideos`). Not noted before: a drag called off leaves
+/// the names the app's to delete.
 pub(crate) fn taken(app: &AppHandle, given: &[(i64, PathBuf)]) {
     let state = app.state::<AppState>();
     let db = state.db.lock().unwrap();
+    {
+        let mut out = state.videos.4.lock().unwrap();
+        out.drags += 1;
+        let drag = out.drags;
+        out.last.extend(given.iter().map(|&(id, _)| (id, drag)));
+    }
     for (id, file) in given.iter().cloned() {
         crate::clips::note_given(app, &db, move |db| db.give_video(id, &file));
     }
-}
-
-/// Shows in the file manager what stays of VOD `id`'s deleted video, as
-/// another app was given it (`given::left_of`).
-#[tauri::command]
-pub(crate) async fn show_given_video(app: AppHandle, state: State<'_, AppState>, id: i64) -> CmdResult<()> {
-    let left = given::left_of(&state.db.lock().unwrap(), &state.paths, id).map_err(err)?;
-    crate::system::reveal(&app, &left.ok_or("Its file is gone.")?)
 }
 
 /// Opens the folder the downloaded videos are in, in the system file manager:

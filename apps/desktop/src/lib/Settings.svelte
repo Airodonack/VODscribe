@@ -17,6 +17,7 @@
     type Device,
     type DownloadProgress,
     type FfmpegCodecs,
+    type GivenVideos,
     type GpuStatus,
     type UnlistenFn,
   } from "./api";
@@ -29,7 +30,7 @@
   import { foundVodscription, shows } from "./asks";
   import Tip from "./Tip.svelte";
   import { CANNOT, updates } from "./updates.svelte";
-  import { videosLeft } from "./videos.svelte";
+  import { givenAsks, videosLeft } from "./videos.svelte";
   import { SECTIONS, settingsWindow } from "./settingsWindow.svelte";
 
   /** `oncleared`: Repair is over, having deleted all it does (`whole`) or stopped partway: setup may be needed. */
@@ -207,17 +208,21 @@
   const openSupport = new Attempt(() => openOutside(SUPPORT));
 
   let videosNote = $state<string | null>(null);
+  // What was said of those other apps were given, as it was asked: only they go too.
+  let told: GivenVideos | null = null;
   const deleteVideos = new Attempt(async () => {
     videosNote = null;
-    videosNote = videosLeft(await api.deleteAllVideos());
+    videosNote = videosLeft(await api.deleteAllVideos(told));
     asked++;
     mediaBytes = await api.mediaSize();
   });
   async function deleteAllVideos() {
+    told = await api.givenVideos().catch(() => null);
     const ok = await ask(
       `Delete all downloaded videos${mediaBytes ? ` (${formatBytes(mediaBytes)})` : ""}? Transcripts, clips and what your edits use stay; ` +
         "VODs from Kick, Twitch and YouTube then play from their sites, and others have to be downloaded again to play. " +
-        "Downloads under way stop, and so does transcribing from a video, keeping what's transcribed so far.",
+        "Downloads under way stop, and so does transcribing from a video, keeping what's transcribed so far." +
+        givenAsks(told?.vods.length ?? 0),
       "Delete videos",
       "Keep",
     );

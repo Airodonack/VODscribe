@@ -51,7 +51,7 @@ fn a_name_goes_with_its_video_unless_an_app_has_it() {
     let (vod, video, name) = named(&lib, "taken", "A talk.mp4");
     lib.db.give_video(vod, &name).unwrap();
     assert_eq!(lib.db.video_given(vod).unwrap(), Some(Given::Name));
-    assert!(stays(&lib.db, vod).unwrap());
+    assert_eq!(once_given(&lib.db).unwrap(), [vod]);
     assert!(!delete(&lib, vod));
     assert!(!video.exists(), "the app's own file stays");
     assert_eq!(fs::read(&name).unwrap(), b"video");
@@ -71,7 +71,7 @@ fn a_file_itself_given_is_never_deleted() {
     let (vod, video) = kept(&lib, "no links");
     db.give_video(vod, &video).unwrap();
     assert_eq!(db.video_given(vod).unwrap(), Some(Given::File("mp4".into())));
-    assert!(stays(db, vod).unwrap());
+    assert_eq!(once_given(db).unwrap(), [vod]);
     let part = paths.vod_home(vod).media().join(format!("{vod}.f251.webm.part"));
     fs::write(&part, b"x").unwrap();
     assert!(!delete(&lib, vod));
@@ -88,6 +88,63 @@ fn a_file_itself_given_is_never_deleted() {
     let video = keep(&lib, vod, b"again");
     assert!(!delete(&lib, vod));
     assert!(!video.exists(), "the new one stays");
+}
+
+/// One another app was given goes with all its names, or as the file itself,
+/// once the user said so (given.rs `Db::take_back_video`: "the app's own
+/// again, to delete with all its names"), killed before any of it was deleted
+/// too; but not a name of a video the VOD had before.
+#[test]
+fn a_given_video_taken_back_goes_with_all_its_names() {
+    for killed in [false, true] {
+        let lib = Library::new();
+        let (db, paths) = (&lib.db, &lib.paths);
+        let (by_name, _, before) = named(&lib, "named", "A talk.mp4");
+        db.give_video(by_name, &before).unwrap();
+        delete(&lib, by_name);
+        let video = keep(&lib, by_name, b"in better quality");
+        let names = ["A talk (2).mp4", "Retitled.mp4"].map(|name| before.with_file_name(name));
+        for name in &names {
+            fs::hard_link(&video, name).unwrap();
+        }
+        db.give_video(by_name, &names[0]).unwrap();
+        let (itself, file) = kept(&lib, "itself");
+        db.give_video(itself, &file).unwrap();
+        assert_eq!(once_given(db).unwrap(), [by_name, itself]);
+        for vod in [by_name, itself] {
+            db.take_back_video(vod).unwrap();
+            db.set_media_path(vod, None).unwrap();
+            if !killed {
+                assert!(!remove_media(db, paths, vod).unwrap());
+            }
+        }
+        if killed {
+            finish_media(db, paths).unwrap();
+        }
+        let left: Vec<_> = [&video, &names[0], &names[1], &file].into_iter().filter(|file| file.exists()).collect();
+        assert_eq!(left, Vec::<&PathBuf>::new(), "killed: {killed}");
+        assert_eq!(fs::read(&before).unwrap(), b"video", "one no one was asked about went, killed: {killed}");
+        assert_eq!(db.video_left(itself).unwrap(), None, "still to delete at each start");
+    }
+}
+
+/// The user is told only of a video another app may use where it is (given.rs
+/// `once_given`): not one that app moved away, or took none of, or one no
+/// longer kept, or of a VOD removed.
+#[test]
+fn only_a_video_an_app_may_still_use_is_told_of() {
+    let lib = Library::new();
+    let db = &lib.db;
+    let [told, moved, deleted, gone] = ["told", "moved", "deleted", "gone"].map(|of| {
+        let (vod, _, name) = named(&lib, of, "A talk.mp4");
+        db.give_video(vod, &name).unwrap();
+        (vod, name)
+    });
+    named(&lib, "called off", "A talk.mp4");
+    fs::rename(&moved.1, lib.files.join("theirs.mp4")).unwrap();
+    delete(&lib, deleted.0);
+    db.set_gone(gone.0).unwrap();
+    assert_eq!(once_given(db).unwrap(), [told.0]);
 }
 
 /// Killed at any step of a deletion, the next start finishes it: the names
@@ -201,7 +258,7 @@ fn a_new_video_is_the_apps_own_beside_the_names_of_the_one_before() {
     delete(&lib, vod);
     let video = keep(&lib, vod, b"in better quality");
     assert_eq!(lib.db.video_given(vod).unwrap(), Some(Given::Before));
-    assert!(!stays(&lib.db, vod).unwrap());
+    assert_eq!(once_given(&lib.db).unwrap(), [] as [i64; 0]);
     let name = lib.paths.given_names(vod).join("A talk (2).mp4");
     fs::hard_link(&video, &name).unwrap();
     delete(&lib, vod);
@@ -274,12 +331,11 @@ fn the_names_of_a_video_deleted_by_hand_go_with_it() {
     assert!(name.is_file(), "the file another app has went");
 }
 
-/// What's left only for other apps is counted, each video once, and found to
-/// be shown: a name, or the file itself, of a VOD's deleted video or of a VOD
-/// removed; not one still kept, nor a file that's no video (given.rs
-/// `left_for_others`, `left_of`).
+/// What's left only for other apps is counted, each video once: a name, or
+/// the file itself, of a VOD's deleted video or of a VOD removed; not one
+/// still kept, nor a file that's no video (given.rs `left_for_others`).
 #[test]
-fn what_is_left_for_other_apps_is_counted_and_found() {
+fn what_is_left_for_other_apps_is_counted() {
     let lib = Library::new();
     let (db, paths) = (&lib.db, &lib.paths);
     let (by_name, _, name) = named(&lib, "named", "A talk.mp4");
@@ -293,14 +349,10 @@ fn what_is_left_for_other_apps_is_counted_and_found() {
     assert_eq!(left_for_others(db, paths).unwrap(), 1);
     delete(&lib, itself);
     assert_eq!(left_for_others(db, paths).unwrap(), 2);
-    assert_eq!(left_of(db, paths, itself).unwrap(), Some(video.clone()));
-    let shown = left_of(db, paths, by_name).unwrap().expect("a name");
-    assert!(same_file(&shown, &name), "{shown:?}");
     // Its VOD removed, the row gone with it, a name is still there.
     db.delete_vod(by_name).unwrap();
     assert_eq!(left_for_others(db, paths).unwrap(), 2);
     fs::remove_file(video).unwrap();
-    assert_eq!(left_of(db, paths, itself).unwrap(), None);
     assert_eq!(left_for_others(db, paths).unwrap(), 1);
 }
 

@@ -411,12 +411,12 @@ export interface DragEnded {
   resolve?: "refused" | "maybe" | null;
 }
 
-/** What Delete video came to (src-tauri vods.rs `VideoDeleted`). */
-export interface VideoDeleted {
-  /** Why what edits use of it couldn't be kept: nothing was deleted then. */
-  unkept: string | null;
-  /** Its file stays all the same: another app was given it in a drag. */
-  stays: boolean;
+/** The VODs whose downloaded video another app was given once, in a drag, as the user is told before it's
+ *  deleted (src-tauri videos.rs `GivenVideos`). Given back with the answer: those files go too, and no others. */
+export interface GivenVideos {
+  vods: number[];
+  /** How many drags had handed out videos by then: one given out again since stays. */
+  drags: number;
 }
 
 /** A drag of clips' files out of the window let go on another app before
@@ -1135,11 +1135,12 @@ export const api = {
   stopVideo: (id: number) => invoke<void>("stop_video", { id }),
   /** VODs whose video is downloading or waiting to. */
   videoDownloads: () => invoke<number[]>("video_downloads"),
-  /** Deletes every downloaded video, first keeping what edits use of each, but for those it says are left. */
-  deleteAllVideos: () => invoke<VideosLeft>("delete_all_videos"),
+  /** What to tell before Delete video or Delete all downloaded videos, as it is now. */
+  givenVideos: () => invoke<GivenVideos>("given_videos"),
+  /** Deletes every downloaded video, first keeping what edits use of each, but for those it says are left. Those
+   *  another app was given go only if the user was `told`. */
+  deleteAllVideos: (told: GivenVideos | null) => invoke<VideosLeft>("delete_all_videos", { told }),
   openVideosDir: () => invoke<void>("open_videos_dir"),
-  /** Shows VOD `id`'s deleted video in its folder, where it stays for the app it was dragged into. */
-  showGivenVideo: (id: number) => invoke<void>("show_given_video", { id }),
   listVods: () => invoke<Vod[]>("list_vods"),
   libraryOrder: () => invoke<LibraryItem[]>("library_order"),
   reorderLibrary: (items: LibraryItem[]) => invoke<void>("reorder_library", { items }),
@@ -1243,8 +1244,10 @@ export const api = {
   deleteHeldClips: () => invoke<void>("delete_held_clips"),
   setPlayable: (playable: Playable) => invoke<void>("set_playable", { playable }),
   /** Deletes the video kept for VOD `id`, keeping its transcript, and first what edits use of it, or not
-   *  (`anyway`). If that can't be kept, nothing is deleted. */
-  deleteVideo: (id: number, anyway = false) => invoke<VideoDeleted>("delete_video", { id, anyway }),
+   *  (`anyway`). If that can't be kept, nothing is deleted and the answer is why; otherwise null. One another
+   *  app was given goes only if the user was `told`. */
+  deleteVideo: (id: number, told: GivenVideos, anyway = false) =>
+    invoke<string | null>("delete_video", { id, anyway, told }),
   clearCache: () => invoke<void>("clear_cache"),
   /** What deleting all VODscribe's data would delete, and what would stay (erase.rs). */
   eraseListing: () => invoke<EraseListing>("erase_listing"),

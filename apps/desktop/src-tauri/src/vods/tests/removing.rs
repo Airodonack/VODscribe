@@ -875,7 +875,7 @@ fn deleting_a_vods_video_keeps_what_an_edit_uses_of_it() {
     keep_video(&app, vod.id);
     let file = app.db().playable_path(vod.id).unwrap().unwrap();
     app.yt_dlp.refuses(&vod.info.url);
-    assert_eq!(app.invoke("delete_video", json!({ "id": vod.id })), Ok(json!({ "unkept": null, "stays": false })));
+    assert_eq!(app.invoke("delete_video", json!({ "id": vod.id })), Ok(Value::Null));
     assert!(!Path::new(&file).exists(), "its video is still there");
     let footage = crate::footage::find(app.handle(), &app.db(), vod.id, 40.0, 50.0).expect("what the edit uses");
     let media = Media::read(&footage.path).unwrap();
@@ -898,16 +898,10 @@ fn a_video_whose_used_footage_cant_be_kept_stays_unless_deleted_anyway() {
     let file = app.db().playable_path(vod.id).unwrap().unwrap();
     app.ffmpeg.fails_at(0.5, "No space left on device");
     let why = app.invoke("delete_video", json!({ "id": vod.id })).unwrap();
-    assert!(
-        why["unkept"].as_str().is_some_and(|why| why.contains("No space left on device")),
-        "the reason given: {why}"
-    );
+    assert!(why.as_str().is_some_and(|why| why.contains("No space left on device")), "the reason given: {why}");
     assert!(Path::new(&file).is_file(), "its video is gone");
     assert!(app.db().vod(vod.id).unwrap().unwrap().media, "it says its video isn't kept");
-    assert_eq!(
-        app.invoke("delete_video", json!({ "id": vod.id, "anyway": true })),
-        Ok(json!({ "unkept": null, "stays": false }))
-    );
+    assert_eq!(app.invoke("delete_video", json!({ "id": vod.id, "anyway": true })), Ok(Value::Null));
     assert!(!Path::new(&file).exists(), "its video is still there");
 }
 
@@ -931,7 +925,7 @@ fn deleting_a_vods_video_while_its_transcription_waits_cancels_it_keeping_its_li
     // worker's first batch, through to 0:30.
     let line = Segment { start: 12.0, end: 14.0, text: "The Eagle has landed".into(), words: Vec::new() };
     app.db().replace_segments(vod.id, request, (0.0, Some(30.0)), &[line], 30.0).unwrap();
-    assert_eq!(app.invoke("delete_video", json!({ "id": vod.id })), Ok(json!({ "unkept": null, "stays": false })));
+    assert_eq!(app.invoke("delete_video", json!({ "id": vod.id })), Ok(Value::Null));
     assert!(!Path::new(&file).exists(), "its video is still there");
     assert!(!app.db().vod(vod.id).unwrap().unwrap().media, "it says its video is kept");
     assert!(app.db().requests(vod.id).unwrap().is_empty(), "its transcription still waits");
@@ -958,7 +952,7 @@ fn deleting_a_vods_video_while_it_is_transcribed_stops_the_transcription() {
     app.worker().holds(&gate);
     app.asked(vod.id, 0.0, None);
     app.held(vod.id, &gate);
-    assert_eq!(app.invoke("delete_video", json!({ "id": vod.id })), Ok(json!({ "unkept": null, "stays": false })));
+    assert_eq!(app.invoke("delete_video", json!({ "id": vod.id })), Ok(Value::Null));
     assert!(!Path::new(&file).exists(), "its video is still there");
     assert!(!app.db().vod(vod.id).unwrap().unwrap().media, "it says its video is kept");
     // The gate stays shut: the transcription was stopped, not let go on.
@@ -1302,9 +1296,10 @@ fn delete_video_takes_the_library_before_the_queue() {
     let vod = a_site_vod(&app);
     keep_video(&app, vod.id);
     let id = vod.id;
-    let delete = move |app: AppHandle| tauri::async_runtime::block_on(delete_video(app.clone(), app.state(), id, None));
+    let delete =
+        move |app: AppHandle| tauri::async_runtime::block_on(delete_video(app.clone(), app.state(), id, None, None));
     let (first, deleted) = took_the_library_first(&app, delete);
-    assert_eq!(deleted, Ok(VideoDeleted { unkept: None, stays: false }));
+    assert_eq!(deleted, Ok(None));
     assert!(first, "the queue taken before the library");
 }
 
@@ -1320,7 +1315,7 @@ fn delete_all_videos_takes_the_library_before_the_queue() {
     eventually("the request ready", || app.db().stretch(request).unwrap().unwrap().status == Status::Ready);
     let delete = |app: AppHandle| {
         let state = app.state::<AppState>();
-        tauri::async_runtime::block_on(crate::videos::delete_all_videos(app.clone(), state))
+        tauri::async_runtime::block_on(crate::videos::delete_all_videos(app.clone(), state, None))
     };
     let (first, deleted) = took_the_library_first(&app, delete);
     assert_eq!(deleted.map(|_| ()), Ok(()));
