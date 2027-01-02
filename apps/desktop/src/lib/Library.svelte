@@ -71,7 +71,8 @@
     /** Whether the pane is hidden (its drops still add), and showing it again. */
     hidden?: boolean;
     onshow?: () => void;
-    onselect: (id: number | null) => void;
+    /** A row's VOD picked, or one added, at the moment its link asked for (`at`). */
+    onselect: (id: number | null, at?: number) => void;
     onreorder: (items: LibraryItem[]) => void;
     onopenedit: (id: number) => void;
   } = $props();
@@ -121,7 +122,7 @@
   // couldn't add shows under the form, and so does a row's action that failed
   // (`failed`), each until it's dismissed or its like is tried again.
   // What's added is opened, paused, to watch, clip or transcribe.
-  const adder = new Adder((id) => onselect(id), { hidden: () => hidden, show: () => onshow() });
+  const adder = new Adder((id, at) => onselect(id, at), { hidden: () => hidden, show: () => onshow() });
   let failed = $state<string | null>(null);
 
   async function add(event: SubmitEvent) {

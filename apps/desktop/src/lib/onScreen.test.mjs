@@ -8,7 +8,7 @@ import { after, test } from "node:test";
 
 // The component's own script, and what a spec looks at in it (`look`).
 const looks = {
-  "/App.svelte": `{ select, play, undo: () => undoRedo(false), key: onWindowKey, search: (words) => (query = words), gone: () => (playing = null) }`,
+  "/App.svelte": `{ select, pick, play, playing: () => $state.snapshot(playing), undo: () => undoRedo(false), key: onWindowKey, search: (words) => (query = words), gone: () => (playing = null) }`,
 };
 const component = "export default function Part() {}";
 const fakes = {
@@ -209,4 +209,29 @@ test("Ctrl+C copies from the VOD in the player with its row closed", async () =>
   cuts.selection = { start: 1, end: 2 };
   await ctrl("c");
   assert.deepEqual(copied, [{ kind: "range", vodId: 1, start: 1, end: 2 }]);
+});
+
+// App.svelte `pick`: "One added by a link to a moment (`at`) opens there, paused, and is still left where it was".
+test("a VOD added by a link to a moment opens there, paused, over whatever was open", async () => {
+  const { nav } = await import("./nav.svelte.ts");
+  const there = { vodId: 2, at: { time: 30, play: false } };
+  edits.openEdit(5);
+  await settle();
+  look.pick(2, 30);
+  await settle();
+  assert.deepEqual(look.playing(), there);
+  assert.equal(edits.openId, null);
+  assert.deepEqual(inView, { kind: "vod", id: 2 });
+  // Its link pasted again with it open, at another moment, then at its start.
+  nav.note({ kind: "vod", id: 2 }, { time: 45 });
+  look.pick(2, 0);
+  assert.deepEqual(look.playing(), { ...there, at: { time: 0, play: false } });
+  nav.note({ kind: "vod", id: 2 }, { time: 0 });
+  assert.equal(nav.lastSeen({ kind: "vod", id: 2 })?.time, 45);
+  // Without a time, it stays as it is; another opens where it was left.
+  look.pick(2);
+  assert.deepEqual(look.playing(), { ...there, at: { time: 0, play: false } });
+  look.pick(1);
+  assert.deepEqual(look.playing(), { vodId: 1, at: null });
+  await settle();
 });

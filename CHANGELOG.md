@@ -20,6 +20,7 @@ Clips now resize by dragging their edges, whole VODs and edits drag out of the l
 - Edits can transcribe what they use. Press Transcribe in the edit's transcript, even for a VOD you've removed.
 - Transcribing uses footage already downloaded. A stretch whose video is here for an edit or a clip downloads nothing.
 - Removed chapters stay out of edits. A chapter or highlight taken out of an edit doesn't return with more of its video, and Put back, under the list, returns it.
+- Links with a time open there. Paste or drop one from YouTube or Twitch, such as YouTube's Share gives.
 - Remove says what stays and goes. Of a file you added, its second button now says it deletes the transcript, as the file always stays.
 - New VODs keep their files together. Each VOD and edit added from now on has a folder of its own in VODscribe's.
 - Your library from before is kept. Older versions can't use yours properly after this one, so a copy to go back with stays until you delete it in Settings › Storage.

@@ -3,11 +3,12 @@
 // the errors of everything added together are shown together once the queue is
 // done. Links go through the app's check (yt-dlp's probe); files are probed
 // with ffmpeg. Adding doesn't transcribe; the first VOD of each add is opened
-// (`onadded`), to watch, clip or transcribe. What's still waiting as the app
-// quits is added at the next start (`takeUp`).
+// (`onadded`), to watch, clip or transcribe, at the moment its link asks for
+// if it does (`momentOf`), which goes no further than that. What's still
+// waiting as the app quits is added at the next start (`takeUp`).
 
 import { api } from "./api";
-import { labelOf } from "./platform";
+import { labelOf, momentOf } from "./platform";
 import { load, save } from "./stored";
 
 /** Where what's waiting to be added or being added is kept, oldest first, till it's in, fails or is canceled. */
@@ -41,6 +42,12 @@ export function linksIn(text: string): string[] {
   return (apart.match(/https?:\/\/\S+/gi) ?? []).map((link) => link.replace(/[,;]+$/, ""));
 }
 
+/** A link's VOD now in the library, and the moment to open it at, if its link asks for one it has. */
+interface In {
+  id: number;
+  at?: number;
+}
+
 /** What the library says of a file picker that failed with `e`. One file whose
  *  name isn't text, as a Linux disk may hold, and none of those picked come. */
 export const pickerFailed = (e: unknown) =>
@@ -66,13 +73,16 @@ export class Adder {
   #queued = 0;
   #errors: string[] = [];
 
-  /** Told the id of the first VOD each add brings in. */
-  #onadded: (id: number) => void;
+  /** Told the id of the first VOD each add brings in, and the moment its link asks for, if it does. */
+  #onadded: (id: number, at?: number) => void;
   #pane: Pane;
   /** The toast saying something's being added, while there's one. */
   #saying: number | null = null;
 
-  constructor(onadded: (id: number) => void = () => {}, pane: Pane = { hidden: () => false, show: () => {} }) {
+  constructor(
+    onadded: (id: number, at?: number) => void = () => {},
+    pane: Pane = { hidden: () => false, show: () => {} },
+  ) {
     this.#onadded = onadded;
     this.#pane = pane;
   }
@@ -134,16 +144,17 @@ export class Adder {
     void api.cancelAdd(key).catch(() => {});
   }
 
-  /** Adds link `p.label` came from; its VOD's id, or null if it failed or was canceled (even as it came in).
+  /** Adds link `p.label` came from; its VOD, or null if it failed or was canceled (even as it came in).
    *  `named`: one of several added, so its error says which it's of (a file's always does). */
-  async #addLink(url: string, p: Pending, failed: string[], named = false): Promise<number | null> {
+  async #addLink(url: string, p: Pending, failed: string[], named = false): Promise<In | null> {
     if (this.#canceled.has(p.key)) {
       this.#done(p);
       return null;
     }
     this.#start(p);
-    const id = await api.addVod(url, p.key).then(
-      (added) => added.vod.id,
+    const { link, at } = momentOf(url);
+    const vod = await api.addVod(link, p.key).then(
+      ({ vod }): In => (at !== null && at < (vod.duration || Infinity) ? { id: vod.id, at } : { id: vod.id }),
       (e) => {
         if (!this.#canceled.has(p.key)) failed.push(named ? `${short(p.label)}: ${e}` : String(e));
         return null;
@@ -151,7 +162,7 @@ export class Adder {
     );
     const canceled = this.#canceled.has(p.key);
     this.#done(p);
-    return canceled ? null : id;
+    return canceled ? null : vod;
   }
 
   /** Adds what was pasted, a link or several, and opens the first that's in.
@@ -165,13 +176,13 @@ export class Adder {
 
   /** Adds a pasted link, and opens it; true if it was added. */
   async link(url: string): Promise<boolean> {
-    let id: number | null = null;
+    let vod: In | null = null;
     const p = this.#standIn(url);
     await this.#enqueue(async (errors) => {
-      id = await this.#addLink(url, p, errors);
-      if (id !== null) this.#onadded(id);
+      vod = await this.#addLink(url, p, errors);
+      if (vod) this.#onadded(vod.id, vod.at);
     });
-    return id !== null;
+    return vod !== null;
   }
 
   /**
@@ -216,10 +227,10 @@ export class Adder {
     await this.#enqueue(async (failed) => {
       // The first one added is opened, as soon as it's in.
       let opened = !opens;
-      const added = (id: number | null | undefined) => {
-        if (id == null || opened) return;
+      const added = (vod: In | null | undefined) => {
+        if (!vod || opened) return;
         opened = true;
-        this.#onadded(id);
+        this.#onadded(vod.id, vod.at);
       };
       const several = links.length + files.length > 1;
       for (const [i, link] of links.entries()) {
@@ -238,7 +249,7 @@ export class Adder {
             (r) => {
               if (this.#canceled.has(p.key)) return;
               failed.push(...r.errors);
-              added(r.vods[0]?.id);
+              added(r.vods[0] && { id: r.vods[0].id });
             },
             (e) => failed.push(String(e)),
           );

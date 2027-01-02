@@ -20,6 +20,7 @@ import {
   labelOf,
   linksHaveTime,
   listed,
+  momentOf,
   siteName,
   twitchId,
   twitchNumber,
@@ -230,6 +231,67 @@ test("a moment link floors its time to the second and never goes below 0", () =>
   assert.equal(watchUrl(twitch, -1), "https://www.twitch.tv/videos/2901646294?t=0h0m0s");
   const other = vodOf("rumble", "x", "https://rumble.com/v1-x.html");
   assert.equal(watchUrl(other, 0.9), "https://rumble.com/v1-x.html?t=0");
+});
+
+// platform.ts `timeIn`: "A time as links say it, in seconds ("83", "83s", "1m23s", "1h2m3s"); null for anything else."
+test("a link's time is read in each form sites write it", () => {
+  const link = "https://www.youtube.com/watch?v=noa29qsTc4g";
+  const forms = { 0: 0, 83: 83, "83s": 83, "1m23s": 83, "1h2m3s": 3723, "0h1m5s": 65, "1H2M3S": 3723, "2h": 7200 };
+  for (const [t, at] of Object.entries(forms)) assert.deepEqual(momentOf(`${link}&t=${t}`), { link, at }, t);
+  for (const t of ["", "abc", "-5", "1.5", "s", "3s2m", "1:23", "1e3", "9".repeat(400)])
+    assert.deepEqual(momentOf(`${link}&t=${t}`), { link, at: null }, `“${t}” is no time, nor part of the VOD's link`);
+});
+
+// platform.ts `momentOf`: "YouTube and Twitch say it in the query or after the `#`."
+test("a YouTube or Twitch link's time is taken out of it wherever it is", () => {
+  for (const [given, link] of [
+    ["https://youtu.be/noa29qsTc4g?si=abc&t=83", "https://youtu.be/noa29qsTc4g?si=abc"],
+    ["https://youtu.be/noa29qsTc4g?t=83", "https://youtu.be/noa29qsTc4g"],
+    ["https://www.youtube.com/watch?t=83&v=noa29qsTc4g", "https://www.youtube.com/watch?v=noa29qsTc4g"],
+    ["https://www.youtube.com/watch?v=noa29qsTc4g#t=1m23s", "https://www.youtube.com/watch?v=noa29qsTc4g"],
+    ["https://m.youtube.com/watch?v=noa29qsTc4g&t=83s", "https://m.youtube.com/watch?v=noa29qsTc4g"],
+    ["https://www.youtube.com/embed/noa29qsTc4g?start=83", "https://www.youtube.com/embed/noa29qsTc4g"],
+    ["https://www.youtube.com/watch?v=noa29qsTc4g&time_continue=83", "https://www.youtube.com/watch?v=noa29qsTc4g"],
+    ["https://www.youtube.com/live/noa29qsTc4g?t=83", "https://www.youtube.com/live/noa29qsTc4g"],
+    ["https://www.youtube.com/shorts/noa29qsTc4g?t=83", "https://www.youtube.com/shorts/noa29qsTc4g"],
+    ["https://www.twitch.tv/videos/2971289997?t=0h1m23s", "https://www.twitch.tv/videos/2971289997"],
+    ["https://m.twitch.tv/videos/2971289997?t=83s", "https://m.twitch.tv/videos/2971289997"],
+    ["https://www.twitch.tv/airodonack/v/2971289997#t=83", "https://www.twitch.tv/airodonack/v/2971289997"],
+  ])
+    assert.deepEqual(momentOf(given), { link, at: 83 }, given);
+  // The first that says one; a fragment that's no time stays.
+  const link = "https://www.youtube.com/watch?v=noa29qsTc4g";
+  assert.deepEqual(momentOf(`${link}&t=x&start=5#t=9`), { link, at: 5 });
+  assert.deepEqual(momentOf(`${link}&t=5#chat`), { link: `${link}#chat`, at: 5 });
+});
+
+test("a link with no time of its site's is left as it is", () => {
+  for (const link of [
+    "https://www.youtube.com/watch?v=a%20b",
+    "https://kick.com/airodonack/videos/01a2a87f?t=83",
+    "https://clips.twitch.tv/FunnyClipName-AbCd123?t=83",
+    "https://www.twitch.tv/airodonack/clip/FunnyClipName-AbCd123?t=83",
+    "https://notyoutube.com/watch?v=abc&start=83",
+    "youtube.com/watch?v=abc&t=83",
+    "no link",
+    "",
+  ])
+    assert.deepEqual(momentOf(link), { link, at: null }, link);
+});
+
+test("the links to a moment VODscribe copies come back to it", () => {
+  const youtube = vodOf("youtube", "noa29qsTc4g", "https://www.youtube.com/watch?v=noa29qsTc4g");
+  const twitch = vodOf("twitch", "v2971289997", "https://www.twitch.tv/videos/2971289997");
+  for (const vod of [youtube, twitch])
+    for (const time of [0, 65, 3723.9])
+      assert.deepEqual(momentOf(watchUrl(vod, time)), { link: vod.url, at: Math.floor(time) }, vod.platform);
+  // Another site's `t` may be its own: read, but left in its link.
+  const other = vodOf("rumble", "x", "https://rumble.com/v1-x.html");
+  assert.deepEqual(momentOf(watchUrl(other, 75)), { link: "https://rumble.com/v1-x.html?t=75", at: 75 });
+  // Kick's, and a Twitch clip's, have none (`watchUrl`).
+  const kick = vodOf("kick", "01a169a1", "https://kick.com/airodonack/videos/01a169a1");
+  const clip = vodOf("twitch", "FunnyClipName-AbCd123", "https://clips.twitch.tv/FunnyClipName-AbCd123");
+  for (const vod of [kick, clip]) assert.deepEqual(momentOf(watchUrl(vod, 75)), { link: vod.url, at: null });
 });
 
 test("the stamp's tooltip says when a site's links can't say a time", () => {

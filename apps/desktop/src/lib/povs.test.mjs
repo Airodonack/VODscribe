@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { register } from "node:module";
 import { test } from "node:test";
-import { watchUrl } from "./platform.ts";
+import { momentOf, watchUrl } from "./platform.ts";
 
 // povs.ts imports "./platform" as the page's bundler finds it; here it is the
 // .ts file it is.
@@ -114,6 +114,16 @@ test("a YouTube stream's link names its video and the second", () => {
 test("a Kick stream's link has no time: its channel's video, from its start", () => {
   const kick = P({ ...pov, account: { platform: "kick", login: "Burn_TV" }, video: { platform: "kick", id: "a1-b2" } });
   assert.equal(povUrl(kick, 90), "https://kick.com/burn_tv/videos/a1-b2");
+});
+
+/** platform.ts `momentOf` reads what povs.ts `povUrl` writes. */
+test("a link to another stream's moment, pasted here, comes back to it", () => {
+  const twitch = { link: "https://www.twitch.tv/videos/2906773722", at: 3723 };
+  assert.deepEqual(momentOf(povUrl(pov, 3723.6)), twitch);
+  const yt = P({ ...pov, video: { platform: "youtube", id: "abc_-1" } });
+  assert.deepEqual(momentOf(povUrl(yt, 90.4)), { link: "https://www.youtube.com/watch?v=abc_-1", at: 90 });
+  const kick = P({ ...pov, video: { platform: "kick", id: "a1-b2" } });
+  assert.deepEqual(momentOf(povUrl(kick, 90)), { link: povUrl(kick, 0), at: null });
 });
 
 /** povs.ts `siteLabel` ("The site a video is on, as it's read out"). */

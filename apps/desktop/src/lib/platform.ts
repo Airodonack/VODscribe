@@ -177,6 +177,47 @@ export function watchUrl(vod: Vod, time: number): string {
   }
 }
 
+/** A time as links say it, in seconds ("83", "83s", "1m23s", "1h2m3s"); null for anything else. */
+function timeIn(text: string | null): number | null {
+  const said = text && text.match(/^(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s?)?$/i);
+  if (!said) return null;
+  const [h, m, s] = said.slice(1).map((part) => Number(part ?? 0));
+  const time = h * 3600 + m * 60 + s;
+  return Number.isSafeInteger(time) ? time : null;
+}
+
+/** The names YouTube's and Twitch's links give their time by, the first that says one taken. */
+const TIME_NAMES = ["t", "start", "time_continue"];
+
+/**
+ * The moment `link` asks for, in seconds (null if none), and the link without
+ * it, which is the one to add. YouTube and Twitch say it in the query or after
+ * the `#`. Kick's links have none (`linksHaveTime`), nor has a Twitch clip's.
+ * Any other site's is read where `watchUrl` puts it, and its link left whole:
+ * its `t` may be the site's own, part of which video it is.
+ */
+export function momentOf(link: string): { link: string; at: number | null } {
+  const none = { link, at: null };
+  let url: URL;
+  try {
+    url = new URL(link);
+  } catch {
+    return none;
+  }
+  const on = (...sites: string[]) => sites.some((s) => url.hostname === s || url.hostname.endsWith(`.${s}`));
+  if (on("kick.com") || (on("twitch.tv") && !/\/v(ideos?)?\/\d/.test(url.pathname))) return none;
+  if (!on("twitch.tv", "youtube.com", "youtu.be", "youtube-nocookie.com"))
+    return { link, at: timeIn(url.searchParams.get("t")) };
+  const hash = new URLSearchParams(url.hash.slice(1));
+  const given = [url.searchParams, hash].flatMap((from) =>
+    TIME_NAMES.filter((name) => from.has(name)).map((name) => ({ from, name, time: timeIn(from.get(name)) })),
+  );
+  if (!given.length) return none;
+  for (const { from, name } of given) from.delete(name);
+  if (given.some(({ from }) => from === hash)) url.hash = hash.toString();
+  return { link: url.toString(), at: given.find(({ time }) => time !== null)?.time ?? null };
+}
+
 /** What the stamp beside a VOD's title copies, as its tooltip says it: a
  *  link to the moment, or where links can't say one, the VOD's. */
 export function copyLinkTitle(vod: Vod): string {

@@ -272,6 +272,31 @@ test("a view opened another way is told where it was left this session", async (
   assert.deepEqual(w.nav.lastSeen(null), { scroll: 7 }, "nothing open has its own place too");
 });
 
+// nav.svelte.ts `visit`: "where it was left this session stays where it opens next (`lastSeen`), unless it's played on, or moved, from there."
+test("a view opened at a link's moment is still left where it was, till it's played on", async () => {
+  const w = await window();
+  w.open(vod(1));
+  w.nav.note(vod(1), { time: 500 });
+  w.nav.visit(vod(1), 83);
+  // Its frame there, a hair before the time asked for.
+  w.nav.note(vod(1), { time: 82.98 });
+  assert.equal(w.nav.lastSeen(vod(1)).time, 500);
+  w.nav.visit(vod(1), 200);
+  w.nav.note(vod(1), { time: 200 });
+  assert.equal(w.nav.lastSeen(vod(1)).time, 500, "nor by another link after it");
+  w.open(vod(2));
+  w.nav.goBack();
+  assert.equal(w.nav.bringBack(vod(1)).time, 200, "back is to the view as it was");
+  w.nav.note(vod(1), { time: 201 });
+  w.nav.note(vod(1), { time: 200 });
+  assert.equal(w.nav.lastSeen(vod(1)).time, 200, "played on, it's left there");
+  // One not open before this session has nowhere else to be.
+  w.nav.visit(vod(3), 83);
+  assert.equal(w.nav.lastSeen(vod(3)), null);
+  w.nav.note(vod(3), { time: 83 });
+  assert.equal(w.nav.lastSeen(vod(3)).time, 83);
+});
+
 // nav.svelte.ts `KEEP`: "The most steps kept each way."
 test("the last hundred steps back are kept", async () => {
   const w = await window();

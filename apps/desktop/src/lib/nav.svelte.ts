@@ -7,7 +7,8 @@
 // results were scrolled), which the views write here as they go (`note`) and
 // read when brought back (`bringBack`). What they noted last also has a VOD
 // or an edit opened any other way start where its playhead was left this
-// session (`lastSeen`).
+// session (`lastSeen`), which a look at a link's moment doesn't change till
+// it's played on from there (`visit`).
 
 import { docKey, type Doc } from "./api";
 
@@ -56,6 +57,10 @@ const KEEP = 100;
 /** Where the page keeps them over a reload (`keep`, `restore`). */
 const KEPT = "vodscribe.nav";
 
+/** How far the playhead goes from a link's moment before the view is left where it is instead (s): more
+ *  than the frame it's put on is from the time asked for. */
+const MOVED_ON = 0.5;
+
 const key = (doc: Doc | null) => (doc ? docKey(doc) : "none");
 const same = (a: Doc | null, b: Doc | null) => key(a) === key(b);
 /** Whether a search's results are up, rather than the view itself: words
@@ -96,6 +101,8 @@ class Nav {
   #moving = false;
   /** What each view says of itself now. */
   #now = new Map<string, Left>();
+  /** Where each view opened at a link's moment (`at`) was left before it. */
+  #visits = new Map<string, { at: number; was: number }>();
   /** The view being brought back, and how it was left. */
   #bringing: { key: string; left: Left } | null = null;
   /** What's been deleted (`forget`), in order. */
@@ -111,11 +118,23 @@ class Nav {
   note(doc: Doc | null, part: Left) {
     const k = key(doc);
     this.#now.set(k, { ...this.#now.get(k), ...part });
+    const visit = this.#visits.get(k);
+    if (visit && part.time !== undefined && Math.abs(part.time - visit.at) > MOVED_ON) this.#visits.delete(k);
   }
 
-  /** How view `doc` was when last seen this session, if it was. */
+  /** View `doc` is about to open at `at`, the moment a link asks for: where
+   *  it was left this session stays where it opens next (`lastSeen`), unless
+   *  it's played on, or moved, from there. */
+  visit(doc: Doc, at: number) {
+    const was = this.lastSeen(doc)?.time;
+    if (was !== undefined) this.#visits.set(key(doc), { at, was });
+  }
+
+  /** How view `doc` was when last seen this session, if it was; its playhead as before a `visit`. */
   lastSeen(doc: Doc | null): Left | null {
-    return this.#now.get(key(doc)) ?? null;
+    const left = this.#now.get(key(doc));
+    const visit = this.#visits.get(key(doc));
+    return left ? { ...left, ...(visit && { time: visit.was }) } : null;
   }
 
   /** How view `doc` was left, while it's being brought back by a step; else null. */

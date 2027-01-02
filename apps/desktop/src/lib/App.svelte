@@ -981,8 +981,14 @@
   }
 
   /** VOD `id` picked from the list: opened, with a search's results over it
-   *  (limited to it) if the box has words, even ones set aside. */
-  function pick(id: number | null) {
+   *  (limited to it) if the box has words, even ones set aside. One added by
+   *  a link to a moment (`at`) opens there, paused, and is still left where it
+   *  was (`nav.visit`). */
+  function pick(id: number | null, at?: number) {
+    if (id !== null && at !== undefined) {
+      nav.visit({ kind: "vod", id }, at);
+      return openVodAt(id, at, { bringResults: true });
+    }
     aside = false;
     select(id);
   }

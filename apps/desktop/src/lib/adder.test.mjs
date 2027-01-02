@@ -52,8 +52,8 @@ function shell(choices = {}) {
     asked,
     choices,
     /** The VOD's id a link's lookup answers with. */
-    async found(/** @type {string} */ url, /** @type {number} */ id) {
-      (await request("add_vod", url)).resolve({ vod: { id }, created: true });
+    async found(/** @type {string} */ url, /** @type {number} */ id, /** @type {number | null} */ duration = null) {
+      (await request("add_vod", url)).resolve({ vod: { id, duration }, created: true });
     },
     async failed(/** @type {string} */ url, /** @type {string} */ why) {
       (await request("add_vod", url)).reject(why);
@@ -70,14 +70,20 @@ function shell(choices = {}) {
 }
 
 let copies = 0;
-/** An adder of its own, and the ids it was told to open. */
+/** An adder of its own, the ids it was told to open, and with each the moment to open it at. */
 async function adder(/** @type {import("./adder.svelte.ts").Pane | undefined} */ pane = undefined) {
   const { Adder } = await import(`./adder.svelte.ts?copy=${copies++}`);
   /** @type {number[]} */
   const opened = [];
+  /** @type {[number, number | undefined][]} */
+  const moments = [];
+  const onadded = (/** @type {number} */ id, /** @type {number | undefined} */ at) => {
+    opened.push(id);
+    moments.push([id, at]);
+  };
   /** @type {import("./adder.svelte.ts").Adder} */
-  const a = new Adder((/** @type {number} */ id) => opened.push(id), pane);
-  return { a, opened };
+  const a = new Adder(onadded, pane);
+  return { a, opened, moments };
 }
 const labels = (/** @type {import("./adder.svelte.ts").Adder} */ a) => a.pending.map((p) => p.label);
 /** Waits for the first stand-in's turn. @param {import("./adder.svelte.ts").Adder} a */
@@ -124,7 +130,7 @@ test("a stand-in waiting behind another isn't started till its turn", async () =
   await s.found("https://b.example/2", 2);
 });
 
-// adder.svelte.ts `Adder.link`: "its VOD's id, or null if it failed"; `error`: "What went wrong, one line per failure".
+// adder.svelte.ts `Adder.link`: "its VOD, or null if it failed"; `error`: "What went wrong, one line per failure".
 test("a link that fails says why, and isn't opened", async () => {
   const s = shell();
   const { a, opened } = await adder();
@@ -306,6 +312,51 @@ test("of the links and files dropped together, only the first one added is opene
   await idle();
   assert.deepEqual(opened, [22], "the first that came in, not the first asked");
   assert.equal(a.error, "a.example/1: no");
+});
+
+const TALK = "https://www.youtube.com/watch?v=noa29qsTc4g";
+
+// adder.svelte.ts header: "at the moment its link asks for if it does (`momentOf`), which goes no further than that".
+test("a link with a time opens its VOD at it, and is looked up without it", async () => {
+  const s = shell();
+  const { a, moments } = await adder();
+  const added = a.pasted(`${TALK}&t=83s`);
+  await s.found(TALK, 7, 3600);
+  assert.equal(await added, "");
+  assert.deepEqual(moments, [[7, 83]]);
+  // Dropped on the window or an edit, as selected text has it.
+  a.items(["see https://www.twitch.tv/videos/2971289997?t=0h0m30s"], false);
+  await s.found("https://www.twitch.tv/videos/2971289997", 8, 70);
+  await idle();
+  assert.deepEqual(moments.slice(1), [[8, 30]]);
+});
+
+test("a time that isn't one, or is past the VOD's end, opens it as a link without one", async () => {
+  const s = shell();
+  const { a, moments } = await adder();
+  for (const t of ["abc", "-5", "70", "9999"]) {
+    const added = a.link(`${TALK}&t=${t}`);
+    await s.found(TALK, 7, 70);
+    await added;
+  }
+  assert.deepEqual(moments, Array(4).fill([7, undefined]));
+  // One whose length the site didn't say may have it.
+  const added = a.link(`${TALK}&t=9999`);
+  await s.found(TALK, 7, null);
+  await added;
+  assert.deepEqual(moments.at(-1), [7, 9999]);
+});
+
+test("of several links with times, the one that opens does at its own", async () => {
+  const s = shell();
+  const { a, moments } = await adder();
+  const [one, two] = ["https://youtu.be/aaaaaaaaaaa", "https://www.twitch.tv/videos/2"];
+  const left = a.pasted(`https://youtu.be/gone?t=5 ${one}?t=83 ${two}?t=1h2m3s`);
+  await s.failed("https://youtu.be/gone", "no");
+  await s.found(one, 1, 3600);
+  await s.found(two, 2, 7200);
+  assert.equal(await left, "https://youtu.be/gone?t=5", "one that failed is in the box as it was pasted");
+  assert.deepEqual(moments, [[1, 83]]);
 });
 
 // "That video is private." alone, of three links dropped together, said nothing of which it was.

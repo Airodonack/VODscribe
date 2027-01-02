@@ -45,6 +45,7 @@ One file per scenario, each on an empty library. A scenario's `expects` says wha
 - `legend.mjs`: the keyboard legend under the player's controls.
 - `library-elsewhere.mjs`: a library moved whole to another disk and linked opens there; with one folder in it linked, or the disk away, it isn't opened.
 - `library-needs-newer.mjs`: a library marked for a newer version isn't opened or changed.
+- `link-time.mjs`: a link with a time opens its VOD there, one already in the library too.
 - `marks-undo.mjs`: highlights and chapters made, written, deleted and brought back.
 - `multi-drop.mjs`: several things picked put in an edit together, or dragged out of the window as their files.
 - `multi-select.mjs`: picking several things at once, as in a file manager.
