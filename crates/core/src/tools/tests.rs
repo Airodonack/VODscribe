@@ -302,6 +302,25 @@ fn reads_ffmpegs_list_of_encoders() {
     assert_eq!(encoder_names("Unrecognized option 'encoders'.\n"), None, "not a list");
 }
 
+/// tools.rs `has_subfile`: "a name a line after "Input:", up to "Output:"."
+#[test]
+fn reads_whether_ffmpeg_reads_parts_of_a_file() {
+    let listed = |read: &str, write: &str| format!("Supported file protocols:\nInput:\n{read}Output:\n{write}");
+    assert!(has_subfile(&listed("  file\n  subfile\n", "  file\n")));
+    assert!(has_subfile(&listed("  file\n  subfile\n", "").replace('\n', "\r\n")));
+    assert!(!has_subfile(&listed("  file\n", "  subfile\n")));
+    assert!(!has_subfile("Unrecognized option 'protocols'.\n"));
+}
+
+/// tools.rs `reads_parts`: "one that can't say is taken to".
+#[test]
+fn an_ffmpeg_that_cannot_say_is_taken_to_read_parts() {
+    let dir = crate::TempDir::new("tools-no-answer");
+    let path = dir.join("ffmpeg");
+    fs::write(&path, "not a program").unwrap();
+    assert!(reads_parts(&path));
+}
+
 /// An ffmpeg that doesn't list its encoders in time is stopped and taken
 /// as unable to say, holding up no other ffmpeg meanwhile; what it said
 /// (nothing) isn't kept, so it's asked again.
@@ -700,6 +719,38 @@ fn ffmpeg_reads_files_and_only_the_apps_own_server_over_http() {
     assert_eq!(allowed("/home/ada/Videos/Day 3.mp4"), "file");
     assert_eq!(allowed("http://127.0.0.1:41000/media/3"), "http,tcp");
     assert_eq!(allowed("http://example.com/media/3"), "file", "another server is no file it may read");
+}
+
+/// The decoders only older recorders' files need are for a person's own files,
+/// one dropped from another app among them, and never for what a site sent,
+/// wherever the library has it or while it's still downloading (tools.rs
+/// `sound_decoders`).
+#[test]
+fn older_recorders_sound_is_decoded_in_a_persons_own_files_alone() {
+    let dir = crate::TempDir::new("tools-own-decoders");
+    let paths = crate::Paths::split(dir.join("data"), dir.join("local"));
+    let old = |file: &Path| {
+        let allowed = [sound_decoders(file), decoders(file)];
+        let has = allowed
+            .map(|list| ["adpcm_ms", "adpcm_ima_wav", "gsm_ms", "speex"].map(|d| list.split(',').any(|a| a == d)));
+        assert!(has.iter().flatten().all(|h| *h == has[0][0]), "{}: {has:?}", file.display());
+        has[0][0]
+    };
+    let own = [dir.join("Music/memo.wav"), paths.source_received(3, "wav"), paths.received_incoming().join("memo.wav")];
+    for file in own {
+        assert!(old(&file), "{}", file.display());
+    }
+    let sites = [
+        paths.source_audio(3, "wav"),
+        paths.source_section(3, 1, "wav"),
+        paths.source_video(3, "wav"),
+        paths.source_video_part(3, 720, "wav"),
+        paths.source_footage(3, "3.0-10"),
+        "http://127.0.0.1:41000/media/3".into(),
+    ];
+    for file in sites {
+        assert!(!old(&file), "{}", file.display());
+    }
 }
 
 /// Behind a proxy, ffmpeg asks the app's own media server itself, not the

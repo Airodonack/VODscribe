@@ -4,7 +4,7 @@
 //!
 //! Usage: vodscribe-worker --model <dir> --provider cpu|cuda --ffmpeg <path>
 //!                         [--batch <chunks per decode>] [--start <secs>] [--end <secs>]
-//!                         [--exit-on-stdin-close] <audio>
+//!                         [--exit-on-stdin-close] [--own-file] <audio>
 //!
 //! Prints JSON lines to stdout: `{"ready":true}` once the model has loaded,
 //! then `{"end":<secs>,"words":[...]}` per batch of audio. Exits non-zero on
@@ -13,6 +13,9 @@
 //! With --exit-on-stdin-close (the app's way), stdin is a pipe from the app,
 //! which never writes to it: when it closes, the app is gone (quit, crashed or
 //! killed) and the worker stops at once.
+//!
+//! --own-file says that the audio is a person's own file, not what a site sent:
+//! ffmpeg may then decode older recorders' sound too (`tools::sound_decoders`).
 
 use std::io::Write;
 use std::path::PathBuf;
@@ -37,13 +40,14 @@ struct Args {
     end: Option<f64>,
     batch: usize,
     exit_on_stdin_close: bool,
+    own_file: bool,
 }
 
 fn parse_args() -> Result<Args> {
     let mut args = std::env::args().skip(1);
     let (mut model, mut provider, mut ffmpeg, mut audio, mut start, mut end, mut batch) =
         (None, Provider::Cpu, None, None, 0.0, None, 1);
-    let mut exit_on_stdin_close = false;
+    let (mut exit_on_stdin_close, mut own_file) = (false, false);
     while let Some(a) = args.next() {
         match a.as_str() {
             "--model" => model = args.next().map(PathBuf::from),
@@ -52,6 +56,7 @@ fn parse_args() -> Result<Args> {
             "--end" => end = Some(args.next().context("--end needs a value")?.parse().context("--end")?),
             "--batch" => batch = args.next().context("--batch needs a value")?.parse().context("--batch")?,
             "--exit-on-stdin-close" => exit_on_stdin_close = true,
+            "--own-file" => own_file = true,
             "--provider" => {
                 provider = match args.next().as_deref() {
                     Some("cpu") => Provider::Cpu,
@@ -72,6 +77,7 @@ fn parse_args() -> Result<Args> {
         end,
         batch,
         exit_on_stdin_close,
+        own_file,
     })
 }
 
@@ -124,6 +130,9 @@ fn run() -> Result<Result<()>> {
     // computer), and its ffmpeg after it.
     if args.exit_on_stdin_close {
         vodscribe_core::tools::exit_when_stdin_closes();
+    }
+    if args.own_file {
+        vodscribe_core::tools::is_own(&args.audio);
     }
     #[cfg(windows)]
     if args.provider == Provider::Cuda {

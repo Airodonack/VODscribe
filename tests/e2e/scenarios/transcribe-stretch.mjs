@@ -361,7 +361,8 @@ export default {
     ctx.log(`2:00–3:00: ${first.length} lines, ${hits.length} "landed", captions only there`);
     // The player, open since before anything was transcribed, shows them
     // too: at 2:30 its caption is the cue there.
-    await app.js(`const v = document.querySelector(".player video"); v.pause(); v.currentTime = 150;`);
+    await app.pause();
+    await app.clickTimeline(150);
     const caption = () => app.js(`return document.querySelector(".player .caption")?.textContent.trim() ?? null`);
     await until(
       "the caption at 2:30",

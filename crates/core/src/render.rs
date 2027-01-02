@@ -9,6 +9,7 @@
 //! a WAV).
 
 use std::fmt::Write;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -17,7 +18,7 @@ use anyhow::{Context, Result, bail};
 
 use crate::local::{self, Media, Picture};
 use crate::settings::ClipEncoding;
-use crate::tools;
+use crate::{joined, tools};
 
 /// A stretch of a media file, `start` to `end` seconds into it; with no
 /// file, a hole as long, black and silent.
@@ -222,9 +223,10 @@ fn encode_pieces(
     }
     // Each file read once for what it holds; each piece an input of its own,
     // read from a little before it, so a piece hours into a file starts at once.
+    let split = by_stream(ffmpeg, pieces, cancel)?;
     let mut read: Vec<(&Path, Media)> = Vec::new();
     let mut inputs = Vec::new();
-    for p in pieces {
+    for (p, stream) in &split {
         let Some(source) = &p.source else {
             inputs.push((p, None));
             continue;
@@ -239,7 +241,9 @@ fn encode_pieces(
         };
         let seeks_late = local::seeks_late(source);
         let (mut hushed, mut jumps) = (false, false);
-        let seek = if seeks_late {
+        let seek = if stream.is_some() {
+            (p.start - joined::BEFORE).max(0.0)
+        } else if seeks_late {
             // (Listing its packets takes a while, over many pieces.)
             if cancel.load(Ordering::Relaxed) {
                 return Err(crate::Canceled.into());
@@ -252,7 +256,7 @@ fn encode_pieces(
         };
         let both = media.picture.is_some() && media.audio;
         let seek = if both { local::or_start(ffmpeg, source, seek) } else { seek };
-        inputs.push((p, Some(Input { source, media, seek, hushed, jumps })));
+        inputs.push((p, Some(Input { source, stream: stream.as_ref(), media, seek, hushed, jumps })));
     }
     let media: Vec<Media> = inputs.iter().filter_map(|(_, input)| Some(input.as_ref()?.media)).collect();
     let picture = picture_of(&media, given);
@@ -325,10 +329,40 @@ fn encode_pieces(
     Ok(out.clone())
 }
 
+/// `pieces`, each of an Ogg of several streams (`joined`) made one piece for
+/// each stream it's in: that stream's bytes, and the piece's times in it. The
+/// last goes on past the file's end, in silence, as far as the piece did.
+fn by_stream(ffmpeg: &Path, pieces: &[Piece], cancel: &AtomicBool) -> Result<Vec<(Piece, Option<Range<u64>>)>> {
+    let mut split = Vec::new();
+    for piece in pieces {
+        let links = match &piece.source {
+            Some(source) => joined::links(ffmpeg, source, std::time::Duration::MAX, cancel)?,
+            None => None,
+        };
+        let Some(links) = links else {
+            split.push((piece.clone(), None));
+            continue;
+        };
+        let mut at = piece.start;
+        for (n, link) in links.iter().enumerate() {
+            let to = if n + 1 == links.len() { piece.end } else { piece.end.min(link.to) };
+            // (Not one of a rounding's length.)
+            if to > at + 1e-6 {
+                let (start, end) = ((at - link.from).max(0.0), to - link.from);
+                split.push((Piece { source: piece.source.clone(), start, end }, Some(link.bytes.clone())));
+                at = to;
+            }
+        }
+    }
+    Ok(split)
+}
+
 /// A piece's file as ffmpeg's read it: what it holds, and from where, in
 /// seconds.
 struct Input<'a> {
     source: &'a Path,
+    /// Which bytes of it are read, as a file of their own (`by_stream`).
+    stream: Option<&'a Range<u64>>,
     media: Media,
     seek: f64,
     /// Whether its sound stops for long, and whether its times jump
@@ -357,7 +391,6 @@ fn reading(
     // Each input limited on its own: what's allowed is set for the next
     // input only, and a second piece's file would otherwise be read with
     // any format and decoder ffmpeg has.
-    let decoders = format!("{},{}", tools::FFMPEG_AUDIO, tools::FFMPEG_PICTURE);
     let (mut at, mut media) = (Vec::new(), Vec::new());
     for (piece, input) in pieces {
         let Some(input) = input else {
@@ -366,10 +399,17 @@ fn reading(
         };
         at.push((Some(media.len()), piece.start - input.seek, piece.end - input.seek));
         media.push(input.media);
-        tools::ffmpeg_allow_for(&mut cmd, &decoders, input.source);
+        match input.stream {
+            Some(_) => joined::allow(&mut cmd, input.source),
+            None => tools::ffmpeg_allow_for(&mut cmd, &tools::decoders(input.source), input.source),
+        };
         // The frames from the keyframe on (`READ_BEFORE`).
         cmd.args(local::from_keyframe(input.source));
-        cmd.args(local::seek(input.source, input.seek)).arg("-i").arg(input.source);
+        cmd.args(local::seek(input.source, input.seek)).arg("-i");
+        match input.stream {
+            Some(stream) => cmd.arg(joined::input(input.source, stream)),
+            None => cmd.arg(input.source),
+        };
     }
     let mut streams = vec!["-filter_complex".to_string(), graph(&at, &media, picture, before)];
     for stream in picture.map(|_| "[v]").into_iter().chain(["[a]"]) {
@@ -383,7 +423,7 @@ fn reading(
 fn joining(ffmpeg: &Path, list: &Path, picture: bool) -> (Command, usize, Vec<String>) {
     let mut cmd = tools::command(ffmpeg);
     cmd.args(["-hide_banner", "-nostdin", "-loglevel", "error", "-format_whitelist", "concat,mov"])
-        .args(["-codec_whitelist", &format!("{},{}", tools::FFMPEG_AUDIO, tools::FFMPEG_PICTURE)])
+        .args(["-codec_whitelist", &tools::decoders(list)])
         .args(["-protocol_whitelist", "file", "-f", "concat", "-safe", "0", "-i"])
         .arg(list);
     let mut streams = if picture { vec!["-map", "0:v:0"] } else { Vec::new() };

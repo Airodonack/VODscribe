@@ -248,6 +248,26 @@ fn verifies_tls(help: &str) -> bool {
     line.is_some_and(|l| ["(default true)", "(default 1)"].iter().any(|on| l.trim_end().ends_with(on)))
 }
 
+static PARTS: Answers<bool> = Answers::new();
+
+/// Whether `ffmpeg` can read a part of a file as a file of its own (its
+/// `subfile` protocol), which one built without it can't. Asked once per
+/// ffmpeg, as `encoders` is; one that can't say is taken to, as nearly all
+/// can: a no for an answer that came late would have a joined file counted
+/// from its start, and that length kept (`local::counted`).
+pub(crate) fn reads_parts(ffmpeg: &Path) -> bool {
+    // (One given by its name alone is the PATH's.)
+    let program = which::which(ffmpeg).unwrap_or_else(|_| ffmpeg.to_path_buf());
+    PARTS.of(&program, || Some(has_subfile(&say(ffmpeg, &["-protocols"], ENCODERS_TIMEOUT)?))).unwrap_or(true)
+}
+
+/// Whether `subfile` is among what `ffmpeg -protocols` reads by: a name a
+/// line after "Input:", up to "Output:".
+fn has_subfile(listed: &str) -> bool {
+    let read = listed.lines().map(str::trim).skip_while(|l| *l != "Input:").take_while(|l| *l != "Output:");
+    read.into_iter().any(|name| name == "subfile")
+}
+
 /// Whether `ffmpeg` may read a site's streams, for the app whose own programs
 /// are in `bin_dir`: VODscribe's own, which checks who it reads from, and
 /// isn't asked, since no answer (a virus scan of it, just downloaded) would be
@@ -324,6 +344,7 @@ impl<T: Clone> Answers<T> {
 pub(crate) fn forget_answers(path: &Path) {
     ENCODERS.forget(path);
     CHECKS.forget(path);
+    PARTS.forget(path);
 }
 
 /// What `ffmpeg` writes when run with `args`, or None if it doesn't start,
@@ -569,13 +590,62 @@ pub fn sidecar(name: &str) -> Result<PathBuf> {
 
 /// Containers (demuxer names).
 pub const FFMPEG_FORMATS: &str = "mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,avi,mpegts,flv,mp3,aac,wav,flac,ogg";
-/// Audio decoders, for reading the sound (transcribing, and a file's details).
+/// Audio decoders, for reading the sound (transcribing, and a file's details)
+/// of what a site sends. A person's own file may use more (`OLD_RECORDERS`).
 pub const FFMPEG_AUDIO: &str = "aac,aac_fixed,aac_latm,mp3,mp3float,mp2,mp2float,mp1,mp1float,opus,libopus,\
      vorbis,libvorbis,flac,alac,ac3,ac3_fixed,eac3,dca,truehd,mlp,pcm_s16le,pcm_s16be,pcm_s24le,pcm_s24be,\
      pcm_s32le,pcm_s32be,pcm_f32le,pcm_f32be,pcm_f64le,pcm_u8,pcm_alaw,pcm_mulaw";
+/// Older recorders' audio decoders, for a person's own file alone
+/// (`sound_decoders`): a WAV's compressed sound, and Speex in an Ogg file.
+const OLD_RECORDERS: &str = "adpcm_ms,adpcm_ima_wav,gsm_ms,speex";
 /// Picture decoders (and the JPEG encoder), for a thumbnail from a file's video.
 pub const FFMPEG_PICTURE: &str = "h264,hevc,vp8,libvpx,vp9,libvpx-vp9,av1,libdav1d,libaom-av1,mpeg4,msmpeg4v3,\
      msmpeg4v2,mpeg2video,mpeg1video,mjpeg,png,theora,vc1,wmv3,prores,dnxhd";
+
+/// The folders libraries keep their files in (`Paths::local`), for `is_sites`.
+static LIBRARIES: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<PathBuf>>> =
+    std::sync::LazyLock::new(Default::default);
+
+/// A library keeps its files in `folder` from now on: what's there came from a
+/// site (`is_sites`).
+pub(crate) fn keeps_files_in(folder: &Path) {
+    LIBRARIES.lock().unwrap().insert(folder.to_path_buf());
+}
+
+/// The files the app told this process are the person's own (`is_own`).
+static OWN: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<PathBuf>>> =
+    std::sync::LazyLock::new(Default::default);
+
+/// The app says that `file` is the person's own, in a process of its own that
+/// has no library to tell by: the transcription worker (`--own-file`).
+pub fn is_own(file: &Path) {
+    OWN.lock().unwrap().insert(file.to_path_buf());
+}
+
+/// Whether `input` came from a site: it's among a library's files, and not
+/// one dropped from another app (`Home::received`), or is still downloading
+/// (`served`). Any other is a file of the person's own. But where no library is
+/// known there's no telling, and all do that aren't said not to (`is_own`).
+pub(crate) fn is_sites(input: &Path) -> bool {
+    if OWN.lock().unwrap().contains(input) {
+        return false;
+    }
+    let libraries = LIBRARIES.lock().unwrap();
+    let inside = input.ancestors().find(|dir| libraries.contains(*dir)).and_then(|dir| input.strip_prefix(dir).ok());
+    let received = |inside: &Path| inside.ancestors().any(|dir| dir.ends_with("media/received"));
+    served(input) || inside.map_or(libraries.is_empty(), |inside| !received(inside))
+}
+
+/// The audio decoders ffmpeg may use on `input`: `FFMPEG_AUDIO`, and on a
+/// person's own file `OLD_RECORDERS` too.
+pub fn sound_decoders(input: &Path) -> String {
+    if is_sites(input) { FFMPEG_AUDIO.into() } else { format!("{FFMPEG_AUDIO},{OLD_RECORDERS}") }
+}
+
+/// The same, and the picture's (`FFMPEG_PICTURE`).
+pub fn decoders(input: &Path) -> String {
+    format!("{},{FFMPEG_PICTURE}", sound_decoders(input))
+}
 
 /// Limits the next input `-i` of an ffmpeg `cmd` to `FFMPEG_FORMATS`, the
 /// `decoders` given, and files.

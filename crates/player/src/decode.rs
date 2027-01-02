@@ -1,4 +1,5 @@
-//! Decoding, by the ffmpeg the app ships: one process per stream, writing
+//! Decoding, by the ffmpeg the app ships: one process per stream (for a
+//! joined Ogg's sound, one after another: `joined`), writing
 //! raw frames or samples down a pipe, read on a thread of its own into a
 //! short queue. A seek is a new process (ffmpeg's `-ss` before the input
 //! decodes from the keyframe before, and of what's before the time asked all
@@ -18,7 +19,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use vodscribe_core::local::{self, Colour, Matrix, Picture};
-use vodscribe_core::{audio, tools};
+use vodscribe_core::{audio, joined, tools};
 
 use crate::say::say;
 
@@ -32,7 +33,13 @@ pub struct Info {
 
 /// What `path` holds, with `ffmpeg`.
 pub fn probe(ffmpeg: &Path, path: &Path) -> Result<Info> {
-    let media = local::media(ffmpeg, path)?;
+    probe_until(ffmpeg, path, None, &AtomicBool::new(false))
+}
+
+/// `probe`, given up once `cancel` is set, of a file `known` to be that long
+/// (`local::media_until`).
+pub fn probe_until(ffmpeg: &Path, path: &Path, known: Option<f64>, cancel: &AtomicBool) -> Result<Info> {
+    let media = local::media_until(ffmpeg, path, known, cancel)?;
     if media.picture.is_none() && !media.audio {
         bail!(local::why_nothing(ffmpeg, path)?);
     }
@@ -175,10 +182,11 @@ pub fn video_starts() -> u64 {
     VIDEO_STARTS.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-/// A stream of frames or samples from one ffmpeg process.
+/// A stream of frames or samples from an ffmpeg process.
 pub struct Stream<T> {
-    /// Started by `tools::spawn`, so a test's fake ffmpeg answers in a test build.
-    child: tools::Child,
+    /// Started by `tools::spawn`, so a test's fake ffmpeg answers in a test
+    /// build. None where `_reader` starts them, one after another (`joined`).
+    child: Option<tools::Child>,
     frames: Receiver<T>,
     _reader: JoinHandle<()>,
     /// Stopped with the app (`tools::stop_tracked`); untracked once `child` is
@@ -216,7 +224,9 @@ impl<T: Send + 'static> Stream<T> {
 impl<T> Drop for Stream<T> {
     fn drop(&mut self) {
         self.gone.store(true, Ordering::Relaxed);
-        self.child.kill_tree();
+        if let Some(child) = &mut self.child {
+            child.kill_tree();
+        }
     }
 }
 
@@ -243,7 +253,7 @@ fn start<T: Send + 'static>(
         cmd.args(["-loglevel", "error"]).args(local::from_keyframe(path));
         local::sound_beside(ffmpeg, path)
     };
-    tools::ffmpeg_allow_for(&mut cmd, &format!("{},{}", tools::FFMPEG_AUDIO, tools::FFMPEG_PICTURE), path)
+    tools::ffmpeg_allow_for(&mut cmd, &tools::decoders(path), path)
         .args(["-hide_banner", "-nostdin"])
         // Turned only where the probe said so: the frame size is the probe's.
         .args((!turned).then_some("-noautorotate"))
@@ -263,7 +273,7 @@ fn start<T: Send + 'static>(
     let (tx, frames) = mpsc::sync_channel(AHEAD);
     let reader = std::thread::Builder::new().name("decode".into()).spawn(move || read(stdout, stderr, tx))?;
     let tracked = child.track();
-    Ok(Stream { child, frames, _reader: reader, _tracked: tracked, gone: Arc::default() })
+    Ok(Stream { child: Some(child), frames, _reader: reader, _tracked: tracked, gone: Arc::default() })
 }
 
 /// Has each line an ffmpeg writes on its `stderr` said (`say`), till it ends.
@@ -399,6 +409,46 @@ impl Audio {
     /// atempo): each second of it is `speed` seconds of the file. Where the
     /// file has none (it starts late, a part is missing), silence.
     pub fn from(&self, from: f64, rate: u32, speed: f64) -> Result<Stream<Samples>> {
+        if local::is_joined(&self.path) { self.joined(from, rate, speed) } else { self.whole(from, rate, speed) }
+    }
+
+    /// `from`, of an Ogg of several streams (`joined`), which are found first:
+    /// on the thread that reads them, as that can take a while on a slow drive.
+    fn joined(&self, from: f64, rate: u32, speed: f64) -> Result<Stream<Samples>> {
+        let gone = Arc::<AtomicBool>::default();
+        let (tx, frames) = mpsc::sync_channel(AHEAD);
+        let (audio, given_up) = (Audio::new(&self.ffmpeg, &self.path), gone.clone());
+        let read = move || -> Result<()> {
+            let Some(links) = joined::links(&audio.ffmpeg, &audio.path, Duration::MAX, &given_up)? else {
+                // It isn't to be read by them.
+                let mut whole = audio.whole(from, rate, speed)?;
+                while let Some(samples) = whole.recv_while(|| !given_up.load(Ordering::Relaxed)) {
+                    tx.send(samples)?;
+                }
+                return Ok(());
+            };
+            let (ffmpeg, path, tempo) = (&audio.ffmpeg, &audio.path, (speed != 1.0).then(|| tempo(speed)));
+            let reading = joined::Reading { ffmpeg, path, rate, channels: CHANNELS, speed, tempo, most: CHUNK };
+            let mut done = 0u64;
+            reading.read(&links, (from, joined::length(&links)), &given_up, say, |pcm| {
+                let pts = from + done as f64 / rate as f64 * speed;
+                done += (pcm.len() / CHANNELS) as u64;
+                Ok(tx.send(Samples { pts, pcm })?)
+            })
+        };
+        let given_up = gone.clone();
+        let reader = std::thread::Builder::new().name("decode".into()).spawn(move || {
+            if let Err(e) = read()
+                && !given_up.load(Ordering::Relaxed)
+            {
+                say(format!("{e:#}\n"));
+            }
+        })?;
+        Ok(Stream { child: None, frames, _reader: reader, _tracked: None, gone })
+    }
+
+    /// `from`, by one ffmpeg that reads the file through.
+    fn whole(&self, from: f64, rate: u32, speed: f64) -> Result<Stream<Samples>> {
         let rate_ = rate.to_string();
         let trim = audio::from_the_start(&self.ffmpeg, &self.path, from);
         let seek = trim.is_none().then_some(from);

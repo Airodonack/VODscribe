@@ -24,7 +24,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use vodscribe_core::settings::ClipEncoding;
-use vodscribe_core::testkit::TempDir;
+use vodscribe_core::testkit::{Gate, TempDir, tools};
 use vodscribe_core::{local, render};
 use vodscribe_player::clock::{Event, Player};
 use vodscribe_player::decode::{self, Frame};
@@ -83,6 +83,9 @@ enum Kind {
     /// Sound alone, 2 s.
     Mp3,
     M4a,
+    /// The same, noise and then silence, in an MP3 with no count of its
+    /// frames: ffmpeg takes it for shorter than it is.
+    Mp3Uncounted,
     /// 3 s at 30 fps, 256x144 stored, and a display matrix saying to turn it
     /// a quarter round either way (a phone's upright video as phones write
     /// it), a half round, or to mirror it.
@@ -134,6 +137,7 @@ impl Kind {
             Kind::Uneven => "uneven.mp4",
             Kind::Mp3 => "sound.mp3",
             Kind::M4a => "sound.m4a",
+            Kind::Mp3Uncounted => "uncounted.mp3",
             Kind::Rotated90 => "rotated-90.mp4",
             Kind::Rotated180 => "rotated-180.mp4",
             Kind::Rotated270 => "rotated-270.mp4",
@@ -197,6 +201,10 @@ impl Kind {
             ),
             Kind::Mp3 => lavfi("sine=f=440:d=2", &["-c:a", "libmp3lame"]),
             Kind::M4a => lavfi("sine=f=440:d=2", &["-c:a", "aac"]),
+            Kind::Mp3Uncounted => lavfi(
+                "anoisesrc=d=1:r=44100:a=0.5,apad=whole_dur=2",
+                &["-c:a", "libmp3lame", "-q:a", "4", "-write_xing", "0"],
+            ),
             Kind::Rotated90 | Kind::Rotated180 | Kind::Rotated270 | Kind::Mirrored => {
                 // `-metadata:s:v rotate=90`, the old way, writes nothing in
                 // ffmpeg 7 or 9; `-display_rotation` on a copy does.
@@ -970,6 +978,116 @@ fn an_mp3() {
 #[test]
 fn an_m4a() {
     sound_alone(Kind::M4a);
+}
+
+/// An MP3 that doesn't say its length plays to its end, not to where ffmpeg's
+/// guess from its first seconds' bitrate has it (core local.rs, `GUESSED`:
+/// "what's past it wasn't played").
+#[test]
+fn an_mp3_that_doesnt_say_its_length() {
+    sound_alone(Kind::Mp3Uncounted);
+}
+
+/// A web radio's recording, several Ogg streams one after another, plays to
+/// the end of the last (core local.rs, `unsure`), and can be sought past the
+/// first.
+#[test]
+fn an_ogg_of_two_streams_plays_to_its_end() {
+    let dir = TempDir::new("two-streams");
+    for encoder in ["libvorbis", "libopus"] {
+        let make = |name: &str, seconds: u32| {
+            let path = dir.join(name);
+            let tone = format!("sine=d={seconds}:r=48000");
+            assert!(run(&["-y", "-f", "lavfi", "-i", &tone, "-c:a", encoder, path.to_str().unwrap()]));
+            std::fs::read(path).unwrap()
+        };
+        let both = dir.join(format!("{encoder}.ogg"));
+        std::fs::write(&both, [make("a.ogg", 4), make("b.ogg", 2)].concat()).unwrap();
+        let opened = Opened::with(Player::open_file(ffmpeg(), &both).unwrap());
+        assert!((opened.player.duration() - 6.0).abs() < 0.1, "{encoder}: {}", opened.player.duration());
+        assert!(opened.play_to_end(12.0), "{encoder} didn't end; {:?}", opened.player.diagnosis());
+        assert!((opened.player.time() - 6.0).abs() < 0.1, "{encoder}: ended at {}", opened.player.time());
+        let mut sound = decode::Audio::new(ffmpeg(), &both).from(5.0, 8000, 1.0).unwrap();
+        let mut samples = 0;
+        while let Some(s) = sound.recv() {
+            samples += s.pcm.len() / decode::CHANNELS;
+        }
+        let left = samples as f64 / 8000.0;
+        assert!((left - 1.0).abs() < 0.2, "{encoder}: {left} s of sound from 5 s on");
+    }
+}
+
+/// A jump in an Ogg of several streams at rates of their own lands where the
+/// transcript has it, at any speed (core joined.rs: "Every read goes by that
+/// one clock"): a tone that begins 1 s into the third stream is heard there.
+#[test]
+fn a_jump_in_an_ogg_of_several_streams_lands_in_its_place() {
+    let dir = TempDir::new("joined-jump");
+    for encoder in ["libvorbis", "libopus", "flac"] {
+        let make = |seconds: u32, rate: u32| {
+            let path = dir.join("one.ogg");
+            let tone = format!("aevalsrc=0.5*sin(2*PI*880*t)*gte(t\\,1):d={seconds}:s={rate}");
+            assert!(run(&["-y", "-f", "lavfi", "-i", &tone, "-c:a", encoder, path.to_str().unwrap()]));
+            std::fs::read(path).unwrap()
+        };
+        let all = dir.join(format!("{encoder}.ogg"));
+        std::fs::write(&all, [make(6, 48_000), make(20, 24_000), make(8, 48_000)].concat()).unwrap();
+        for (from, speed) in [(26.0, 1.0), (26.5, 2.0), (26.25, 0.5)] {
+            let mut sound = decode::Audio::new(ffmpeg(), &all).from(from, 8000, speed).unwrap();
+            let (mut samples, mut begins) = (0, None);
+            while let Some(s) = sound.recv() {
+                let loud = s.pcm.iter().position(|v| v.abs() > 3000);
+                begins = begins.or(loud.map(|i| s.pts + (i / decode::CHANNELS) as f64 / 8000.0 * speed));
+                samples += s.pcm.len() / decode::CHANNELS;
+            }
+            let what = format!("{encoder} from {from} at {speed}");
+            let begins = begins.unwrap_or_else(|| panic!("{what}: silent"));
+            assert!((begins - 27.0).abs() < 0.03 * speed.max(1.0), "{what}: the tone is at {begins}");
+            let left = samples as f64 / 8000.0 * speed;
+            assert!((left - (34.0 - from)).abs() < 0.001, "{what}: {left} s of sound");
+        }
+    }
+}
+
+/// Let go of while its ffmpeg gives nothing, as on a slow drive, the sound of an
+/// Ogg of several streams stops that, as any other file's does (core
+/// joined.rs, `Reading::one`: "it's to end at once when it's let go of").
+#[test]
+fn an_ogg_of_two_streams_let_go_of_stops_its_ffmpeg() {
+    let dir = TempDir::new("joined-let-go");
+    let make = |seconds: u32| {
+        let path = dir.join("one.ogg");
+        let tone = format!("sine=d={seconds}:r=48000");
+        assert!(run(&["-y", "-f", "lavfi", "-i", &tone, "-c:a", "libvorbis", path.to_str().unwrap()]));
+        std::fs::read(path).unwrap()
+    };
+    let (one, two) = (make(4), make(2));
+    for (name, bytes) in [("single.ogg", one.clone()), ("joined.ogg", [one, two].concat())] {
+        let path = dir.join(name);
+        std::fs::write(&path, bytes).unwrap();
+        let (says, said) = mpsc::channel();
+        let fake = tools::fake(dir.join("bin/ffmpeg"), move |run| {
+            if !run.has("s16le") {
+                let out = Command::new(ffmpeg()).args(run.args()).stdin(Stdio::null()).output().unwrap();
+                run.out_bytes(&out.stdout);
+                run.err(&String::from_utf8_lossy(&out.stderr));
+                return out.status.code().unwrap_or(1);
+            }
+            let _ = says.send("begun");
+            run.hold(&Gate::new());
+            let _ = says.send("ended");
+            255
+        });
+        for from in [1.0, 2.0, 5.0] {
+            let sound = decode::Audio::new(fake.path(), &path).from(from, 48_000, 1.0).unwrap();
+            assert_eq!(said.recv_timeout(Duration::from_secs(20)), Ok("begun"), "{name} from {from}");
+            // (Till its sound is waited for.)
+            std::thread::sleep(Duration::from_millis(300));
+            drop(sound);
+            let stopped = said.recv_timeout(Duration::from_secs(5));
+            assert_eq!(stopped, Ok("ended"), "{name} from {from}: its ffmpeg still runs");
+        }
+    }
 }
 
 /// The time the bars of the last frame ffmpeg can decode of `path` say:

@@ -124,19 +124,14 @@ export default {
 
     // The VOD's playhead left at 4 s, to find there again after the edit.
     await app.toStart();
-    // Each seek the steps make, as the media element tells them (no round trips meanwhile).
-    await app.js(`const m = document.querySelector("video, audio"); window.__seeks = [];
-      if (m) for (const type of ["seeking", "seeked"])
-        m.addEventListener(type, () => window.__seeks.push(type[4] === "e" ? "+" + m.currentTime.toFixed(3) : ">" + m.currentTime.toFixed(3)));`);
     for (let i = 0; i < 4; i++) await app.key("ArrowRight", { shift: true });
     await until("the VOD at 4 s", async () => (await app.shownTime()) === 4, 10_000);
     // Where the VOD's player is by the page's own reckoning, without the e2e
-    // feature: the media element's time (a file's sound plays in the web
-    // view's), the time button, the row's "Play from" and the stamp.
+    // feature: what it last took of the app's player (nativeDriver.ts), the
+    // time button, the row's "Play from" and the stamp.
     const where = () =>
-      app.js(`const m = document.querySelector("video, audio");
-        const text = (q) => document.querySelector(q)?.textContent.trim() ?? null;
-        return JSON.stringify({ media: m ? { time: m.currentTime, seeking: m.seeking, paused: m.paused } : null, seeks: window.__seeks?.join(" "),
+      app.js(`const text = (q) => document.querySelector(q)?.textContent.trim() ?? null;
+        return JSON.stringify({ taken: window.__e2e?.taken?.slice(-5) ?? null,
           button: text("button.time .now > span:not(.widest)"), stamp: text(".stamp .time"),
           from: [...document.querySelectorAll("button")].map((b) => b.textContent.trim()).find((t) => t.startsWith("Play from")) ?? null })`);
     const atFour = await where();

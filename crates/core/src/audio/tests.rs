@@ -40,6 +40,10 @@ fn decodes_what_the_allowlists_allow() {
         ("k.flac", &["-vn"]),
         ("l.ogg", &["-vn", "-c:a", "libvorbis"]),
         ("m.opus", &["-vn", "-c:a", "libopus"]),
+        ("n.wav", &["-vn", "-c:a", "adpcm_ms"]),
+        ("o.wav", &["-vn", "-c:a", "adpcm_ima_wav"]),
+        ("p.wav", &["-vn", "-c:a", "libgsm_ms", "-ar", "8000"]),
+        ("q.ogg", &["-vn", "-c:a", "libspeex", "-ar", "16000"]),
     ];
     let never = AtomicBool::new(false);
     let mut tried = 0;
@@ -58,8 +62,36 @@ fn decodes_what_the_allowlists_allow() {
     }
     assert!(tried >= 8, "only {tried} samples could be made");
     // NUT, a container ffmpeg reads but VODscribe doesn't take: refused.
-    let nut = make("n.nut", &["-c:v", "mpeg4", "-c:a", "pcm_s16le"]).expect("ffmpeg can make NUT");
+    let nut = make("r.nut", &["-c:v", "mpeg4", "-c:a", "pcm_s16le"]).expect("ffmpeg can make NUT");
     assert!(decode(&ffmpeg, &nut, 0.0, None, &never, |_| Ok(())).is_err());
+}
+
+/// An ADPCM recording of a person's own is read, and the same file downloaded
+/// from a site isn't (tools.rs `sound_decoders`: "on a person's own file
+/// `OLD_RECORDERS` too"). Made with ffmpeg.
+#[test]
+fn a_sites_file_is_not_decoded_as_an_older_recorders() {
+    let Some(ffmpeg) = real::ffmpeg() else { return };
+    let dir = crate::TempDir::new("audio-sites-adpcm");
+    let paths = crate::Paths::new(dir.join("library"));
+    let samples = |path: &Path| {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let mut make = std::process::Command::new(&ffmpeg);
+        make.args(["-v", "error", "-f", "lavfi", "-i", "sine=d=3", "-c:a", "adpcm_ms"]).arg(path);
+        assert!(make.status().unwrap().success());
+        let mut samples = 0;
+        let read = decode(&ffmpeg, path, 0.0, None, &AtomicBool::new(false), |s| {
+            samples += s.len();
+            Ok(())
+        });
+        read.map_or(0, |()| samples)
+    };
+    for own in [dir.join("memo.wav"), paths.source_received(1, "wav")] {
+        assert!(samples(&own) > SAMPLE_RATE * 28 / 10, "{}", own.display());
+    }
+    for sites in [paths.source_audio(2, "wav"), paths.source_video(2, "wav")] {
+        assert_eq!(samples(&sites), 0, "{}", sites.display());
+    }
 }
 
 /// From a start to an end: that second of a three-second tone and no

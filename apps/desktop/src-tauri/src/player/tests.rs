@@ -4,6 +4,8 @@
 //! say their number, `media::numbered_frame`), and the window's screen is
 //! the test's (`TestApp::with_screen`).
 
+use std::io::Write;
+
 use super::*;
 
 use serde_json::{Value, json};
@@ -325,6 +327,90 @@ fn a_vod_opened_on_a_longer_video_kept_is_as_long_as_that() {
     assert_eq!(app.db().vod(vod.id).unwrap().unwrap().info.duration, Some(60.6));
     let told = app.heard("vod").into_iter().rfind(|v| v["id"] == vod.id).expect("the page told of it");
     assert_eq!(told["duration"], 60.6);
+}
+
+/// An MPEG-TS file, `seconds` of sound, in the library since a version that took
+/// it for `said` seconds long.
+fn sound_taken_for(app: &TestApp, name: &str, seconds: f64, said: f64) -> Vod {
+    let path = app.paths().root.join("Music").join(name);
+    Media { container: "mpegts".into(), ..Media::sound(seconds) }.write(&path);
+    let probed = local::probe(app.ffmpeg.path(), &path, &AtomicBool::new(false)).unwrap();
+    let info = vodscribe_core::fetch::VodInfo { duration: Some(said), ..probed };
+    // Another file by its size, which that hasn't counted.
+    std::fs::OpenOptions::new().append(true).open(&path).unwrap().write_all(b"\n").unwrap();
+    let db = app.db();
+    let id = db.add_vod(&info).unwrap().0.id;
+    db.set_source_path(id, &info.url).unwrap();
+    db.vod(id).unwrap().unwrap()
+}
+
+/// A sound file in the library with the length an earlier version guessed is
+/// as long as its sound once it's opened, shorter or longer, and the page is
+/// told (core db.rs, `correct_length`; CHANGELOG.md, 0.7.5 Fixes: "MP3s show
+/// their true length."). A clip and a highlight past a new end stay as they
+/// are ("What's marked, clipped or transcribed past a new end stays").
+#[test]
+fn a_sound_file_opened_gets_its_true_length() {
+    let app = TestApp::new();
+    app.with_screen();
+    for (name, seconds, said) in [("Long.ts", 30.0, 17.94), ("Short.ts", 12.0, 20.0)] {
+        let vod = sound_taken_for(&app, name, seconds, said);
+        let clip = app.db().add_clip(vod.id, 10.0, 17.0, "The end", true).unwrap().id;
+        let mark = json!({ "vodId": vod.id, "time": 16.0, "kind": "highlight", "text": null });
+        app.invoke("add_mark", mark).unwrap();
+        let marks = || serde_json::to_value(app.db().marks(vod.id).unwrap()).unwrap();
+        let before = marks();
+        assert_eq!(open(&app, vod.id, 0.0, false)["duration"], seconds, "{name}");
+        assert_eq!(app.db().vod(vod.id).unwrap().unwrap().info.duration, Some(seconds), "{name}");
+        let told = app.heard("vod").into_iter().rfind(|v| v["id"] == vod.id).expect("the page told of it");
+        assert_eq!(told["duration"], seconds, "{name}");
+        let pieces = app.db().edit_pieces(clip).unwrap();
+        assert_eq!(pieces.iter().map(|p| (p.start, p.end)).collect::<Vec<_>>(), [(10.0, 17.0)], "{name}");
+        assert_eq!(marks(), before, "{name}");
+    }
+}
+
+/// On a drive too slow to count a sound file again, the player ends where the
+/// timeline does, at the length the library has (player.rs `player_open`: "so
+/// that the player ends where the timeline does"); but not where the file has
+/// changed since it was added.
+#[test]
+fn a_sound_file_too_slow_to_count_again_plays_to_the_length_known() {
+    let app = TestApp::new();
+    app.with_screen();
+    // (Here ffmpeg says 30.)
+    let vod = sound_taken_for(&app, "Long.ts", 30.0, 41.0);
+    let slow = Gate::new();
+    app.ffmpeg.holds_at(0.5, &slow);
+    vodscribe_core::testkit::tools::limit_for(app.ffmpeg.path(), std::time::Duration::from_millis(300));
+    assert_eq!(open(&app, vod.id, 0.0, false)["duration"], 41.0);
+    assert_eq!(app.db().vod(vod.id).unwrap().unwrap().info.duration, Some(41.0));
+    app.invoke("player_close", json!({})).unwrap();
+    let file = std::fs::OpenOptions::new().append(true).open(vod.source_path.as_deref().unwrap()).unwrap();
+    file.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(60)).unwrap();
+    assert_eq!(open(&app, vod.id, 0.0, false)["duration"], 30.0, "another file's length");
+}
+
+/// Closing a sound file that's still being counted stops the count (player.rs
+/// `Native::ask`: "The open before it is moved on from"), as on a slow drive.
+#[test]
+fn a_sound_file_closed_while_it_is_counted_is_read_no_further() {
+    let app = TestApp::new();
+    app.with_screen();
+    let vod = sound_taken_for(&app, "Long.ts", 30.0, 17.94);
+    let counting = Gate::new();
+    app.ffmpeg.holds_at(0.5, &counting);
+    let handle = app.handle().clone();
+    std::thread::scope(|s| {
+        let opening = s.spawn(|| tauri::async_runtime::block_on(player_open(handle, vod.id, 0.0, false)));
+        counting.reached();
+        let closed = std::time::Instant::now();
+        app.invoke("player_close", json!({})).unwrap();
+        let said = opening.join().unwrap().err();
+        assert_eq!(said.as_deref(), Some(CLOSED));
+        assert!(closed.elapsed() < std::time::Duration::from_secs(5), "read on for {:?}", closed.elapsed());
+    });
+    assert_eq!(app.db().vod(vod.id).unwrap().unwrap().info.duration, Some(17.94));
 }
 
 /// A recording whose header doesn't say how long it is (a browser's, one

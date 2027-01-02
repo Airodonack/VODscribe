@@ -35,6 +35,7 @@ export default {
     if (!/landed/i.test(text)) throw new Error(`the transcript doesn't have "landed": ${text}`);
     app.log(`transcribed: "${text}"`);
 
+    const own = await app.invoke("player_available");
     await app.type('input[placeholder="Search for a phrase…"]', "landed");
     // The results' rows, not the transcript's (both are button.row): the
     // transcript stays up until the search answers, a moment on a slow computer.
@@ -43,21 +44,22 @@ export default {
     await until(
       "the player",
       async () => {
-        const { error, playing } = await app.js(`
-          const video = document.querySelector("video, audio");
+        const { error, player, playing } = await app.js(`
           return {
             error: [...document.querySelectorAll(".error-text")].map((e) => e.textContent).join(" "),
-            playing: !!video && video.readyState >= 1 && video.currentTime > 0,
+            player: !document.querySelector(".player") ? null : document.querySelector(".player video") ? "web" : "own",
+            playing: !!document.querySelector('.bar button[aria-label="Pause"]'),
           };`);
         if (isUnplayable(error)) throw new Failed(error);
-        return playing;
+        // A file of sound alone is the app's player's, as any file is.
+        if (player === "web" && own) throw new Failed("the sound file plays in the web view, not the app's own player");
+        return player && playing && (await app.shownTime()) > 0;
       },
       MINUTE,
     );
     app.log("searched and played");
     await checkpoint("search-results-playing");
-    // "landed" is in the file's last second, where WebKitGTK (2.50) can stall
-    // a file for good: it plays to the end all the same (LocalPlayer.svelte).
+    // "landed" is in the file's last second: it plays from there to the end, and stops.
     await until(
       "it to play to the end",
       () => app.js(`return !!document.querySelector('.bar button[aria-label="Play"]')`),
@@ -72,7 +74,7 @@ export default {
     if (levels < 20) throw new Error(`the waveform has ${levels} levels, for a file of ${done.duration} s`);
     const [cue] = await app.invoke("captions", { vodId: done.id });
     const middle = (cue.start + cue.end) / 2;
-    await app.js(`const v = document.querySelector(".player video"); v.pause(); v.currentTime = arguments[0];`, middle);
+    await app.clickTimeline(middle);
     const caption = await until(
       "a caption",
       () => app.js(`return document.querySelector(".player .caption")?.textContent.trim()`),
@@ -146,13 +148,7 @@ export default {
     if (minutes(opened.at) >= 1) throw new Error(`opened at the start, the line lit is the one at ${opened.at}`);
     app.log(`opened: following, the line at ${opened.at} lit and in view`);
     // Paused, a click halfway along the timeline: the transcript follows the jump.
-    await app.js(
-      `const box = document.querySelector(".scrubber canvas").getBoundingClientRect();
-       const at = { clientX: box.left + box.width / 2, clientY: box.top + box.height / 2, button: 0, bubbles: true, pointerId: 1 };
-       const el = document.elementFromPoint(at.clientX, at.clientY);
-       el.dispatchEvent(new PointerEvent("pointerdown", at));
-       el.dispatchEvent(new PointerEvent("pointerup", at));`,
-    );
+    await app.clickTimeline(long.duration / 2);
     const halfway = await until(
       "the line halfway lit and in view",
       async () => {

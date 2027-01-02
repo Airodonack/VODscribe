@@ -137,6 +137,26 @@ fn a_worker_given_an_unknown_provider_names_it() {
     );
 }
 
+/// Older recorders' sound is decoded only in a file the app says is the
+/// person's own (`main.rs`: "--own-file says that the audio is a person's own
+/// file"): the worker has no library to tell by, and what it isn't told of is
+/// taken for a site's.
+#[test]
+fn older_recorders_sound_is_read_only_where_the_file_is_said_to_be_the_persons() {
+    let (Some(ffmpeg), Some(model)) = (ffmpeg(), model_dir()) else { return };
+    let dir = TempDir::new("worker-own-file");
+    let memo = dir.join("2.wav");
+    let mut make = Command::new(&ffmpeg);
+    make.args(["-v", "error", "-nostdin", "-i"]).arg(eagle()).args(["-c:a", "adpcm_ms"]).arg(&memo);
+    assert!(make.status().unwrap().success());
+    let untold = transcribe(model, &ffmpeg, &memo, &[]);
+    assert_eq!(words(&lines(&untold)), [], "a site's sound was decoded");
+    let told = transcribe(model, &ffmpeg, &memo, &["--own-file"]);
+    assert!(told.status.success(), "{}", stderr(&told));
+    let heard = said(&words(&lines(&told)));
+    assert!(heard.contains("landed"), "heard {heard:?}; {}", stderr(&told));
+}
+
 /// How an old worker answers an argument it doesn't know (a stale sidecar
 /// given `--exit-on-stdin-close`): it names it, and stops.
 #[test]

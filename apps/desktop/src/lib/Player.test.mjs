@@ -521,6 +521,16 @@ test("a download that fails there leaves Play to start at the playhead, not wher
   }
 });
 
+// Source: embed.ts `local` ("A file on this computer ... in the app's own player"); Player.svelte ("waits for Play ... and so does sound alone").
+test("a sound file of yours waits for Play, then plays in the app's own player", async () => {
+  const song = vod({ ...file, source_path: "/home/me/song.mp3", audio_only: true });
+  const player = await open(song, { time: 30, play: false });
+  assert.deepEqual(own.opened, [], "nothing to show before Play");
+  await player.play();
+  assert.deepEqual(own.opened, [[song.id, 30, true]]);
+  assert.equal(web.length, 0, "not the web view's");
+});
+
 // Source: LocalPlayer.svelte `onError`, a file's drive gone as it plays.
 test("a file the web view's player broke off at is opened again by Play, where it was", async () => {
   const { ask } = ownPlayer;

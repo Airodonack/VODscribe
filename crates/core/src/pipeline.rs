@@ -272,8 +272,7 @@ fn footage_section(
     let mut cmd = tools::command(tools.ffmpeg);
     let seek = (start - footage.offset).max(0.0);
     cmd.args(["-hide_banner", "-nostdin", "-loglevel", "error", "-ss", &format!("{seek:.6}")]);
-    let decoders = format!("{},{}", tools::FFMPEG_AUDIO, tools::FFMPEG_PICTURE);
-    tools::ffmpeg_allow(&mut cmd, &decoders).arg("-i").arg(&footage.path);
+    tools::ffmpeg_allow(&mut cmd, &tools::decoders(&footage.path)).arg("-i").arg(&footage.path);
     cmd.args(["-t", &format!("{length:.6}"), "-map", "0:a:0", "-vn", "-ac", "1"]);
     cmd.args(["-ar", &crate::audio::SAMPLE_RATE.to_string(), "-c:a", "flac", "-f", "matroska"]);
     cmd.args(["-progress", "pipe:1", "-y"]).arg(&part);
@@ -1236,6 +1235,10 @@ fn run_worker(
     cmd.arg("--ffmpeg").arg(ffmpeg).args(["--start", &format!("{:.3}", start - audio.offset)]);
     if let Some(end) = end {
         cmd.args(["--end", &format!("{:.3}", end - audio.offset)]);
+    }
+    // It has no library to tell by, and allows less for what a site sent.
+    if vod.source_path.is_some() && !tools::is_sites(&audio.path) {
+        cmd.arg("--own-file");
     }
     cmd.arg(&audio.path);
     if !spec.lib_dirs.is_empty() {

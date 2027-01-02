@@ -5,8 +5,8 @@
   // screen are the player panel's (Player.svelte), as for every player;
   // mounted by embed.ts, which hands these functions over. Captions from
   // the transcript are drawn over the picture by the screen
-  // (pictureCaption.ts): nothing of the page can draw over it. A site's VOD
-  // of sound alone has no picture: no box, its captions a line of their own.
+  // (pictureCaption.ts): nothing of the page can draw over it. Sound alone
+  // has no picture: no box, its captions a line of their own.
 
   import { onDestroy, onMount, untrack } from "svelte";
   import { api, type Vod } from "./api";

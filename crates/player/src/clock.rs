@@ -505,7 +505,20 @@ impl Player {
 
     /// The same at the frame showing at `at`, none before it shown.
     pub fn open_file_at(ffmpeg: &Path, path: &Path, at: f64) -> Result<Player> {
-        let info = decode::probe(ffmpeg, path)?;
+        Player::open_file_until(ffmpeg, path, at, None, &AtomicBool::new(false))
+    }
+
+    /// `open_file_at`, given up once `cancel` is set while the file is read.
+    /// It's `known` to be that long, for where that can't be found in time
+    /// (`decode::probe_until`).
+    pub fn open_file_until(
+        ffmpeg: &Path,
+        path: &Path,
+        at: f64,
+        known: Option<f64>,
+        cancel: &AtomicBool,
+    ) -> Result<Player> {
+        let info = decode::probe_until(ffmpeg, path, known, cancel)?;
         let duration = info.duration.context("the file's length isn't known")?;
         let known = HashMap::from([(path.to_path_buf(), Probed::new(Some(info)))]);
         Player::start(ffmpeg, Timeline::file(path, duration), known, at)

@@ -2018,6 +2018,35 @@ fn a_twitch_stretch_downloads_as_a_section_live() {
     assert!((secs - 20.0).abs() < 1.5, "{secs} s");
 }
 
+/// The worker is told that a file is the person's own, where it is, and of a
+/// site's nothing (pipeline.rs `run_worker`: "allows less for what a site
+/// sent"): it has no library to tell by.
+#[test]
+fn the_worker_is_told_which_files_are_a_persons_own() {
+    let mut lib = Library::new();
+    let site = lib.add_site_vod("youtube", "x", "A talk", 60.0);
+    let own = lib.add_site_vod("local", "/music/memo.wav", "Memo", 60.0);
+    lib.db.set_source_path(own.id, "/music/memo.wav").unwrap();
+    let own = lib.db.vod(own.id).unwrap().unwrap();
+    let dir = crate::TempDir::new("worker-own-file");
+    let spec = fake_worker(&dir, &[batch(60.0, &[])], 0);
+    let downloaded = lib.paths.source_audio(site.id, "wav");
+    for (vod, path, told) in [
+        (&own, PathBuf::from("/music/memo.wav"), true),
+        (&own, lib.paths.source_received(own.id, "wav"), true),
+        (&own, downloaded.clone(), false),
+        (&site, downloaded, false),
+        (&site, PathBuf::from("/elsewhere/2.wav"), false),
+    ] {
+        let ask = lib.db.request(vod.id, 0.0, None).unwrap();
+        let audio = Audio { path: path.clone(), offset: 0.0 };
+        let no = AtomicBool::new(false);
+        run_worker(&mut lib.db, vod, ask.id, &spec, Path::new("ffmpeg"), &audio, &no, &mut |_, _| {}).unwrap();
+        let args = fs::read_to_string(dir.join("args")).unwrap();
+        assert_eq!(args.contains(" --own-file "), told, "{}: {args}", path.display());
+    }
+}
+
 #[test]
 fn a_stop_kills_a_quiet_worker_promptly() {
     // A "worker" that prints nothing for 30 s.

@@ -775,9 +775,9 @@ async function twitchClip(
 }
 
 /** A file on this computer, or a site's VOD whose video is here, in the
- *  app's own player (NativePlayer.svelte); or where that can't draw yet, or
- *  a file of the person's is sound alone, streamed by the app's local media
- *  server into the webview's (LocalPlayer.svelte). */
+ *  app's own player (NativePlayer.svelte); or, where that has no screen to
+ *  draw on, streamed by the app's local media server into the webview's
+ *  (LocalPlayer.svelte). */
 async function local(
   el: HTMLElement,
   vod: Vod,
@@ -789,8 +789,7 @@ async function local(
   // app's own player plays it as it comes in (player.rs `streamed`).
   if (!vod.media && vod.platform !== "local" && !(await ownPlayer.ask()))
     throw new Error("The video plays here once it's downloaded.");
-  const inOwn = !vod.audio_only || vod.source_path === null;
-  if (inOwn && (await ownPlayer.ask())) {
+  if (await ownPlayer.ask()) {
     const player = mount(NativePlayer, { target: el, props: { vod, start: time, autoplay: play, onerror } });
     return {
       seek: player.seek,

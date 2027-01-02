@@ -61,7 +61,7 @@ Svelte components (`.svelte`), modules (`.ts`) and stores (`.svelte.ts`). The we
 - `PlayerBar.svelte`: the row of controls under a player's timeline.
 - `Controls.svelte`: Settings › Controls.
 - `NativePlayer.svelte`: a file in the app's own player.
-- `LocalPlayer.svelte`: a file in the web view's `<video>`: a sound file of yours, or any where the app's player can't draw.
+- `LocalPlayer.svelte`: a file in the web view's `<video>`, where the app's player can't draw.
 - `SoundCaption.svelte`: the caption of a player with no picture, a line of its own.
 - `Screen.svelte`: tells the shell where the native screen goes.
 - `screenOverlay.ts`: captions and notes drawn over the native picture.

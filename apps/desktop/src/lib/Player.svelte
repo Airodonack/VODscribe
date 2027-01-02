@@ -339,9 +339,9 @@
 
   // A VOD played in the app's own player shows its sound and speed on the
   // bar from the moment it opens, though the player is made a moment
-  // after (a file's as it opens; one played in the web view on the first
-  // Play): what's set meanwhile is what it starts with. The volume and speed are
-  // every player's (playerPrefs.svelte.ts); muted is kept till it's made
+  // after (a video's as it opens; sound alone's on the first Play): what's
+  // set meanwhile is what it starts with. The volume and speed are every
+  // player's (playerPrefs.svelte.ts); muted is kept till it's made
   // (and from one player to the next, as a download switches it). A
   // site's VOD shows its sound alone till Play makes its player (nothing
   // of the site's is loaded before), which then starts at it (embed.ts);

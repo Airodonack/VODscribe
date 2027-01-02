@@ -6,7 +6,7 @@
 
 use super::*;
 use crate::testkit::media::Video;
-use crate::testkit::tools::{At, hold_at, limit_for};
+use crate::testkit::tools::{At, Run, fake, hold_at, limit_for};
 use crate::testkit::{Ffmpeg, Gate, Media, eventually, real};
 use std::fs;
 
@@ -592,11 +592,367 @@ fn a_recording_that_doesnt_say_its_length_is_as_long_as_it_goes_on() {
     assert_eq!(pc.probe(&path).unwrap().duration, Some(3723.5));
     assert_eq!(media(pc.ffmpeg(), &path).unwrap().duration, Some(3723.5));
     let details = |start: &str| format!("  Duration: N/A, start: {start}, bitrate: N/A\n");
-    assert_eq!(length_said(&details("3600.000000"), &path), Some(123.5));
-    assert_eq!(length_said(&details("-0.500000"), &path), Some(3724.0));
-    assert_eq!(length_said("  Duration: N/A, bitrate: N/A\n", &path), Some(3723.5), "no start either");
+    let said = |details: &str, path: &Path| {
+        length_said(pc.ffmpeg(), path, details, "", None, &AtomicBool::new(false)).unwrap()
+    };
+    assert_eq!(said(&details("3600.000000"), &path), Some(123.5));
+    assert_eq!(said(&details("-0.500000"), &path), Some(3724.0));
+    assert_eq!(said("  Duration: N/A, bitrate: N/A\n", &path), Some(3723.5), "no start either");
     // None to find: not Matroska.
-    assert_eq!(length_said(&details("0.000000"), &pc.file("a.flac", &Media::sound(3.0))), None);
+    assert_eq!(said(&details("0.000000"), &pc.file("a.flac", &Media::sound(3.0))), None);
+}
+
+/// A sound file that doesn't say how long it is, is as long as its sound
+/// (core local.rs, `length_said`: "for sound alone whose length ffmpeg doesn't
+/// know …, by how much there is"): one whose bitrate falls or rises after its start, which
+/// ffmpeg's guess (`GUESSED`) takes for shorter or longer, and a FLAC sent down
+/// a pipe, which it gives no length. So is one made anew under the same name.
+#[test]
+fn a_sound_file_that_doesnt_say_its_length_is_as_long_as_its_sound() {
+    let Some(ffmpeg) = real::ffmpeg() else { return };
+    let dir = crate::TempDir::new("local-sound-length");
+    // Ten seconds of noise, which takes many bits, and twenty of a quiet tone, which takes few.
+    let sounds = "anoisesrc=d=10:r=44100:a=0.5[noise];sine=d=20:r=44100[tone];";
+    let (falls, rises) = ("[noise][tone]concat=v=0:a=1", "[tone][noise]concat=v=0:a=1");
+    let make = |name: &str, order: &str, args: &[&str]| {
+        let mut cmd = std::process::Command::new(&ffmpeg);
+        cmd.args(["-v", "error", "-filter_complex", &format!("{sounds}{order}")]).args(args).arg("pipe:1");
+        let made = cmd.stdin(Stdio::null()).output().unwrap();
+        let path = dir.join(name);
+        fs::write(&path, &made.stdout).unwrap();
+        made.status.success().then_some(path)
+    };
+    let lame = ["-c:a", "libmp3lame", "-q:a", "4", "-write_xing", "0", "-f", "mp3"];
+    let mut tried = 0;
+    for (name, order, args) in [
+        ("a.mp3", falls, &lame[..]),
+        ("a.mp3", rises, &lame[..]),
+        ("b.aac", falls, &["-c:a", "aac", "-q:a", "1", "-f", "adts"][..]),
+        ("c.flac", falls, &["-c:a", "flac", "-f", "flac"][..]),
+    ] {
+        // (An ffmpeg without LAME can't make the MP3s.)
+        let Some(path) = make(name, order, args) else { continue };
+        for length in [length(&ffmpeg, &path), probe(&ffmpeg, &path, &AtomicBool::new(false)).unwrap().duration] {
+            let length = length.unwrap_or_else(|| panic!("{name}: no length"));
+            assert!((length - 30.0).abs() < 0.15, "{name}: {length} s of 30");
+        }
+        tried += 1;
+    }
+    assert!(tried >= 2, "only {tried} files could be made");
+}
+
+/// What the real `ffmpeg` makes with `args`, sent down a pipe to `path`, as a
+/// recorder that can't go back to write a length does.
+fn piped(ffmpeg: &Path, args: &[&str], path: &Path) {
+    let mut cmd = std::process::Command::new(ffmpeg);
+    let made = cmd.args(["-v", "error"]).args(args).arg("pipe:1").stdin(Stdio::null()).output().unwrap();
+    assert!(made.status.success(), "{}: {}", path.display(), String::from_utf8_lossy(&made.stderr));
+    fs::write(path, made.stdout).unwrap();
+}
+
+/// A tone of `seconds`, as `args` for `piped` up to its encoder.
+fn tone(seconds: u32) -> [String; 4] {
+    ["-f".into(), "lavfi".into(), "-i".into(), format!("sine=d={seconds}:r=48000")]
+}
+
+/// Tones of 30 and 12 seconds made with `encoder`, one file's bytes after the
+/// other's, at `path`.
+fn two_joined(ffmpeg: &Path, encoder: &[&str], path: &Path) {
+    let both = [30, 12].map(|seconds| {
+        let tone = tone(seconds);
+        let args: Vec<&str> = tone.iter().map(String::as_str).chain(encoder.iter().copied()).collect();
+        piped(ffmpeg, &args, path);
+        fs::read(path).unwrap()
+    });
+    fs::write(path, both.concat()).unwrap();
+}
+
+/// An MP3 at `path`, ten seconds of noise and twenty of a tone, that doesn't
+/// say its length: ffmpeg guesses some 18 s of its 30.
+fn uncounted_mp3(ffmpeg: &Path, path: &Path) {
+    let sounds = "anoisesrc=d=10:r=44100:a=0.5[n];sine=d=20:r=44100[t];[n][t]concat=v=0:a=1";
+    let lame = ["-c:a", "libmp3lame", "-q:a", "4", "-write_xing", "0", "-f", "mp3"];
+    piped(ffmpeg, &[&["-filter_complex", sounds][..], &lame].concat(), path);
+}
+
+/// The real `ffmpeg`, faked in `dir` by itself, but that `counting` is asked
+/// with each run that counts a file's sound (`counted`) and what it says on
+/// stderr: false ends it there.
+fn watched(
+    ffmpeg: &Path,
+    dir: &Path,
+    counting: impl Fn(&Run, &[u8]) -> bool + Send + Sync + 'static,
+) -> crate::testkit::tools::Fake {
+    let ffmpeg = ffmpeg.to_path_buf();
+    fake(dir.join("bin/ffmpeg"), move |run| {
+        let out = std::process::Command::new(&ffmpeg).args(run.args()).stdin(Stdio::null()).output().unwrap();
+        if run.has("-progress") && !counting(run, &out.stderr) {
+            return 255;
+        }
+        run.err(&String::from_utf8_lossy(&out.stderr));
+        run.out_bytes(&out.stdout);
+        out.status.code().unwrap_or(1)
+    })
+}
+
+/// A web radio's recording, several Ogg streams one after another, is as long
+/// as all of them (core local.rs, `unsure`: ffmpeg takes its length "from its
+/// last page, which … counts from the start of the last"). So are two
+/// MPEG-TS files of sound joined, two .aac files, and two MP3s.
+#[test]
+fn a_recording_of_several_streams_is_as_long_as_all_of_them() {
+    let Some(ffmpeg) = real::ffmpeg() else { return };
+    let dir = crate::TempDir::new("local-joined");
+    for (name, encoder) in [
+        ("vorbis.ogg", &["-c:a", "libvorbis", "-f", "ogg"][..]),
+        ("opus.opus", &["-c:a", "libopus", "-f", "ogg"]),
+        ("flac.ogg", &["-c:a", "flac", "-f", "ogg"]),
+        ("joined.ts", &["-c:a", "aac", "-f", "mpegts"]),
+        ("joined.aac", &["-c:a", "aac", "-f", "adts"]),
+        ("joined.mp3", &["-c:a", "libmp3lame", "-f", "mp3"]),
+    ] {
+        let path = dir.join(name);
+        two_joined(&ffmpeg, encoder, &path);
+        let said = length(&ffmpeg, &path).unwrap();
+        assert!((said - 42.0).abs() < 0.2, "{name}: {said} s of 42");
+    }
+}
+
+/// An Ogg file is joined where another stream begins or goes on in it, and not
+/// where it's one, or no Ogg (core local.rs, `is_joined`).
+#[test]
+fn an_ogg_of_several_streams_is_joined() {
+    let Some(ffmpeg) = real::ffmpeg() else { return };
+    let dir = crate::TempDir::new("local-is-joined");
+    let vorbis = ["-c:a", "libvorbis", "-f", "ogg"];
+    for name in ["both.ogg", "both.OGG"] {
+        two_joined(&ffmpeg, &vorbis, &dir.join(name));
+        assert!(is_joined(&dir.join(name)), "{name}");
+    }
+    let one = dir.join("one.ogg");
+    let tone = tone(2);
+    let args: Vec<&str> = tone.iter().map(String::as_str).chain(vorbis).collect();
+    piped(&ffmpeg, &args, &one);
+    assert!(!is_joined(&one), "one stream");
+    fs::write(dir.join("cut.ogg"), &fs::read(&one).unwrap()[..40]).unwrap();
+    fs::write(dir.join("empty.ogg"), b"").unwrap();
+    for name in ["cut.ogg", "empty.ogg", "gone.ogg"] {
+        assert!(!is_joined(&dir.join(name)), "{name}");
+    }
+}
+
+/// A radio's jingle sent first and last, the same file, is one stream by its
+/// number, and the song between is there all the same (core local.rs, `joined`:
+/// "or its number isn't past those before it"); so is the jingle sent twice.
+#[test]
+fn an_ogg_that_ends_in_the_stream_it_began_with_is_as_long_as_all_of_it() {
+    let Some(ffmpeg) = real::ffmpeg() else { return };
+    let dir = crate::TempDir::new("local-jingles");
+    for encoder in ["libvorbis", "libopus", "flac"] {
+        let [jingle, song] = [6, 20].map(|seconds| {
+            let (tone, path) = (tone(seconds), dir.join("one.ogg"));
+            let args = tone.iter().map(String::as_str).chain(["-c:a", encoder, "-f", "ogg"]);
+            piped(&ffmpeg, &args.collect::<Vec<_>>(), &path);
+            fs::read(path).unwrap()
+        });
+        let path = dir.join(format!("{encoder}.ogg"));
+        for (order, length) in [
+            (&[&jingle, &song, &jingle][..], 32.0),
+            (&[&jingle, &song, &jingle, &song, &jingle], 58.0),
+            (&[&song, &jingle, &song], 46.0),
+            (&[&jingle, &jingle], 12.0),
+            (&[&jingle, &jingle, &jingle], 18.0),
+        ] {
+            let _ = fs::remove_file(&path);
+            fs::write(&path, order.iter().flat_map(|one| one.iter().copied()).collect::<Vec<_>>()).unwrap();
+            assert!(is_joined(&path), "{encoder}, {length} s: one stream");
+            let said = super::length(&ffmpeg, &path).unwrap();
+            // (ffmpeg counts up to a second more for each time Opus follows itself.)
+            let more = if encoder == "libopus" && length < 20.0 { 2.0 } else { 0.2 };
+            assert!(said > length - 0.2 && said < length + more, "{encoder}: {said} s of {length}");
+        }
+    }
+}
+
+/// An Ogg of one stream, or of some that play at once, isn't joined, however
+/// long it is and whatever its pages hold (core local.rs, `joined`: "the pages
+/// of each are numbered from there on").
+#[test]
+fn an_ogg_of_one_song_is_never_joined() {
+    let Some(ffmpeg) = real::ffmpeg() else { return };
+    let dir = crate::TempDir::new("local-one-song");
+    let noise = ["-f", "lavfi", "-i", "anoisesrc=d=40:r=48000:a=0.4"];
+    for (name, args) in [
+        ("vorbis", &["-c:a", "libvorbis", "-q:a", "9"][..]),
+        ("opus", &["-c:a", "libopus", "-b:a", "200k"]),
+        ("small-pages", &["-c:a", "libopus", "-page_duration", "20000"]),
+        ("flac", &["-c:a", "flac"]),
+        ("large-pages", &["-c:a", "flac", "-page_duration", "9000000"]),
+        ("at-once", &["-map", "0:a", "-map", "0:a", "-c:a:0", "libvorbis", "-c:a:1", "libopus"]),
+    ] {
+        let path = dir.join(format!("{name}.ogg"));
+        piped(&ffmpeg, &[&noise[..], args, &["-f", "ogg"]].concat(), &path);
+        assert!(!is_joined(&path), "{name}");
+    }
+}
+
+/// A limit: two FLACs without a length, joined, are as long as the last of
+/// them. Each packet says its place in its own, and only decoding would tell
+/// (core local.rs, `counted`: "undecoded").
+#[test]
+fn two_flacs_joined_are_as_long_as_the_last() {
+    let Some(ffmpeg) = real::ffmpeg() else { return };
+    let dir = crate::TempDir::new("local-joined-flac");
+    let path = dir.join("both.flac");
+    two_joined(&ffmpeg, &["-c:a", "flac", "-f", "flac"], &path);
+    let said = length(&ffmpeg, &path).unwrap();
+    assert!((said - 12.0).abs() < 0.2, "{said} s, of 30 and 12");
+}
+
+/// An MP3 cut short is as long as what's left of it, not as its header says
+/// (core local.rs, `GUESSED`: "cut short, it played on in silence").
+#[test]
+fn an_mp3_cut_short_is_as_long_as_what_is_left() {
+    let Some(ffmpeg) = real::ffmpeg() else { return };
+    let dir = crate::TempDir::new("local-mp3-cut");
+    let path = dir.join("cut.mp3");
+    let made = std::process::Command::new(&ffmpeg)
+        .args(["-v", "error"])
+        .args(tone(30))
+        .args(["-c:a", "libmp3lame", "-b:a", "128k"])
+        .arg(&path)
+        .status();
+    assert!(made.unwrap().success());
+    let whole = fs::read(&path).unwrap();
+    fs::write(&path, &whole[..whole.len() / 3]).unwrap();
+    let said = length(&ffmpeg, &path).unwrap();
+    assert!((said - 10.0).abs() < 0.3, "{said} s of 10");
+}
+
+/// What ffmpeg complains of as it counts isn't kept in memory: of a FLAC whose
+/// numbers start again it's several times the file's size (core local.rs,
+/// `counted`: "Quiet"). Its length is read all the same.
+#[test]
+fn a_damaged_files_count_says_nothing() {
+    let Some(ffmpeg) = real::ffmpeg() else { return };
+    let dir = crate::TempDir::new("local-quiet");
+    let path = dir.join("again.flac");
+    let small = ["-f", "lavfi", "-i", "anullsrc=r=8000:cl=mono", "-t", "20", "-c:a", "flac", "-frame_size", "16"];
+    piped(&ffmpeg, &[&small[..], &["-f", "flac"]].concat(), &path);
+    let one = fs::read(&path).unwrap();
+    let frames = one.windows(2).position(|w| w == [0xff, 0xf8]).unwrap();
+    fs::write(&path, [&one, &one[frames..]].concat()).unwrap();
+    let said = std::sync::Arc::new(Mutex::new(None));
+    let heard = said.clone();
+    let watched = watched(&ffmpeg, &dir, move |_, stderr| {
+        *heard.lock().unwrap() = Some(stderr.len());
+        true
+    });
+    let length = length(watched.path(), &path).unwrap();
+    assert!((length - 20.0).abs() < 0.2, "{length} s");
+    assert_eq!(*said.lock().unwrap(), Some(0), "bytes of complaints in the app's memory");
+}
+
+/// A count that fails leaves ffmpeg's own length (core local.rs, `counted`:
+/// "None if it can't be read").
+#[test]
+fn a_count_that_fails_leaves_ffmpegs_length() {
+    let Some(ffmpeg) = real::ffmpeg() else { return };
+    let dir = crate::TempDir::new("local-count-fails");
+    let path = dir.join("a.mp3");
+    uncounted_mp3(&ffmpeg, &path);
+    let watched = watched(&ffmpeg, &dir, |_, _| false);
+    let guess = length(watched.path(), &path).unwrap();
+    assert!(guess < 25.0, "{guess} s, not ffmpeg's guess");
+    assert_eq!(counted_length(&path), None, "a guess taken for the file's own");
+}
+
+/// A file known to be as long as it is keeps that length where it can't be
+/// counted in time, not ffmpeg's guess (core local.rs, `length_said`: "`known`
+/// taken then").
+#[test]
+fn a_length_known_before_stands_in_for_a_count_given_up() {
+    let Some(ffmpeg) = real::ffmpeg() else { return };
+    let dir = crate::TempDir::new("local-length-known");
+    let path = dir.join("a.mp3");
+    uncounted_mp3(&ffmpeg, &path);
+    let failing = watched(&ffmpeg, &dir, |_, _| false);
+    let (known, no) = (Some(30.04), AtomicBool::new(false));
+    assert_eq!(media_until(failing.path(), &path, known, &no).unwrap().duration, known);
+    let counted = media_until(&ffmpeg, &path, Some(12.0), &no).unwrap().duration.unwrap();
+    assert!((counted - 30.0).abs() < 0.15, "{counted} s: what's known taken over the count");
+}
+
+/// An Ogg of one stream, whose length is right as ffmpeg says it, isn't read
+/// through for it (core local.rs, `unsure`: "one stream after another
+/// (`is_joined`)").
+#[test]
+fn an_ogg_of_one_stream_is_not_counted() {
+    let Some(ffmpeg) = real::ffmpeg() else { return };
+    let dir = crate::TempDir::new("local-one-ogg");
+    let path = dir.join("song.ogg");
+    let tone = tone(30);
+    let args: Vec<&str> = tone.iter().map(String::as_str).chain(["-c:a", "libvorbis", "-f", "ogg"]).collect();
+    piped(&ffmpeg, &args, &path);
+    let counts = std::sync::Arc::new(AtomicBool::new(false));
+    let seen = counts.clone();
+    let watched = watched(&ffmpeg, &dir, move |_, _| {
+        seen.store(true, Ordering::Relaxed);
+        true
+    });
+    let length = length(watched.path(), &path).unwrap();
+    assert!((length - 30.0).abs() < 0.05, "{length} s of 30");
+    assert!(!counts.load(Ordering::Relaxed), "all of it was read for its length");
+}
+
+/// An add canceled while the file is counted is canceled, not done with
+/// ffmpeg's guess (core local.rs, `probe`: "Given up once `cancel` is set
+/// (`Canceled`)").
+#[test]
+fn an_add_canceled_while_its_sound_is_counted_is_canceled() {
+    let Some(ffmpeg) = real::ffmpeg() else { return };
+    let dir = crate::TempDir::new("local-count-canceled");
+    let path = dir.join("a.mp3");
+    uncounted_mp3(&ffmpeg, &path);
+    let (gate, cancel) = (Gate::new(), AtomicBool::new(false));
+    let held = gate.clone();
+    let watched = watched(&ffmpeg, &dir, move |run, _| run.hold(&held));
+    std::thread::scope(|s| {
+        let adding = s.spawn(|| probe(watched.path(), &path, &cancel));
+        gate.reached();
+        cancel.store(true, Ordering::Relaxed);
+        let added = adding.join().unwrap().map(|info| info.duration);
+        assert!(added.as_ref().is_err_and(crate::is_canceled), "{added:?}");
+    });
+}
+
+/// A file on a slow drive is opened with ffmpeg's guess after ten seconds,
+/// its count given up (core local.rs, `COUNTING`), and the guess isn't taken
+/// for the file's own length (`counted_length`).
+#[test]
+fn a_file_slow_to_count_is_opened_after_ten_seconds() {
+    let Some(ffmpeg) = real::ffmpeg() else { return };
+    let dir = crate::TempDir::new("local-count-slow");
+    let path = dir.join("a.mp3");
+    uncounted_mp3(&ffmpeg, &path);
+    let gate = Gate::new();
+    let held = gate.clone();
+    let watched = watched(&ffmpeg, &dir, move |run, _| run.hold(&held));
+    std::thread::scope(|s| {
+        let opening = s.spawn(|| length(watched.path(), &path).unwrap());
+        gate.reached();
+        // (Counted after all, were it still waited for.)
+        for _ in 0..200 {
+            if opening.is_finished() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        gate.open();
+        let said = opening.join().unwrap();
+        assert!(said < 25.0, "{said} s: waited for all of the count");
+    });
+    assert_eq!(counted_length(&path), None, "a guess taken for the file's own");
 }
 
 /// A file's length is "as ffmpeg reads it": its details' "Duration" in

@@ -985,3 +985,43 @@ fn each_codec_is_read_back_by_ffprobe_as_it_was_asked() {
         assert_eq!((field("width"), field("height")), ("320", "180"), "{codec:?} {quality:?}: sides made even");
     }
 }
+
+/// A clip of a web radio's recording, several Ogg streams one after another,
+/// has its sound wherever in it it's cut (core local.rs, `is_joined`): past
+/// the first stream, and over where the second begins. So does an edit's piece.
+#[test]
+fn a_clip_of_an_ogg_of_two_streams_has_its_sound() {
+    let Some(real) = Real::find() else { return };
+    let dir = crate::TempDir::new("clips-joined-ogg");
+    let both = dir.join("both.ogg");
+    let streams = [4, 3].map(|seconds| {
+        let made = dir.join("one.ogg");
+        let tone = format!("sine=d={seconds}:r=48000");
+        assert!(real.make(&["-f", "lavfi", "-i", &tone, "-c:a", "libvorbis", made.to_str().unwrap()]));
+        fs::read(made).unwrap()
+    });
+    fs::write(&both, streams.concat()).unwrap();
+    let heard = |file: &Path| {
+        let mut samples = Vec::new();
+        let never = AtomicBool::new(false);
+        crate::audio::decode(&real.ffmpeg, file, 0.0, None, &never, |s| {
+            samples.extend_from_slice(s);
+            Ok(())
+        })
+        .unwrap();
+        let loud = samples.chunks(160).filter(|c| c.iter().any(|s| s.abs() > 0.01)).count();
+        loud as f64 / 100.0
+    };
+    let (never, encoding) = (AtomicBool::new(false), ClipEncoding::default());
+    for (start, end) in [(4.5, 6.5), (3.0, 5.0)] {
+        let out = dir.join("clip.m4a");
+        cut(&real.ffmpeg, &both, &out, (start, end), true, encoding, &never, |_| {}).unwrap();
+        let piece = crate::render::Piece { source: Some(both.clone()), start, end };
+        let edit = dir.join("edit.m4a");
+        let edit = crate::render::render(&real.ffmpeg, &[piece], None, &[], encoding, &edit, &never, |_| {}).unwrap();
+        for made in [&out, &edit] {
+            let heard = heard(made);
+            assert!((heard - 2.0).abs() < 0.1, "{start}-{end}: {heard} s of sound in {}", made.display());
+        }
+    }
+}

@@ -5,8 +5,9 @@
 //! it's playing at every change and now and then while playing
 //! (`player-time`), and keeps time between by its own clock.
 
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 use serde::Serialize;
 use tauri::{Manager, State};
@@ -27,6 +28,9 @@ pub(crate) struct Native {
     /// Counted up at every open and close, so an open that takes a while
     /// (the file is probed first) finds out the page has moved on since.
     asked: AtomicU64,
+    /// Set once the page has moved on from the last open (`Native::ask`): what
+    /// it still reads of its file isn't wanted.
+    moved_on: Mutex<Arc<AtomicBool>>,
     /// Counted up at every plan asked for, and the newest one applied: plans
     /// are made off the main thread, so an older one can be done last.
     plans: AtomicU64,
@@ -55,6 +59,15 @@ impl Open {
 }
 
 impl Native {
+    /// An open or a close, asked for now: its number (`asked`), and whether
+    /// the page has moved on from it since. The open before it is moved on from.
+    fn ask(&self) -> (u64, Arc<AtomicBool>) {
+        let mut moved_on = self.moved_on.lock().unwrap();
+        moved_on.store(true, Ordering::Relaxed);
+        *moved_on = Arc::default();
+        (self.asked.fetch_add(1, Ordering::AcqRel) + 1, moved_on.clone())
+    }
+
     /// Whether a player is playing footage other than VOD `vod`'s: work in
     /// the background for `vod` waits meanwhile, so playing stays smooth.
     /// An edit plays its pieces' VODs, so their work goes on: the edit's
@@ -133,7 +146,7 @@ pub(crate) struct Status {
     /// The frame rate of what plays at the frame shown (else at the time), if
     /// known: frames are counted by it.
     fps: Option<f64>,
-    /// What plays there is sound alone (a podcast from a site): no frame is
+    /// What plays there is sound alone (an MP3, a podcast): no frame is
     /// coming, so the page makes no room for a picture.
     sound_only: bool,
 }
@@ -187,7 +200,7 @@ pub(crate) fn player_available(app: AppHandle) -> bool {
 /// place of one that's missing.
 #[tauri::command]
 pub(crate) async fn player_open(app: AppHandle, id: i64, at: f64, play: bool) -> CmdResult<Opened> {
-    let make = move |app: &AppHandle| {
+    let make = move |app: &AppHandle, moved_on: &AtomicBool| {
         let missing = crate::videos::look_for_kept(app, id);
         let state = app.state::<AppState>();
         let ffmpeg = tools::find_ffmpeg(&state.paths.bin()).ok_or_else(|| anyhow::anyhow!(crate::worker::NO_FFMPEG))?;
@@ -195,10 +208,19 @@ pub(crate) async fn player_open(app: AppHandle, id: i64, at: f64, play: bool) ->
         let file = if coming { None } else { crate::media::playable_file(&state.db.lock().unwrap(), id) };
         match file {
             Some(file) => {
-                let player = Player::open_file_at(&ffmpeg, &local::source(&file)?, at)?;
-                // A VOD whose video 0.7.3 kept is still as long as its site said.
+                let vod = state.db.lock().unwrap().vod(id)?;
+                // Its length in the library, for where a slow drive gives no
+                // time to count it, so that the player ends where the timeline
+                // does. Not one changed since it was added: that's another's.
+                let same = |v: &Vod| v.source_path.is_some() && local::unchanged_since(Path::new(&file), v.added_at);
+                let known = vod.filter(same).and_then(|v| v.info.duration);
+                let player = Player::open_file_until(&ffmpeg, &local::source(&file)?, at, known, moved_on)?;
+                // A VOD whose video 0.7.3 kept is still as long as its site
+                // said, and a sound file added before 0.7.5 as ffmpeg guessed.
+                let counted = local::counted_length(Path::new(&file));
                 let db = state.db.lock().unwrap();
-                if db.lengthen(id, Some(player.duration())).unwrap_or(false) {
+                let corrected = counted.is_some_and(|length| db.correct_length(id, length).unwrap_or(false));
+                if db.lengthen(id, Some(player.duration())).unwrap_or(false) || corrected {
                     let _ = crate::emit_vod(app, &db, id);
                 }
                 Ok(player)
@@ -323,7 +345,7 @@ fn refile_open(native: &Native, vod_id: i64, path: &std::path::Path, duration: f
 /// be fetched the last time it was open is tried again.
 #[tauri::command]
 pub(crate) async fn player_open_edit(app: AppHandle, id: i64, at: f64, play: bool) -> CmdResult<Opened> {
-    let make = move |app: &AppHandle| {
+    let make = move |app: &AppHandle, _: &AtomicBool| {
         let state = app.state::<AppState>();
         let ffmpeg = tools::find_ffmpeg(&state.paths.bin()).ok_or_else(|| anyhow::anyhow!(crate::worker::NO_FFMPEG))?;
         state.footage.opened(id);
@@ -415,7 +437,8 @@ pub(crate) async fn player_plan(app: AppHandle, id: i64) -> CmdResult<Vec<Planne
     Ok(stretches)
 }
 
-/// Opens `doc` with `make` (off the main thread), unless the one open is
+/// Opens `doc` with `make` (off the main thread; told whether the page has
+/// moved on, `Native::ask`), unless the one open is
 /// for it already; then moves to `at`, playing if `play`.
 async fn open_with(
     app: AppHandle,
@@ -423,10 +446,10 @@ async fn open_with(
     at: f64,
     play: bool,
     embed: Option<u64>,
-    make: impl FnOnce(&AppHandle) -> anyhow::Result<Player> + Send + 'static,
+    make: impl FnOnce(&AppHandle, &AtomicBool) -> anyhow::Result<Player> + Send + 'static,
 ) -> CmdResult<Opened> {
     let state = app.state::<AppState>();
-    let asked = state.player.asked.fetch_add(1, Ordering::AcqRel) + 1;
+    let (asked, moved_on) = state.player.ask();
     let same = {
         let open = state.player.open.lock().unwrap();
         open.as_ref().filter(|o| o.doc == doc && o.embed == embed).map(|o| opened(&o.player))
@@ -435,8 +458,8 @@ async fn open_with(
         Some(opened) => opened,
         None => {
             let handle = app.clone();
-            let player =
-                tauri::async_runtime::spawn_blocking(move || make(&handle)).await.map_err(err)?.map_err(err)?;
+            let made = tauri::async_runtime::spawn_blocking(move || make(&handle, &moved_on)).await.map_err(err)?;
+            let player = made.map_err(|e| if vodscribe_core::is_canceled(&e) { CLOSED.into() } else { err(e) })?;
             let opened = opened(&player);
             // Each frame due goes to the screen; the time to the page now and
             // then, and at once when it starts to move or the end is reached.
@@ -491,7 +514,7 @@ pub(crate) async fn open_embed(
     timeline: Timeline,
     at: f64,
 ) -> CmdResult<Opened> {
-    let make = move |app: &AppHandle| {
+    let make = move |app: &AppHandle, _: &AtomicBool| {
         let state = app.state::<AppState>();
         let ffmpeg = tools::find_ffmpeg(&state.paths.bin()).ok_or_else(|| anyhow::anyhow!(crate::worker::NO_FFMPEG))?;
         let player = Player::open_at(&ffmpeg, timeline, at)?;
@@ -523,7 +546,7 @@ pub(crate) fn close_embed(app: &AppHandle, token: u64) {
         let mut open = state.player.open.lock().unwrap();
         // Checked and taken under one lock: nothing opened in between goes.
         open.as_ref().is_some_and(|o| o.embed == Some(token)).then(|| {
-            state.player.asked.fetch_add(1, Ordering::AcqRel);
+            state.player.ask();
             open.take()
         })
     };
@@ -700,7 +723,7 @@ pub(crate) fn player_close(app: AppHandle) {
 /// Closes whatever player is open, clearing the screen.
 pub(crate) fn close(app: &AppHandle) {
     let state = app.state::<AppState>();
-    state.player.asked.fetch_add(1, Ordering::AcqRel);
+    state.player.ask();
     // Let go of after the lock: a player stopping isn't waited for by every
     // other player command (this runs on the main thread).
     let closed = state.player.open.lock().unwrap().take();

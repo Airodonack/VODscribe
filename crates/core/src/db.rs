@@ -3539,13 +3539,23 @@ impl Db {
     /// longer than was known: a site gives a length in whole seconds, up to a
     /// second or so short, and what's past it can't be marked or clipped.
     /// Never shorter. Not for a VOD that's a file on this computer, whose
-    /// length is that file's, nor a kept stretch, which is as long as was
+    /// length is that file's (`correct_length`), nor a kept stretch, which is as long as was
     /// asked for (`add_realized`). Whether it changed; each opening asks, and
     /// mostly nothing does (`changes`).
     pub fn lengthen(&self, id: i64, seconds: Option<f64>) -> Result<bool> {
         let longer = "id = ?1 AND ?2 > coalesce(duration, 0) AND platform NOT IN ('local', 'realized')";
         let sql = format!("UPDATE vods SET duration = ?2 WHERE {longer}");
         Ok(self.changes(longer, params![id, seconds])? && self.conn.execute(&sql, params![id, seconds])? > 0)
+    }
+
+    /// VOD `id`, sound alone in a file on this computer, is `seconds` long, by
+    /// all of it read (`local::counted_length`): a version before 0.7.5 took
+    /// ffmpeg's guess, shorter or longer. What's marked, clipped or transcribed
+    /// past a new end stays. Whether it changed (`lengthen`).
+    pub fn correct_length(&self, id: i64, seconds: f64) -> Result<bool> {
+        let other = "id = ?1 AND duration IS NOT ?2 AND platform = 'local'";
+        let sql = format!("UPDATE vods SET duration = ?2 WHERE {other}");
+        Ok(self.changes(other, params![id, seconds])? && self.conn.execute(&sql, params![id, seconds])? > 0)
     }
 
     /// VODs an older version gave a length of 0 have none (`add_vod`).

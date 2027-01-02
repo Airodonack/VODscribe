@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 
-use crate::{footage, local, tools};
+use crate::{footage, joined, local, tools};
 
 pub const SAMPLE_RATE: usize = 16_000;
 
@@ -32,7 +32,8 @@ pub fn say_times(cmd: &mut Command) {
 }
 
 /// For the sound of `path` from `from` seconds, where that's its start or
-/// before its picture: the filter to begin with, the file being read from its
+/// before its picture, or it's an Ogg file of several streams that isn't read
+/// one by one (`joined::links`): the filter to begin with, the file being read from its
 /// start, with no seek. None where it's sought. ffmpeg seeks by the picture:
 /// from before its first keyframe it goes to that, and the sound till then is
 /// lost ("-ss 0" too; and of FLV the first second or two, wherever its picture
@@ -46,7 +47,7 @@ pub fn from_the_start(ffmpeg: &Path, path: &Path, from: f64) -> Option<String> {
         return Some(String::new());
     }
     let before = from < local::LATE_PICTURE && from < local::picture_starts(ffmpeg, path);
-    before.then(|| format!("atrim=start={from:.6},asetpts=PTS-{from:.6}/TB,"))
+    (before || local::is_joined(path)).then(|| format!("atrim=start={from:.6},asetpts=PTS-{from:.6}/TB,"))
 }
 
 /// Times this much off are taken as they come: ordinary files' sound starts a
@@ -344,7 +345,7 @@ fn moved(said: &str) -> Option<(f64, f64)> {
 /// to `end` (None: its end), streaming samples to `on_samples` so a
 /// multi-hour VOD never has to fit in memory. Where the file has no sound (it
 /// starts late, a part is missing), silence, so each sample is in its place
-/// (`Sound`). A stretch of no length (a transcription stopped as it reached
+/// (`Sound`). An Ogg of several streams is read one by one (`joined`). A stretch of no length (a transcription stopped as it reached
 /// its end, then resumed) has none. A file that can't be read to its end
 /// (`tools::cut_off`) is an error once the samples before that are given.
 pub fn decode(
@@ -361,12 +362,18 @@ pub fn decode(
     if length.is_some_and(|ms| ms < 1.0) {
         return Ok(());
     }
+    if let Some(links) = joined::links(ffmpeg, input, Duration::MAX, cancel)? {
+        let (rate, most) = (SAMPLE_RATE as u32, 1 << 15);
+        let reading = joined::Reading { ffmpeg, path: input, rate, channels: 1, speed: 1.0, tempo: None, most };
+        let to = length.map_or(f64::INFINITY, |ms| start + ms / 1000.0).min(joined::length(&links));
+        let as_floats = |pcm: Vec<i16>| pcm.iter().map(|s| *s as f32 / 32768.0).collect::<Vec<_>>();
+        return reading.read(&links, (start, to), cancel, |_| {}, |pcm| on_samples(&as_floats(pcm)));
+    }
     let mut cmd = tools::command(ffmpeg);
     cmd.args(local::steady(input));
     // The picture's decoders too: without them ffmpeg doesn't learn when some
     // files' picture starts, and takes the sound's start for the file's.
-    let decoders = format!("{},{}", tools::FFMPEG_AUDIO, tools::FFMPEG_PICTURE);
-    tools::ffmpeg_allow(&mut cmd, &decoders).args(["-nostdin", "-hide_banner"]);
+    tools::ffmpeg_allow(&mut cmd, &tools::decoders(input)).args(["-nostdin", "-hide_banner"]);
     say_times(&mut cmd);
     let trim = from_the_start(ffmpeg, input, start);
     if trim.is_none() && start > 0.0 {

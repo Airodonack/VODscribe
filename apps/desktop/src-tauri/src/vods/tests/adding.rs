@@ -575,6 +575,24 @@ fn files_dropped_or_picked_are_added_and_played_where_they_are_never_changed() {
     assert!(added.vods.iter().all(|v| told.contains(&v.id)), "the page told of each: {told:?}");
 }
 
+/// A sound file added again gets its true length where the library has the
+/// one an earlier version guessed (vods.rs `add_to_library`: "left as it is,
+/// but for a sound file's length"; core db.rs, `correct_length`).
+#[test]
+fn a_sound_file_added_again_gets_its_true_length() {
+    for guess in [17.94, 41.0] {
+        let app = TestApp::new();
+        let (_dir, files) = user_files(&["Song.ts"], &Media { container: "mpegts".into(), ..Media::sound(30.0) });
+        let probed = local::probe(app.ffmpeg.path(), &files[0], &AtomicBool::new(false)).unwrap();
+        let info = fetch::VodInfo { duration: Some(guess), ..probed };
+        let id = app.db().add_vod(&info).unwrap().0.id;
+        app.db().set_source_path(id, &info.url).unwrap();
+        let added = add_files(&app, &files);
+        assert_eq!(added.vods.iter().map(|v| (v.id, v.info.duration)).collect::<Vec<_>>(), [(id, Some(30.0))]);
+        assert_eq!(app.db().vod(id).unwrap().unwrap().info.duration, Some(30.0), "guessed {guess}");
+    }
+}
+
 /// Of files added together, each that can't be added says why in a message
 /// of its own, naming it, and the others are added (vods.rs
 /// `AddedFiles::errors`: "One message per file that couldn't be added").

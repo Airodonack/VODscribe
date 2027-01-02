@@ -841,11 +841,24 @@ export class App {
     await until("the player at the start", async () => (await this.shownTime()) === 0, 10_000);
   }
 
+  /** Clicks the timeline at `seconds`, which moves the playhead there, playing or paused as it was. */
+  clickTimeline(seconds) {
+    return this.js(
+      `const bar = document.querySelector(".scrubber");
+       const box = bar.querySelector("canvas").getBoundingClientRect();
+       const along = (arguments[0] - Number(bar.dataset.viewStart)) / Number(bar.dataset.span);
+       const at = { clientX: box.left + box.width * along, clientY: box.top + box.height / 2, button: 0, bubbles: true, pointerId: 1 };
+       const el = document.elementFromPoint(at.clientX, at.clientY);
+       el.dispatchEvent(new PointerEvent("pointerdown", at));
+       el.dispatchEvent(new PointerEvent("pointerup", at));`,
+      seconds,
+    );
+  }
+
   /**
-   * Opens VOD `id` from the library, paused near its start: played (the
-   * web view's player is made on the first play; the app's own opens with
-   * a file), paused once it plays. Not from a search hit: WebKitGTK stalls
-   * an mp3 started in its last second (a known issue).
+   * Opens VOD `id` from the library, paused near its start: played (a file of
+   * sound alone has its player made on the first Play; a video's opens with
+   * it), paused once it plays.
    */
   async openPaused(id) {
     await this.openVod(id);
@@ -873,11 +886,9 @@ export class App {
    * the playhead between them; returns the clip once its file is made.
    *
    * Moved as a person would, with the keys (Player.svelte): ← back 5 s,
-   * Shift+→ on a second. The media element's own time isn't the player's:
-   * set behind its back, the player's clock (which places cuts) may not
-   * follow, as on macOS once it has ended. B makes a cut and, once it's
-   * recorded, selects it; the arrows would then move it, so Escape lets it
-   * go, after it's selected (a quicker Escape finds nothing to let go).
+   * Shift+→ on a second. B makes a cut and, once it's recorded, selects it;
+   * the arrows would then move it, so Escape lets it go, after it's selected
+   * (a quicker Escape finds nothing to let go).
    */
   async clipOneToThree(vodId) {
     const to = (seconds) =>

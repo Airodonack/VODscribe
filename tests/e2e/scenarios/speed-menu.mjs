@@ -120,11 +120,13 @@ export default {
     );
     await until("the menu closed", async () => !(await menuOpen()), 5_000);
     // A speed picked would be the player's already: the release picks, and
-    // LocalPlayer.svelte sets the media's rate as it's asked; the button
-    // shows it a moment later.
-    const rate = await app.js(`return document.querySelector("video, audio")?.playbackRate ?? null`);
-    if (rate !== 1.5) throw new Error(`let go away from the menu, the speed is ${rate}`);
-    await speedIs("1.5×");
+    // the button shows it at the next frame.
+    const rate = await app.js(
+      `await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+       return document.querySelector(arguments[0]).textContent.trim()`,
+      BUTTON,
+    );
+    if (rate !== "1.5×") throw new Error(`let go away from the menu, the speed is ${rate}`);
     ctx.log("let go away from the menu: it closed, still 1.5×");
 
     // Right-clicked: the menu, open once the button's let go; a click on

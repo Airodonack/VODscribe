@@ -11,10 +11,10 @@ use std::sync::atomic::AtomicBool;
 
 use anyhow::{Context, Result, bail};
 
-use crate::local;
 use crate::settings::{ClipCodec, ClipEncoding, ClipFormat, ClipQuality};
 use crate::tools;
 use crate::transcript::Word;
+use crate::{joined, local};
 
 /// Words a clip's title takes from what's said in it.
 const TITLE_WORDS: usize = 8;
@@ -330,6 +330,24 @@ pub fn selector(height: u32) -> String {
 /// comes, as the player takes it (audio.rs, `LEAST_SILENCE`).
 const LATE_SOUND: f64 = 0.1;
 
+/// Makes the clip (`cut`) as an edit of one piece is made.
+fn rendered(
+    ffmpeg: &Path,
+    source: &Path,
+    (start, end): (f64, f64),
+    encoding: ClipEncoding,
+    out: &Path,
+    cancel: &AtomicBool,
+    progress: impl FnMut(f64),
+) -> Result<()> {
+    let piece = crate::render::Piece { source: Some(source.into()), start, end };
+    let made = crate::render::render(ffmpeg, &[piece], None, &[], encoding, out, cancel, progress)?;
+    if made != out {
+        fs::rename(made, out)?;
+    }
+    Ok(())
+}
+
 /// Cuts `start`..`end` seconds of `source` into `out` (replacing it, only
 /// once the new one is whole), reporting progress from 0 to 1. Sound alone
 /// (`audio_only`, and cover art is left out) makes an M4A or a WAV.
@@ -354,6 +372,13 @@ pub fn cut(
         bail!(ENDS_BEFORE_START);
     }
     let length = end - start;
+    // An Ogg of several streams is cut as an edit of it is made, a piece of each.
+    if let Some(links) = joined::links(ffmpeg, source, std::time::Duration::MAX, cancel)? {
+        if start >= joined::length(&links) {
+            bail!("There's nothing to see or hear at {} in {}.", stamp(start + 0.001), tools::shown(source));
+        }
+        return rendered(ffmpeg, source, (start, end), encoding, out, cancel, progress);
+    }
     // Cuts are at frames' times: half a millisecond early, so neither rounding
     // nor a container's time base puts the first frame before the seek point
     // (and drops it). That's under half a frame up to 1000 fps.
@@ -392,14 +417,7 @@ pub fn cut(
         // start may land elsewhere, `local::seek_to`.)
         match comes.picture {
             Some(at) if at < local::A_FRAME => seek += if at > 4.0 * EARLY { at - EARLY } else { 0.0 },
-            _ => {
-                let piece = crate::render::Piece { source: Some(source.into()), start, end };
-                let made = crate::render::render(ffmpeg, &[piece], None, &[], encoding, out, cancel, progress)?;
-                if made != out {
-                    fs::rename(made, out)?;
-                }
-                return Ok(());
-            }
+            _ => return rendered(ffmpeg, source, (start, end), encoding, out, cancel, progress),
         }
     }
     let dir = out.parent().context("no folder for the clip")?;
@@ -414,10 +432,7 @@ pub fn cut(
         cmd.args(["-t", &format!("{:.6}", seek - from + length)]);
     }
     cmd.args(local::seek(source, from));
-    tools::ffmpeg_allow_for(&mut cmd, &format!("{},{}", tools::FFMPEG_AUDIO, tools::FFMPEG_PICTURE), source)
-        .arg("-i")
-        .arg(source)
-        .args(beside);
+    tools::ffmpeg_allow_for(&mut cmd, &tools::decoders(source), source).arg("-i").arg(source).args(beside);
     if from < seek {
         cmd.args(["-ss", &format!("{:.6}", seek - from)]);
     }
@@ -520,10 +535,7 @@ fn first_comes(
         cmd.args(["-t", &format!("{end:.6}")]);
     }
     cmd.args(local::seek(source, from));
-    tools::ffmpeg_allow_for(&mut cmd, &format!("{},{}", tools::FFMPEG_AUDIO, tools::FFMPEG_PICTURE), source)
-        .arg("-i")
-        .arg(source)
-        .args(beside);
+    tools::ffmpeg_allow_for(&mut cmd, &tools::decoders(source), source).arg("-i").arg(source).args(beside);
     // Each says its time as it comes, the picture as an error and the sound
     // as a fatal one, to tell them apart (as with `audio::SAY_TIMES`), and
     // ends an output of its own.
@@ -564,9 +576,7 @@ pub fn remux(
     let part = dir.join(format!(".{name}.part"));
     let mut cmd = tools::command(ffmpeg);
     cmd.args(["-hide_banner", "-nostdin", "-loglevel", "error"]);
-    tools::ffmpeg_allow_for(&mut cmd, &format!("{},{}", tools::FFMPEG_AUDIO, tools::FFMPEG_PICTURE), source)
-        .arg("-i")
-        .arg(source);
+    tools::ffmpeg_allow_for(&mut cmd, &tools::decoders(source), source).arg("-i").arg(source);
     let streams: &[&str] = if audio_only { &["-map", "0:a:0"] } else { &["-map", "0:v:0?", "-map", local::SOUND] };
     cmd.args(streams).args(["-c", "copy", "-movflags", "+faststart", "-f", "mp4"]);
     cmd.args(["-progress", "pipe:1", "-y"]);
@@ -581,7 +591,7 @@ pub fn thumbnail(ffmpeg: &Path, clip: &Path, out: &Path) -> Result<()> {
         fs::create_dir_all(dir)?;
     }
     let mut cmd = tools::command(ffmpeg);
-    tools::ffmpeg_allow(&mut cmd, &format!("{},{}", tools::FFMPEG_AUDIO, tools::FFMPEG_PICTURE))
+    tools::ffmpeg_allow(&mut cmd, &tools::decoders(clip))
         .args(["-hide_banner", "-nostdin", "-loglevel", "error", "-i"])
         .arg(clip)
         .args(["-frames:v", "1", "-vf", "scale=160:-2", "-c:v", "png", "-f", "image2", "-y"])

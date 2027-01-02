@@ -728,6 +728,35 @@ fn may_read(wanted: Wanted) -> Option<String> {
     ffmpegs[1].split(' ').skip_while(|a| !a.ends_with("-protocol_whitelist")).nth(1).map(str::to_string)
 }
 
+/// The ffmpeg that reads what a site sends may use none of the decoders only
+/// a person's own files have (fetch.rs `ffmpeg_reading_files`, tools.rs
+/// `FFMPEG_AUDIO`: "of what a site sends").
+#[test]
+fn a_sites_download_is_read_without_older_recorders_decoders() {
+    let dir = TempDir::new("fetch-decoders");
+    let fake = Ffmpeg::at(dir.join("ffmpeg"));
+    let ffmpeg = fake.path();
+    let section = Wanted::Section {
+        selector: "b",
+        ffmpeg,
+        start: 10.0,
+        end: 40.0,
+        to_end: false,
+        matroska: true,
+        sound_only: false,
+    };
+    for wanted in [Wanted::Audio, Wanted::Video { selector: "b", ffmpeg }, section] {
+        let args = given(wanted);
+        let told: Vec<&String> = args.iter().filter(|a| a.contains("-codec_whitelist")).collect();
+        assert!(!told.is_empty(), "{args:?}");
+        for told in told {
+            for decoder in ["adpcm", "gsm", "speex"] {
+                assert!(!told.contains(decoder), "{decoder}: {told}");
+            }
+        }
+    }
+}
+
 /// The ffmpeg yt-dlp hands a stream to (some encrypted HLS is, though it's
 /// told to fetch HLS itself) follows a playlist to no file here and to no
 /// address over plain http (`crypto` opens what it wraps by the same list).

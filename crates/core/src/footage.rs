@@ -392,9 +392,7 @@ fn copy(ffmpeg: &Path, video: &Path, out: &Path, (from, to): (f64, f64)) -> Resu
     if from > 0.0 {
         cmd.args(local::seek(video, from));
     }
-    tools::ffmpeg_allow_for(&mut cmd, &format!("{},{}", tools::FFMPEG_AUDIO, tools::FFMPEG_PICTURE), video)
-        .arg("-i")
-        .arg(video);
+    tools::ffmpeg_allow_for(&mut cmd, &tools::decoders(video), video).arg("-i").arg(video);
     cmd.args(["-map", "0:v:0?", "-map", "0:a:0?", "-c", "copy", "-t", &format!("{:.3}", to - from), "-ss", "0"]);
     cmd.args(["-f", "matroska", "-y"]).arg(out);
     cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
@@ -417,7 +415,7 @@ fn copy(ffmpeg: &Path, video: &Path, out: &Path, (from, to): (f64, f64)) -> Resu
 fn first_picture(ffmpeg: &Path, path: &Path) -> Result<Option<f64>> {
     let mut cmd = tools::command(ffmpeg);
     cmd.args(["-hide_banner", "-nostdin", "-loglevel", "error", "-copyts"]);
-    tools::ffmpeg_allow_for(&mut cmd, &format!("{},{}", tools::FFMPEG_AUDIO, tools::FFMPEG_PICTURE), path)
+    tools::ffmpeg_allow_for(&mut cmd, &tools::decoders(path), path)
         .arg("-i")
         .arg(path)
         .args(["-map", "0:v:0", "-c", "copy", "-frames:v", "1", "-f", "framecrc", "pipe:1"])

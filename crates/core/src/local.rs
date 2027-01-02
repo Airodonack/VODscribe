@@ -13,7 +13,7 @@ use std::time::{Duration, SystemTime};
 use anyhow::{Context, Result, bail};
 
 use crate::fetch::VodInfo;
-use crate::tools;
+use crate::{joined, tools};
 
 /// The `platform` of a local file's VOD.
 pub const PLATFORM: &str = "local";
@@ -125,7 +125,7 @@ fn nothing_found(name: &str, path: &Path, details: &str, again: &str) -> String 
 /// as it was to play.
 pub fn why_nothing(ffmpeg: &Path, path: &Path) -> Result<String> {
     let mut cmd = tools::command(ffmpeg);
-    tools::ffmpeg_allow(&mut cmd, tools::FFMPEG_AUDIO)
+    tools::ffmpeg_allow(&mut cmd, &tools::sound_decoders(path))
         .args(["-hide_banner", "-nostdin", "-i"])
         .arg(path)
         .stdin(Stdio::null());
@@ -176,6 +176,7 @@ pub fn probe(ffmpeg: &Path, path: &Path, cancel: &AtomicBool) -> Result<VodInfo>
     if misnamed(path) {
         bail!("{} has letters in its name VODscribe can't read. Rename it, then add it again.", tools::shown(path));
     }
+    let decoders = tools::sound_decoders(path);
     // dunce gives plain C:\ paths on Windows, not \\?\C:\.
     let path = dunce::canonicalize(path).map_err(|e| {
         let name = tools::shown(path);
@@ -193,7 +194,7 @@ pub fn probe(ffmpeg: &Path, path: &Path, cancel: &AtomicBool) -> Result<VodInfo>
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     // With no output, ffmpeg prints the file's details to stderr and exits with an error.
     let mut cmd = tools::command(ffmpeg);
-    tools::ffmpeg_allow(&mut cmd, tools::FFMPEG_AUDIO).args(["-hide_banner", "-nostdin", "-i"]).arg(&path);
+    tools::ffmpeg_allow(&mut cmd, &decoders).args(["-hide_banner", "-nostdin", "-i"]).arg(&path);
     let limit = tools::limit_of(ffmpeg, READING);
     let Some(out) = tools::output_within(&mut cmd, limit, cancel).context("run ffmpeg")? else {
         if cancel.load(Ordering::Relaxed) {
@@ -219,7 +220,7 @@ pub fn probe(ffmpeg: &Path, path: &Path, cancel: &AtomicBool) -> Result<VodInfo>
         channel: None,
         channel_login: None,
         channel_url: None,
-        duration: length_said(&details, &path),
+        duration: length_said(ffmpeg, &path, &details, &decoders, None, cancel)?,
         thumbnail: (!streams.picture).then(String::new),
         published: None,
         started_at: None,
@@ -233,7 +234,7 @@ pub fn probe(ffmpeg: &Path, path: &Path, cancel: &AtomicBool) -> Result<VodInfo>
 /// it, is an error: the file may be whole, and is to be kept.
 pub fn codecs_until(ffmpeg: &Path, path: &Path, cancel: &AtomicBool) -> Result<crate::playable::Streams> {
     let mut cmd = tools::command(ffmpeg);
-    tools::ffmpeg_allow(&mut cmd, tools::FFMPEG_AUDIO).args(["-hide_banner", "-nostdin", "-i"]).arg(path);
+    tools::ffmpeg_allow(&mut cmd, &tools::sound_decoders(path)).args(["-hide_banner", "-nostdin", "-i"]).arg(path);
     let out = tools::output_within(&mut cmd, Duration::MAX, cancel).context("run ffmpeg")?.ok_or(crate::Canceled)?;
     let details = String::from_utf8_lossy(&out.stderr);
     let streams = parse_codecs(&details);
@@ -249,7 +250,7 @@ pub fn codecs_until(ffmpeg: &Path, path: &Path, cancel: &AtomicBool) -> Result<c
 /// (cover art, an "attached pic", isn't video).
 pub fn codecs(ffmpeg: &Path, path: &Path) -> Result<crate::playable::Streams> {
     let mut cmd = tools::command(ffmpeg);
-    tools::ffmpeg_allow(&mut cmd, tools::FFMPEG_AUDIO)
+    tools::ffmpeg_allow(&mut cmd, &tools::sound_decoders(path))
         .args(["-hide_banner", "-nostdin", "-i"])
         .arg(path)
         .stdin(Stdio::null());
@@ -272,7 +273,7 @@ fn parse_codecs(details: &str) -> crate::playable::Streams {
 /// for sound alone.
 pub fn frame_rate(ffmpeg: &Path, path: &Path) -> Result<Option<f64>> {
     let mut cmd = tools::command(ffmpeg);
-    tools::ffmpeg_allow(&mut cmd, tools::FFMPEG_AUDIO)
+    tools::ffmpeg_allow(&mut cmd, &tools::sound_decoders(path))
         .args(["-hide_banner", "-nostdin", "-i"])
         .arg(path)
         .stdin(Stdio::null());
@@ -369,10 +370,17 @@ pub fn length(ffmpeg: &Path, path: &Path) -> Option<f64> {
 
 /// What's in `path` (`Media`), as ffmpeg reads it.
 pub fn media(ffmpeg: &Path, path: &Path) -> Result<Media> {
+    media_until(ffmpeg, path, None, &AtomicBool::new(false))
+}
+
+/// `media`, whose wait for a length that has to be counted (`length_said`) is
+/// given up once `cancel` is set (`Canceled`). `known` is how long the file was
+/// found to be before, for where counting it takes too long.
+pub fn media_until(ffmpeg: &Path, path: &Path, known: Option<f64>, cancel: &AtomicBool) -> Result<Media> {
     let mut cmd = tools::command(ffmpeg);
     // The picture's decoders too: most files say how their colours are meant
     // in the picture itself, which ffmpeg reads with those alone.
-    tools::ffmpeg_allow_for(&mut cmd, &format!("{},{}", tools::FFMPEG_AUDIO, tools::FFMPEG_PICTURE), path)
+    tools::ffmpeg_allow_for(&mut cmd, &tools::decoders(path), path)
         .args(["-hide_banner", "-nostdin", "-i"])
         .arg(path)
         .stdin(Stdio::null());
@@ -382,7 +390,8 @@ pub fn media(ffmpeg: &Path, path: &Path) -> Result<Media> {
     if seeks_late(path) && ended(&out) {
         COPIES.lock().unwrap().insert(path.to_path_buf(), (version, can_copy(&details)));
     }
-    Ok(Media { duration: length_said(&details, path), ..parse_media(&details) })
+    let duration = length_said(ffmpeg, path, &details, &tools::sound_decoders(path), known, cancel)?;
+    Ok(Media { duration, ..parse_media(&details) })
 }
 
 fn parse_media(details: &str) -> Media {
@@ -418,16 +427,108 @@ fn parse_media(details: &str) -> Media {
 }
 
 /// How long `path` is, by ffmpeg's `details` of it; for a Matroska file whose
-/// header doesn't say, by where it ends (`mkv::length`). Of the others the app
-/// takes ffmpeg works it out, but for a FLAC file sent down a pipe as it was
-/// made.
-fn length_said(details: &str, path: &Path) -> Option<f64> {
-    parse_streams(details).duration.or_else(|| {
+/// header doesn't say, by where it ends (`mkv::length`); and for sound alone
+/// whose length ffmpeg doesn't know (`unsure`), by how much there is
+/// (`counted`, with `decoders`). That's waited for `COUNTING` at most, and
+/// `known` taken then, or else what ffmpeg says; where it says nothing, up to
+/// `READING`. Given up once `cancel` is set (`Canceled`).
+fn length_said(
+    ffmpeg: &Path,
+    path: &Path,
+    details: &str,
+    decoders: &str,
+    known: Option<f64>,
+    cancel: &AtomicBool,
+) -> Result<Option<f64>> {
+    let streams = parse_streams(details);
+    let said = streams.duration.or_else(|| {
         // The app's 0 is the file's first timestamp (`seek`).
         let said = details.lines().find_map(|l| l.trim().strip_prefix("Duration: N/A, start: "));
         let start = said.and_then(|rest| rest.split(',').next()?.parse::<f64>().ok()).unwrap_or(0.0);
         Some(crate::mkv::length(path)? - start).filter(|length| *length > 0.0)
-    })
+    });
+    if !streams.audio || streams.picture || said.is_some() && !unsure(path, details) {
+        return Ok(said);
+    }
+    let limit = if said.is_some() { COUNTING } else { READING };
+    let counted = counted(ffmpeg, path, decoders, limit, cancel);
+    if cancel.load(Ordering::Relaxed) {
+        return Err(crate::Canceled.into());
+    }
+    Ok(counted.or(known).or(said))
+}
+
+/// How long a file's sound may take to count (`counted`) while whoever opened
+/// or added it waits: hours of it are read in a second, but for a slow drive.
+const COUNTING: Duration = Duration::from_secs(10);
+
+/// Whether the length in ffmpeg's `details` of `path` may not be its own. It
+/// takes an Ogg file's from its last page, which in a web radio's recording,
+/// one stream after another (`is_joined`), counts from the start of the last; and an MPEG-TS
+/// file's from its first and last times, which don't go on evenly where two
+/// were joined.
+fn unsure(path: &Path, details: &str) -> bool {
+    details.lines().any(|l| l.starts_with("Input #0, mpegts,"))
+        || is_joined(path)
+        || GUESSED.iter().any(|said| details.contains(said))
+}
+
+/// What ffmpeg says where it takes a file's length from its first seconds'
+/// bitrate, an MP3's with no count of its frames or AAC's as it comes (.aac):
+/// at a bitrate that varies it can be off by a third, and what's past it wasn't
+/// played. And where an MP3 doesn't hold what its header counts: cut short, it
+/// played on in silence.
+const GUESSED: [&str; 2] = ["Estimating duration from bitrate", "filesize and duration do not match"];
+
+/// What `counted` found of each file, so that not each opening of one reads all of it.
+static COUNTED: LazyLock<Mutex<HashMap<PathBuf, (Version, f64)>>> = LazyLock::new(Default::default);
+
+/// How long the sound of `path` was found to be by reading all of it, if it
+/// was since the app started (as `media` or `probe` reads a file that doesn't
+/// say) and the file is as it was: no guess of ffmpeg's.
+pub fn counted_length(path: &Path) -> Option<f64> {
+    let known = COUNTED.lock().unwrap().get(path).copied();
+    known.filter(|(of, _)| *of == version(path)).map(|(_, length)| length)
+}
+
+/// How long the sound of `path` is, by reading all of it, undecoded (a third
+/// of a second for an hour of it): for a file that doesn't say. Of an Ogg of
+/// several streams it's what its pages say, if they're as they should be
+/// (`joined::links`); one counted whose streams' sample rates differ comes out
+/// too long or too short. None if it
+/// can't be read, or not within `limit`, or once `cancel` is set.
+fn counted(ffmpeg: &Path, path: &Path, decoders: &str, limit: Duration, cancel: &AtomicBool) -> Option<f64> {
+    if let Some(length) = counted_length(path) {
+        return Some(length);
+    }
+    let version = version(path);
+    if let Some(links) = joined::links(ffmpeg, path, limit, cancel).ok()? {
+        let length = joined::length(&links);
+        COUNTED.lock().unwrap().insert(path.to_path_buf(), (version, length));
+        return Some(length);
+    }
+    let mut cmd = tools::command(ffmpeg);
+    // (Quiet: of a damaged file it can complain at each packet, several times
+    // the file's size in all.)
+    cmd.args(["-hide_banner", "-nostdin", "-loglevel", "quiet", "-progress", "pipe:1"]);
+    tools::ffmpeg_allow(&mut cmd, decoders)
+        .arg("-i")
+        .arg(path)
+        .args(["-map", "0:a:0", "-c", "copy", "-f", "null", "pipe:1"]);
+    let out = tools::output_within(&mut cmd, tools::limit_of(ffmpeg, limit), cancel).ok()??;
+    let said = String::from_utf8_lossy(&out.stdout);
+    let last = said.lines().rev().find_map(|l| l.strip_prefix("out_time_us=")?.trim().parse::<f64>().ok())?;
+    let length = Some(last / 1e6).filter(|length| out.status.success() && *length > 0.0)?;
+    COUNTED.lock().unwrap().insert(path.to_path_buf(), (version, length));
+    Some(length)
+}
+
+/// Whether the file at `path` is as it was at `since` (seconds since 1970, as
+/// `Vod::added_at`), by its time of change.
+pub fn unchanged_since(path: &Path, since: i64) -> bool {
+    let changed = std::fs::metadata(path).and_then(|m| m.modified()).ok();
+    let changed = changed.map(|t| t.duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs()));
+    changed.is_some_and(|changed| i64::try_from(changed).is_ok_and(|changed| changed <= since))
 }
 
 /// How far a stream's display matrix turns it, in degrees, in what ffmpeg
@@ -580,10 +681,83 @@ pub fn showing_from(before: f64, at: f64) -> String {
 /// the first quarter second of a Flash video its start, what's before
 /// `seconds` then dropped. ffmpeg seeks a little earlier than it's asked
 /// where a picture has B-frames (3/23 s), and where that's before a Flash
-/// video's first keyframe, it goes to the second, seconds later.
+/// video's first keyframe, it goes to the second, seconds later. And its start
+/// for an Ogg file of several streams that isn't read one by one
+/// (`joined::links`); one that is, is read from the stream that's there.
 pub fn seek_to(path: &Path, seconds: f64) -> f64 {
     let flash = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("flv"));
-    if flash && seconds < 0.25 { 0.0 } else { seconds.max(0.0) }
+    if flash && seconds < 0.25 || is_joined(path) { 0.0 } else { seconds.max(0.0) }
+}
+
+/// Whether `path` is an Ogg file of several streams one after another, as a
+/// web radio's recording is, a stream for each song: somewhere after its start
+/// another begins, or goes on. ffmpeg's seek in one loses all but
+/// the stream it lands in, each of which counts from 0 again, so its streams
+/// are read one by one (`joined`).
+pub fn is_joined(path: &Path) -> bool {
+    static KNOWN: LazyLock<Mutex<HashMap<PathBuf, (Version, bool)>>> = LazyLock::new(Default::default);
+    if !path.extension().is_some_and(|e| ["ogg", "opus"].iter().any(|ogg| e.eq_ignore_ascii_case(ogg))) {
+        return false;
+    }
+    let version = version(path);
+    if let Some((of, joined)) = KNOWN.lock().unwrap().get(path)
+        && *of == version
+    {
+        return *joined;
+    }
+    let Ok(joined) = joined(path) else { return false };
+    KNOWN.lock().unwrap().insert(path.to_path_buf(), (version, joined));
+    joined
+}
+
+/// `is_joined`, by the pages at five places in the file, of which there's a
+/// whole one at each. All of a file's streams that play at once begin at its
+/// start, and the pages of each are numbered from there on. So it's joined
+/// where a page is of another stream, or its number isn't past those before it:
+/// a radio's jingle, the same file sent first and last, is one stream by its name.
+/// (Two of one name are still taken for one stream where the first is short
+/// and ends before the second place looked at: the numbers only go up.)
+fn joined(path: &Path) -> std::io::Result<bool> {
+    use std::io::{Read, Seek, SeekFrom};
+
+    use crate::joined::{MARK, PAGE, Page};
+    /// Enough for a whole page wherever in one it starts.
+    const LOOK: u64 = 2 * PAGE as u64;
+    /// How many marks that begin no page are looked at in each place: each
+    /// costs a checksum, and a file could be made of them.
+    const FALSE: usize = 32;
+    let mut file = std::fs::File::open(path)?;
+    let size = file.metadata()?.len();
+    // The last page's number in each of its streams, by theirs.
+    let (mut numbers, mut starting) = (HashMap::<[u8; 4], u32>::new(), true);
+    // Where the last page seen ends.
+    let mut past = 0;
+    let quarter = size / 4;
+    for place in [0, quarter, 2 * quarter, 3 * quarter, size.saturating_sub(LOOK)] {
+        let place = place.max(past);
+        let mut bytes = Vec::new();
+        file.seek(SeekFrom::Start(place))?;
+        file.by_ref().take(LOOK).read_to_end(&mut bytes)?;
+        let (mut at, mut not) = (0, 0);
+        while let Some(next) = bytes[at..].windows(MARK.len()).position(|w| w == MARK).filter(|_| not < FALSE) {
+            at += next;
+            let Some(page) = Page::at(&bytes[at..]) else {
+                (at, not) = (at + 1, not + 1);
+                continue;
+            };
+            starting &= page.begins();
+            if starting {
+                numbers.insert(page.stream(), page.number());
+            } else if page.begins() || numbers.get(&page.stream()).is_none_or(|last| page.number() <= *last) {
+                return Ok(true);
+            } else {
+                numbers.insert(page.stream(), page.number());
+            }
+            at += page.size();
+            past = place + at as u64;
+        }
+    }
+    Ok(false)
 }
 
 /// ffmpeg's option, to go before `seek`'s, to be given the picture of `path`
@@ -686,7 +860,7 @@ pub fn picture_starts(ffmpeg: &Path, path: &Path) -> f64 {
     let mut cmd = tools::command(ffmpeg);
     cmd.args(["-hide_banner", "-nostdin", "-loglevel", "error", "-copyts", "-start_at_zero"]);
     cmd.args(["-t", &LATE_PICTURE.to_string()]);
-    tools::ffmpeg_allow_for(&mut cmd, &format!("{},{}", tools::FFMPEG_AUDIO, tools::FFMPEG_PICTURE), path)
+    tools::ffmpeg_allow_for(&mut cmd, &tools::decoders(path), path)
         .arg("-i")
         .arg(path)
         .args(sound_beside(ffmpeg, path))
@@ -717,13 +891,13 @@ struct Copies {
 }
 
 /// Of a file's length and time of change, by which one that's changed is known.
-type Version = Option<(u64, Option<SystemTime>)>;
+pub(crate) type Version = Option<(u64, Option<SystemTime>)>;
 
 /// What `media` found of the MPEG-TS files it read, so that not each seek in
 /// one reads it again.
 static COPIES: LazyLock<Mutex<HashMap<PathBuf, (Version, Copies)>>> = LazyLock::new(Default::default);
 
-fn version(path: &Path) -> Version {
+pub(crate) fn version(path: &Path) -> Version {
     std::fs::metadata(path).ok().map(|m| (m.len(), m.modified().ok()))
 }
 
@@ -980,11 +1154,13 @@ fn packets(
     if from > 0.0 {
         cmd.args(["-ss", &format!("{from:.6}")]);
     }
-    tools::ffmpeg_allow_for(&mut cmd, &format!("{},{}", tools::FFMPEG_AUDIO, tools::FFMPEG_PICTURE), path)
-        .arg("-i")
-        .arg(path)
-        .args(of)
-        .args(["-c", "copy", "-copyinkf", "-copypriorss", "1"]);
+    tools::ffmpeg_allow_for(&mut cmd, &tools::decoders(path), path).arg("-i").arg(path).args(of).args([
+        "-c",
+        "copy",
+        "-copyinkf",
+        "-copypriorss",
+        "1",
+    ]);
     if !own {
         cmd.args(&length);
     }
@@ -1037,7 +1213,7 @@ pub fn frame(ffmpeg: &Path, path: &Path, time: f64, width: u32) -> Result<Vec<u8
     let up_to = time - seek + 1e-3;
     let filters = format!("setpts='if(lt(T,{up_to:.6}),0,PTS)',fps=1000:start_time=0,scale={width}:-2");
     let mut cmd = tools::command(ffmpeg);
-    tools::ffmpeg_allow_for(&mut cmd, &format!("{},{}", tools::FFMPEG_AUDIO, tools::FFMPEG_PICTURE), path)
+    tools::ffmpeg_allow_for(&mut cmd, &tools::decoders(path), path)
         .args(["-hide_banner", "-nostdin", "-loglevel", "error"])
         .args(from_keyframe(path))
         .args(self::seek(path, seek))

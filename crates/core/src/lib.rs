@@ -25,6 +25,7 @@ pub mod given;
 pub mod gone;
 pub mod gpu;
 pub mod homes;
+pub mod joined;
 pub mod kept;
 pub mod kick;
 pub mod layers;
@@ -197,7 +198,9 @@ impl Paths {
     }
 
     pub fn split(root: impl Into<PathBuf>, local: impl Into<PathBuf>) -> Self {
-        Self { root: root.into(), local: local.into(), old_clips: None, homes: Default::default() }
+        let (root, local) = (root.into(), local.into());
+        tools::keeps_files_in(&local);
+        Self { root, local, old_clips: None, homes: Default::default() }
     }
 
     /// These paths, with 0.7.1's clip folder at `dir` (`old_clips`).

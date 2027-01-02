@@ -4,9 +4,9 @@ What changed in each release, for people who use VODscribe. The entry for the ve
 
 ## 0.7.5 (unreleased)
 
-Clips now resize by dragging their edges, whole VODs and edits drag out of the library as files, and search finds words said apart. Podcasts play in VODscribe's own player, other sites' videos start sooner, and Remove says what stays and what goes before you press it. Two things to know first: your library is upgraded for this version, with a copy kept to go back with, and one with a folder inside it linked to another disk won't open till that's put right, which support can help with.
+Clips now resize by dragging their edges, whole VODs and edits drag out of the library as files, and search finds words said apart. Podcasts and your own sound files play in VODscribe's own player, other sites' videos start sooner, and Remove says what stays and what goes before you press it. Two things to know first: your library is upgraded for this version, with a copy kept to go back with, and one with a folder inside it linked to another disk won't open till that's put right, which support can help with.
 
-- Sound-only VODs play in VODscribe's player. A podcast from a site without its own player plays as it comes in, and in the same player once kept.
+- Sound-only VODs play in VODscribe's player. So do an MP3 or other sound file of yours, and a podcast from a site without its own player, which plays as it comes in.
 - Other sites' videos start sooner. What the site said when you added the VOD is used again, or it's asked while you read the note about downloading.
 - Kick clips play and transcribe. Add one by its link, to watch, clip and transcribe as you do a VOD.
 - Twitch's muted parts are marked. The timeline draws slanted lines over them, as what's downloaded once they're muted is silent there.
@@ -49,6 +49,9 @@ Clips now resize by dragging their edges, whole VODs and edits drag out of the l
   - Pause right after a jump holds. YouTube could lose it and play on.
   - Twitch starts once it fits. On a Mac, its player had to be told again after it had been too small to start.
   - Timeline thumbnails no longer stay missing. Quitting while they were being made could leave gaps for good.
+  - MP3s show their true length. Some don't say it, and got a timeline too short or too long, where jumping ahead could stop them.
+  - Ogg radio recordings play whole. One made of a stream for each song showed only the last song's length.
+  - Older voice recordings can be transcribed. WAV files with ADPCM or GSM sound, and Ogg files with Speex, played but had no waveform or transcript.
   - Podcasts with covers download only once. One whose cover came with its sound was downloaded a second time, and showed a still picture.
   - Failed clips aren't hidden by others. With several stretches picked, C kept quiet about one that couldn't be made once the rest were.
   - Ctrl-click adds to the open row. After a box drawn over nothing in the library, it picked the row clicked alone.

@@ -301,7 +301,8 @@ fn add_local(app: &AppHandle, path: &Path, received: bool, cancel: &AtomicBool) 
 }
 
 /// Adds a VOD (a file at `source`, if given), in one transaction; one
-/// already there is left as it is. Nothing is transcribed till asked for.
+/// already there is left as it is, but for a sound file's length
+/// (`Db::correct_length`). Nothing is transcribed till asked for.
 /// One removed is added back as `add_with` says, unless `cancel` is set by the
 /// time what was left of it is cleared away, which can take a while.
 fn add_to_library(
@@ -317,6 +318,10 @@ fn add_to_library(
         let (vod, created) = db.add_vod(info)?;
         if created && let Some(source) = source {
             db.set_source_path(vod.id, source)?;
+        }
+        // There since before its length was counted.
+        if let Some(length) = source.and_then(|source| local::counted_length(Path::new(source))) {
+            db.correct_length(vod.id, length)?;
         }
         Ok((db.vod(vod.id)?.unwrap_or(vod), created))
     })

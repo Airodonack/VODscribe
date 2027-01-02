@@ -767,3 +767,21 @@ fn reads_dont_wait_for_writes() {
     assert!(reader.vods().unwrap().is_empty(), "and the write once it's done");
     assert!(reader.add_vod(&info("b")).is_err(), "it only reads");
 }
+
+/// A sound file's row gets the length counted, shorter or longer, and only a
+/// file's on this computer (db.rs `correct_length`).
+#[test]
+fn only_a_file_on_this_computer_gets_a_length_counted() {
+    let db = Db::open(Path::new(":memory:")).unwrap();
+    let song = VodInfo { platform: "local".into(), duration: Some(17.94), ..info("/music/song.mp3") };
+    let (file, site) = (db.add_vod(&song).unwrap().0.id, db.add_vod(&info("a")).unwrap().0.id);
+    let length = |id| db.vod(id).unwrap().unwrap().info.duration;
+    let sites = length(site);
+    for seconds in [30.04, 12.5] {
+        assert!(db.correct_length(file, seconds).unwrap());
+        assert!(!db.correct_length(file, seconds).unwrap(), "known already");
+        assert_eq!(length(file), Some(seconds));
+    }
+    assert!(!db.correct_length(site, 12.5).unwrap());
+    assert_eq!(length(site), sites);
+}
