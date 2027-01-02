@@ -86,6 +86,7 @@ Clips now resize by dragging their edges, whole VODs and edits drag out of the l
   - Short stretches of files start sooner. All of a file's sound was read first, minutes for a long one.
   - Q&A no longer comes as `Q<unk>A`. Signs the speech model can't write are left out; Transcribe again puts old transcripts right.
   - Downloads cut off partway say so. They named a missing file, or the same error hundreds of times.
+  - Links to YouTube clips are refused. One was added but couldn't be played, so paste the link of the video it's from.
   - Chat replays aren't cut short. An odd answer or message from Kick or Twitch could end one partway, and it passed for whole.
   - Older Kick chats read in order. In one fetched before 0.7.4, the messages of a second were the wrong way round.
   - Every flag shows in chat. England's, Scotland's and Wales's came out as a plain black one.

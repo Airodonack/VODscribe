@@ -80,6 +80,9 @@ pub(crate) async fn add_vod(app: AppHandle, url: String, ticket: Option<u64>) ->
     if url.is_empty() {
         return Err("Paste a VOD link first.".into());
     }
+    if vodscribe_core::youtube::is_clip_link(&url) {
+        return Err(vodscribe_core::youtube::IS_CLIP.into());
+    }
     let task_app = app.clone();
     let added = tauri::async_runtime::spawn_blocking(move || -> anyhow::Result<Added> {
         let state = task_app.state::<AppState>();

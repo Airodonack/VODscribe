@@ -3,6 +3,7 @@
 //! video's page. It names nothing else the library keeps (no length, no
 //! date), so adding a VOD still goes through yt-dlp; Refresh details, which
 //! wants only the channel, asks here first (`pipeline::refresh_details`).
+//! And which links are clips', which aren't added (`is_clip_link`).
 
 use std::sync::atomic::AtomicBool;
 
@@ -17,6 +18,22 @@ const MAX_BYTES: u64 = 64 << 10;
 pub fn is_video_id(id: &str) -> bool {
     id.len() == 11 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
+
+/// Whether `url` is a clip's link (youtube.com/clip/<id>): a stretch of a
+/// video, under an id of its own. Added, it was a VOD with that for its id,
+/// which neither plays nor opens on YouTube. YouTube has made none since April
+/// 2026, so the old ones are refused rather than played.
+pub fn is_clip_link(url: &str) -> bool {
+    let rest = url.split_once("://").map_or(url, |(_, r)| r);
+    let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
+    let host = host.to_ascii_lowercase();
+    let host = host.strip_prefix("www.").or_else(|| host.strip_prefix("m.")).unwrap_or(&host);
+    let id = path.strip_prefix("clip/").and_then(|rest| rest.split(['/', '?', '#']).next());
+    host == "youtube.com" && id.is_some_and(|id| !id.is_empty())
+}
+
+/// What a clip's link is answered with.
+pub const IS_CLIP: &str = "That's a YouTube clip. Paste the link of the video it's from.";
 
 /// Video `id`'s channel, as oEmbed names it: its handle (`@name`) and its
 /// page (`https://www.youtube.com/@name`), as yt-dlp's `uploader_id` and

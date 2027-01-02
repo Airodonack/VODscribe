@@ -443,6 +443,24 @@ fn a_kick_vod_that_is_gone_says_so_once() {
     assert!(vods(&app).is_empty());
 }
 
+/// A YouTube clip's link is answered with what to paste instead, before
+/// yt-dlp or YouTube is asked anything, and adds nothing (CHANGELOG.md, 0.7.5
+/// Fixes: "Links to YouTube clips are refused."; youtube.rs `is_clip_link`:
+/// "Added, it was a VOD with that for its id, which neither plays nor opens on
+/// YouTube").
+#[test]
+fn a_youtube_clips_link_is_refused_before_anything_is_asked() {
+    let app = TestApp::new();
+    let asked = app.net.records("https://www.youtube.com");
+    let link = "https://www.youtube.com/clip/UgkxKitClip";
+    app.yt_dlp.serves(yt_dlp::details("YoutubeClip", "UgkxKitClip", link, "A clip", 30.0));
+    let refused = Err(json!("That's a YouTube clip. Paste the link of the video it's from."));
+    assert_eq!(add_link(&app, link), refused);
+    std::fs::remove_file(app.yt_dlp.path()).unwrap();
+    assert_eq!(add_link(&app, link), refused, "said before yt-dlp is looked for");
+    assert!(vods(&app).is_empty() && asked.requests().is_empty());
+}
+
 /// Kick clip `n` of these tests', 30 s long, on a channel of its own, which
 /// Kick serves, its playlist read by yt-dlp as a plain HLS stream.
 fn a_kick_clip(app: &TestApp, n: u64) -> KickClip {

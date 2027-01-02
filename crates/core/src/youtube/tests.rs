@@ -174,3 +174,31 @@ fn youtube_channel_live() {
     let id = std::env::var("VIDEO").unwrap_or_else(|_| "noa29qsTc4g".into());
     eprintln!("{:?}", channel(&id, &AtomicBool::new(false)).unwrap());
 }
+
+/// A clip's link is told from a video's, on www., m. or neither, whatever
+/// follows its id (youtube.rs `is_clip_link`: "Whether `url` is a clip's link
+/// (youtube.com/clip/<id>)").
+#[test]
+fn a_clips_link_is_told_from_a_videos() {
+    for link in [
+        "https://www.youtube.com/clip/UgkxKitClip",
+        "https://youtube.com/clip/UgkxKitClip?si=abc",
+        "http://m.youtube.com/clip/UgkxKitClip/#x",
+        "HTTPS://WWW.YouTube.com/clip/UgkxKitClip",
+        "youtube.com/clip/UgkxKitClip",
+    ] {
+        assert!(is_clip_link(link), "{link}");
+    }
+    for link in [
+        "https://www.youtube.com/watch?v=noa29qsTc4g",
+        "https://www.youtube.com/clip",
+        "https://www.youtube.com/clip/",
+        "https://www.youtube.com/@clip/videos",
+        "https://www.youtube.com/watch?v=noa29qsTc4g&from=/clip/x",
+        "https://notyoutube.com/clip/x",
+        "https://youtube.com.example/clip/x",
+        "https://example.com/youtube.com/clip/x",
+    ] {
+        assert!(!is_clip_link(link), "{link}");
+    }
+}
