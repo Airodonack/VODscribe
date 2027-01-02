@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-delete-held-clips"
+description = "Enables the delete_held_clips command without any pre-configured scope."
+commands.allow = ["delete_held_clips"]
+
+[[permission]]
+identifier = "deny-delete-held-clips"
+description = "Denies the delete_held_clips command without any pre-configured scope."
+commands.deny = ["delete_held_clips"]

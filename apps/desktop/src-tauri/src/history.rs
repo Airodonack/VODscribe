@@ -41,7 +41,8 @@
 //! kept with its file off its bar when a change takes it off, till no step
 //! names it (`clips::take_off`, `let_go`). Of one that goes with its edit
 //! (`goes`) the file alone is kept, and the redo gives it that back
-//! (`clips::keep_for_redo`).
+//! (`clips::keep_for_redo`). Settings › Storage deletes what's kept either way
+//! sooner (`clips::delete_held_clips`).
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;

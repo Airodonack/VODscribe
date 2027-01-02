@@ -20,7 +20,7 @@ use crate::testkit::{Folder, TestApp};
 
 /// What a clip of "Day 3", a video on this computer that's gone, says while
 /// it has the file from before.
-const DAY_3_GONE: &str = "“Day 3” isn't where it was on this computer. \
+pub(super) const DAY_3_GONE: &str = "“Day 3” isn't where it was on this computer. \
                           Undo the change to have the clip from before, or put the video back.";
 
 /// Takes `from`..`to` seconds of clip `id`'s own time out, as the editor
@@ -31,7 +31,7 @@ fn without(app: &TestApp, id: i64, from: f64, to: f64) -> Clip {
 }
 
 /// Ctrl+Z in the view of `kind` (vod, edit) `id`.
-fn undo(app: &TestApp, kind: &str, id: i64) {
+pub(super) fn undo(app: &TestApp, kind: &str, id: i64) {
     let done = app.invoke("undo", json!({ "view": { "kind": kind, "id": id } })).unwrap();
     assert_ne!(done, Value::Null, "nothing to undo");
 }
@@ -45,14 +45,14 @@ fn refused(now: &Clip, before: &Clip, why: &str) {
 }
 
 /// Clip `now` is ready with the very file `before` had.
-fn as_before(now: &Clip, before: &Clip) {
+pub(super) fn as_before(now: &Clip, before: &Clip) {
     assert_eq!((now.status, now.error.as_deref()), (ClipStatus::Ready, None));
     assert_eq!(now.file_path, before.file_path);
     assert!(Path::new(now.file_path.as_deref().unwrap()).is_file(), "its file is gone");
 }
 
 /// Clip `now` is ready with a file made since `before`, of it as it is now.
-fn made_again(app: &TestApp, now: &Clip, before: &Clip) {
+pub(super) fn made_again(app: &TestApp, now: &Clip, before: &Clip) {
     assert_eq!((now.status, now.error.as_deref()), (ClipStatus::Ready, None));
     assert_ne!(now.file_path, before.file_path, "not made again");
     let edit = app.db().edit(now.id, crate::edits::made_now(app.handle())).unwrap().unwrap();
@@ -61,7 +61,7 @@ fn made_again(app: &TestApp, now: &Clip, before: &Clip) {
 
 /// A clip of 0:10 to 0:20 of "Day 3", made, whose video was deleted from
 /// this computer since; and the VOD.
-fn clip_of_a_deleted_video(app: &TestApp) -> (Clip, Vod) {
+pub(super) fn clip_of_a_deleted_video(app: &TestApp) -> (Clip, Vod) {
     let vod = app.add_video_file("Day 3.mp4", 60.0);
     let clip = app.make_clip(vod.id, "0:10", "0:20");
     std::fs::remove_file(vod.source_path.as_deref().unwrap()).unwrap();
@@ -70,7 +70,7 @@ fn clip_of_a_deleted_video(app: &TestApp) -> (Clip, Vod) {
 
 /// A clip of 0:10 to 0:20 of "Day 3" and 0:05 to 0:08 of "Day 4" after it,
 /// made, the video of "Day 4" deleted from this computer since; and that VOD.
-fn clip_of_two_videos_one_deleted(app: &TestApp) -> (Clip, Vod) {
+pub(super) fn clip_of_two_videos_one_deleted(app: &TestApp) -> (Clip, Vod) {
     let here = app.add_video_file("Day 3.mp4", 60.0);
     let gone = app.add_video_file("Day 4.mp4", 60.0);
     let clip = app.make_clip(here.id, "0:10", "0:20");
@@ -108,7 +108,7 @@ fn a_clip_of_two_videos_changed_once_one_is_deleted_keeps_its_file() {
 
 /// Takes the piece of `gone`, a VOD whose video is, out of clip `clip`, as
 /// the app says to do: the clip, made again of what's left.
-fn without_the_lost(app: &TestApp, clip: &Clip, gone: &Vod) -> Clip {
+pub(super) fn without_the_lost(app: &TestApp, clip: &Clip, gone: &Vod) -> Clip {
     let lost = app.db().edit_pieces(clip.id).unwrap().into_iter().find(|p| p.vod_id == gone.id).unwrap();
     app.invoke("remove_piece", json!({ "id": lost.id })).unwrap();
     let left = app.made(clip.id);
@@ -117,14 +117,14 @@ fn without_the_lost(app: &TestApp, clip: &Clip, gone: &Vod) -> Clip {
 }
 
 /// Has `clip`'s file hold something no other does: what that is.
-fn marked(clip: &Clip) -> Vec<u8> {
+pub(super) fn marked(clip: &Clip) -> Vec<u8> {
     let held = b"the last copy of Day 4".to_vec();
     std::fs::write(clip.file_path.as_deref().unwrap(), &held).unwrap();
     held
 }
 
 /// Clip `now` is ready with a file that holds `held`, the one it had.
-fn has_back(now: &Clip, held: &[u8]) {
+pub(super) fn has_back(now: &Clip, held: &[u8]) {
     assert_eq!((now.status, now.error.as_deref()), (ClipStatus::Ready, None));
     let file = std::fs::read(now.file_path.as_deref().unwrap()).expect("its file is gone");
     assert!(file == held, "not the file it had");
@@ -550,24 +550,24 @@ fn a_clip_of_a_kept_stretch_without_its_file_keeps_its_own() {
 // while an undo or a redo can bring it back (clips.rs `take_off`).
 
 /// Ctrl+Shift+Z in VOD `vod`'s view.
-fn redo(app: &TestApp, vod: &Vod) {
+pub(super) fn redo(app: &TestApp, vod: &Vod) {
     let done = app.invoke("redo", json!({ "view": { "kind": "vod", "id": vod.id } })).unwrap();
     assert_ne!(done, Value::Null, "nothing to redo");
 }
 
 /// The clips on VOD `vod`'s clip bar.
-fn on_bar(app: &TestApp, vod: &Vod) -> Vec<i64> {
+pub(super) fn on_bar(app: &TestApp, vod: &Vod) -> Vec<i64> {
     app.clips(vod.id).into_iter().filter(|c| c.shown).map(|c| c.id).collect()
 }
 
 /// Copies clip `id`, as Ctrl+C does.
-fn copy(app: &TestApp, id: i64) {
+pub(super) fn copy(app: &TestApp, id: i64) {
     app.invoke("copy_items", json!({ "items": [{ "kind": "clip", "id": id }] })).unwrap();
     app.invoke("copied_text", json!({ "text": "copied" })).unwrap();
 }
 
 /// Copies clip `id` and takes it off its bar, as Ctrl+X does.
-fn cut_out(app: &TestApp, id: i64) {
+pub(super) fn cut_out(app: &TestApp, id: i64) {
     copy(app, id);
     app.invoke("cut_clips", json!({ "ids": [id] })).unwrap();
 }
@@ -579,13 +579,13 @@ fn highlight(app: &TestApp, vod: &Vod, time: f64) -> i64 {
 }
 
 /// Whether `clip`'s file is there.
-fn has_file(clip: &Clip) -> bool {
+pub(super) fn has_file(clip: &Clip) -> bool {
     Path::new(clip.file_path.as_deref().unwrap()).is_file()
 }
 
 /// Clip `clip` is gone for good: from the library, and nothing of it left in
 /// the clips folder.
-fn gone_for_good(app: &TestApp, clip: &Clip) {
+pub(super) fn gone_for_good(app: &TestApp, clip: &Clip) {
     assert!(app.clip(clip.id).is_none(), "still in the library");
     assert!(!has_file(clip), "its file left");
     assert!(!app.paths().clip_names(clip.id).exists(), "its names' folder left");
@@ -762,7 +762,7 @@ fn a_clip_held_for_an_undo_goes_at_the_next_start() {
 }
 
 /// Ctrl+V on VOD `vod`'s clip bar: the clip it made, not waited for.
-fn paste(app: &TestApp, vod: &Vod) -> i64 {
+pub(super) fn paste(app: &TestApp, vod: &Vod) -> i64 {
     let onto = json!({ "target": { "kind": "vod", "id": vod.id }, "bar": true, "text": "copied" });
     let pasted = app.invoke("paste_items", onto).unwrap();
     pasted["clips"][0]["id"].as_i64().unwrap_or_else(|| panic!("pasted {pasted}"))
@@ -829,7 +829,7 @@ fn a_refused_clip_pasted_as_the_app_was_killed_has_its_file_at_the_next_start() 
 }
 
 /// "A talk", ten minutes on YouTube.
-fn a_talk(app: &TestApp) -> Vod {
+pub(super) fn a_talk(app: &TestApp) -> Vod {
     app.add_site_vod("youtube", "noa29qsTc4g", "A talk", 600.0)
 }
 

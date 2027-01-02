@@ -2193,6 +2193,121 @@ fn only_copies(db: &Db, ids: &[i64]) -> Result<Vec<i64>> {
     Ok(keep)
 }
 
+/// A file kept only so that an undo or a redo can bring a deleted clip back
+/// with it (`held_files`).
+#[derive(PartialEq)]
+struct HeldFile {
+    clip: i64,
+    path: PathBuf,
+    /// Whether it's the file of a clip that's held itself (`Db::hold_clip`),
+    /// which goes with it; else one only listed to stay (`files::ForUndo`).
+    own: bool,
+}
+
+/// The files of deleted clips kept for undo and redo alone, which Settings
+/// sizes and deletes: those of the clips held for that (`hold_for_undo`; what a
+/// cut holds, `clipboard::hold`, isn't), and those listed to stay of clips that
+/// are on no bar (`keep_for_redo`, or a make before a deleted clip's last,
+/// `replacing`). Not one wanted for anything else: one the last copy has, or
+/// a clip pasted from it is to be given; one another app may have, or a drag
+/// is handing out, by a name or itself.
+fn held_files(app: &AppHandle, db: &Db) -> Result<Vec<HeldFile>> {
+    let state = app.state::<AppState>();
+    let paths = &state.paths;
+    let held = db.held_clips()?;
+    let mut files = Vec::new();
+    for &id in &held {
+        let file = db.clip(id)?.and_then(|clip| clip.file_path).filter(|file| own_file(paths, id, file));
+        if let Some(file) = file.map(PathBuf::from).filter(|file| file.is_file())
+            && !db.clip_handed_out(id)?
+        {
+            files.push(HeldFile { clip: id, path: file, own: true });
+        }
+    }
+    for (id, path) in crate::files::all_for_undo(paths) {
+        // (Its own file may be listed too: one whose edit couldn't go with it.)
+        let deleted = db
+            .clip(id)?
+            .is_none_or(|clip| held.contains(&id) && clip.file_path.is_none_or(|file| Path::new(&file) != path));
+        // A name of one listed so is one another app may have (`let_go_make`).
+        if deleted && names_of(paths, id, &path).is_empty() {
+            files.push(HeldFile { clip: id, path, own: false });
+        }
+    }
+    let copied = crate::clipboard::copied_files(app);
+    files.retain(|file| {
+        !copied.contains(&file.path) && !state.clips.awaits(db, &file.path) && !state.clips.is_giving(file.clip)
+    });
+    Ok(files)
+}
+
+/// Bytes the files of deleted clips take that are kept for undo and redo alone
+/// (`held_files`). One kept under two names (`have_back`) counts once.
+#[tauri::command]
+pub(crate) async fn held_clips_size(app: AppHandle) -> CmdResult<u64> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let files = held_files(&app, &app.state::<AppState>().db.lock().unwrap()).map_err(err)?;
+        let again = |i: usize, file: &HeldFile| {
+            files[..i].iter().any(|f| f.clip == file.clip && vodscribe_core::given::same_file(&f.path, &file.path))
+        };
+        let counted = files.iter().enumerate().filter(|&(i, file)| !again(i, file));
+        Ok(counted.filter_map(|(_, file)| std::fs::metadata(&file.path).ok()).map(|m| m.len()).sum())
+    })
+    .await
+    .map_err(err)?
+}
+
+/// Deletes those files now: an undo or a redo that brings such a clip back has
+/// it made again, as of any other deleted, or refused if its video is gone. One
+/// that can't be deleted (open in another program, on Windows) stays, with its
+/// clip held still, and the error says so once the rest are gone.
+#[tauri::command]
+pub(crate) async fn delete_held_clips(app: AppHandle) -> CmdResult<()> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let unread = |e: anyhow::Error| {
+            eprintln!("deleted clips' files not deleted: {e:#}");
+            "Nothing was deleted: VODscribe couldn't read or write your library.".to_string()
+        };
+        // As at a start (`tidy_at_start`): a power cut that undid what became
+        // of them (a paste given a copy, say) would find them gone.
+        vodscribe_core::db::flush(&state.paths).map_err(unread)?;
+        let db = state.db.lock().unwrap();
+        let mut left = 0;
+        for file in held_files(&app, &db).map_err(unread)? {
+            if let Err(e) = delete_held(&app, &db, &file) {
+                eprintln!("clip {}, deleted: its file stays for now: {e:#}", file.clip);
+                left += 1;
+            }
+        }
+        match left {
+            0 => Ok(()),
+            1 => Err(
+                "One file couldn't be deleted. Another program may have it open. It goes when VODscribe next starts."
+                    .into(),
+            ),
+            n => Err(format!(
+                "{n} files couldn't be deleted. Another program may have them open. They go when VODscribe next starts."
+            )),
+        }
+    })
+    .await
+    .map_err(err)?
+}
+
+/// Deletes `file`, and with it the clip whose own it is: both or neither, so
+/// no undo puts a clip back whose file is gone.
+fn delete_held(app: &AppHandle, db: &Db, file: &HeldFile) -> Result<()> {
+    let gone = db.atomically(|db| {
+        let gone = if file.own { delete_in(db, file.clip)? } else { None };
+        delete_names(db.files(), file.clip, &file.path);
+        std::fs::remove_file(&file.path)?;
+        Ok(gone)
+    })?;
+    let_go(app, gone);
+    Ok(())
+}
+
 /// Deletes clip `id` (taking it out of the queue, or stopping its cut), and its file unless that was
 /// dragged out of the app, and tells the page (`clip-removed`). As a change of its own: in one
 /// with more to it, which may yet be taken back whole, `delete_in`, then `let_go` once that's made.

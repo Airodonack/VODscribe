@@ -55,6 +55,8 @@ permissions = [
   "allow-delete-clips",
   "allow-cut-clips",
   "allow-forget-gone-clips",
+  "allow-held-clips-size",
+  "allow-delete-held-clips",
   "allow-show-clip",
   "allow-drag-clip",
   "allow-drag-before-made",

@@ -790,6 +790,8 @@ fn commands() -> impl Fn(tauri::ipc::Invoke<Rt>) -> bool + Send + Sync + 'static
         clips::delete_clips,
         clips::cut_clips,
         clips::forget_gone_clips,
+        clips::held_clips_size,
+        clips::delete_held_clips,
         clips::show_clip,
         clips::drag_clip,
         clips::drag_before_made,

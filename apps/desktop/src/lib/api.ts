@@ -1237,6 +1237,10 @@ export const api = {
   /** Bytes of the copy of the library from before 0.7.5, kept until it's deleted here; 0 without one. */
   oldLibrarySize: () => invoke<number>("old_library_size"),
   deleteOldLibrary: () => invoke<void>("delete_old_library"),
+  /** Bytes of the files of deleted clips, kept only so undo can bring them back. */
+  heldClipsSize: () => invoke<number>("held_clips_size"),
+  /** Deletes those files now; refused with why once the rest are gone, if one couldn't be. */
+  deleteHeldClips: () => invoke<void>("delete_held_clips"),
   setPlayable: (playable: Playable) => invoke<void>("set_playable", { playable }),
   /** Deletes the video kept for VOD `id`, keeping its transcript, and first what edits use of it, or not
    *  (`anyway`). If that can't be kept, nothing is deleted. */

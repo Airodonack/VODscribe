@@ -1,7 +1,8 @@
 // What Settings says when something asked for there doesn't work
 // (Settings.svelte): why, beside its own button, in its own section; and what
 // it says of the graphics card. The page is rendered as text with the rest of
-// it faked, and the shell refuses the one command a spec names.
+// it faked, and the shell refuses the one command a spec names. What's kept of
+// deleted clips, and the question before it's deleted, in Storage.
 // node --test apps/desktop/src/lib/Settings.test.mjs
 import assert from "node:assert/strict";
 import { register } from "node:module";
@@ -28,7 +29,7 @@ const fakes = {
       get value() { return globalThis.settings ?? null; },
       get error() { return globalThis.unsaved; },
     };`,
-  "./ask": `export const ask = async () => true;`,
+  "./ask": `export const ask = async (...said) => { globalThis.asked?.push(said); return globalThis.answer ?? true; };`,
   "./attempt.svelte": `
     import { Attempt as Real } from ${JSON.stringify(import.meta.resolve("./attempt.svelte.ts"))};
     export class Attempt extends Real {
@@ -65,7 +66,12 @@ export async function load(url, context, next) {
   const source = await readFile(new URL(url), "utf8");
   const asked = source.replace("let gpu = $state<GpuStatus | null>(null)", "let gpu = $state(globalThis.gpu ?? null)");
   if (asked === source) throw new Error("Settings keeps what gpu_status answered some other way");
-  const { js } = compile(asked, { filename: url, generate: "server" });
+  const held = asked.replace(
+    "let heldBytes = $state<number | null>(null);",
+    "let heldBytes = $state(globalThis.held ?? null); globalThis.deletesHeld = deleteHeldClips;",
+  );
+  if (held === asked) throw new Error("Settings keeps what held_clips_size answered some other way");
+  const { js } = compile(held, { filename: url, generate: "server" });
   return { format: "module", source: js.code, shortCircuit: true };
 }`;
 register("data:text/javascript," + encodeURIComponent(hooks), import.meta.url);
@@ -139,6 +145,77 @@ test("Delete all downloaded videos says why it didn't work under its button, in 
 test("Delete fetched video says why it didn't work under its button, in Storage", async () => {
   const text = await refused("storage", "Delete fetched video", "clear_footage");
   assert.equal(text, "Delete fetched video Refused.");
+});
+
+/** What Delete their files… asks, answered `answer`, with `held` bytes of them: the question, its buttons, what the app
+ *  was asked to do for it, and the page after. @param {number} held @param {boolean} answer */
+async function deletesHeld(held, answer) {
+  page.section = "storage";
+  refuses = null;
+  Object.assign(page, { held, answer, asked: [] });
+  /** @type {string[]} */
+  const ran = [];
+  const { invoke } = page.shell;
+  page.shell.invoke = (/** @type {string} */ command) => {
+    ran.push(command);
+    return invoke(command);
+  };
+  page.tries = (/** @type {any} */ made) => made;
+  try {
+    // (Rendered once its text is asked for.)
+    assert.match(render(Settings, { props: { oncleared() {} } }).body, /Delete their files…/);
+    ran.length = 0;
+    await page.deletesHeld();
+    return { asked: page.asked, ran };
+  } finally {
+    page.shell.invoke = invoke;
+    page.held = page.answer = page.asked = null;
+  }
+}
+
+test("what deleted clips take is said in Storage only while some is kept", async () => {
+  page.held = 1.2e9;
+  const text = await refused("storage", "Deleted clips", "nothing");
+  page.held = 0;
+  const none = await refused("storage", "", "nothing");
+  page.held = null;
+  assert.match(text, /^Deleted clips When you delete a clip whose video isn't on this computer, its file is kept/);
+  assert.match(text, /It goes when VODscribe next starts, or sooner once undo can't reach it\./);
+  assert.match(text, /Deleted clips take 1\.2 GB now\. Delete their files…$/);
+  for (const nothing of [none, await refused("storage", "", "nothing")]) assert.doesNotMatch(nothing, /Deleted clips/);
+});
+
+test("deleting deleted clips' files asks first, and Keep keeps them", async () => {
+  const { asked, ran } = await deletesHeld(1.2e9, false);
+  const [[question, ...buttons], ...more] = asked;
+  assert.equal(
+    question,
+    "Delete the files of the clips you've deleted (1.2 GB)? " +
+      "Undo then has to make those clips again, and can't if their video is gone.",
+  );
+  assert.deepEqual([buttons, more], [["Delete the files", "Keep"], []]);
+  assert.deepEqual(ran, []);
+});
+
+test("answered yes, they're deleted and what's left is asked for again", async () => {
+  const { asked, ran } = await deletesHeld(1.2e9, true);
+  assert.equal(asked.length, 1);
+  assert.deepEqual(ran, ["delete_held_clips", "held_clips_size"]);
+});
+
+test("deleted clips' files say why one couldn't be deleted under their button, and what's left", async () => {
+  page.held = 1.2e9;
+  const { invoke } = page.shell;
+  // (The page rendered again has what the app answered last.)
+  page.shell.invoke = async (/** @type {string} */ command) =>
+    command === "held_clips_size" ? (page.held = 3e8) : invoke(command);
+  try {
+    const text = await refused("storage", "Deleted clips take", "delete_held_clips");
+    assert.equal(text, "Deleted clips take 300 MB now. Delete their files… Refused.");
+  } finally {
+    page.shell.invoke = invoke;
+    page.held = null;
+  }
 });
 
 test("the downloaded videos' Open folder says why it didn't open under its button, in Storage", async () => {

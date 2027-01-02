@@ -128,6 +128,26 @@
     footageBytes = await api.footageBytes();
     if (footageBytes) footageNote = "What's left is in use, mostly by your edits.";
   });
+  // The files of deleted clips, kept for undo: what they take.
+  let heldBytes = $state<number | null>(null);
+  const deleteHeld = new Attempt(async () => {
+    try {
+      await api.deleteHeldClips();
+    } finally {
+      // One that couldn't be deleted leaves the rest gone.
+      asked++;
+      heldBytes = await api.heldClipsSize().catch(() => heldBytes);
+    }
+  });
+  async function deleteHeldClips() {
+    const ok = await ask(
+      `Delete the files of the clips you've deleted${heldBytes ? ` (${formatBytes(heldBytes)})` : ""}? ` +
+        "Undo then has to make those clips again, and can't if their video is gone.",
+      "Delete the files",
+      "Keep",
+    );
+    if (ok) await deleteHeld.run();
+  }
   // The copy of the library from before 0.7.5 changed it: what it takes. It's
   // the only way back to an older version, so nothing else deletes it.
   let oldLibraryBytes = $state<number | null>(null);
@@ -157,11 +177,12 @@
   let asked = 0;
   async function refresh() {
     const n = ++asked;
-    const [status, cache, media, footage, oldLibrary] = await Promise.all([
+    const [status, cache, media, footage, held, oldLibrary] = await Promise.all([
       api.gpuStatus(),
       api.cacheSize(),
       api.mediaSize(),
       api.footageBytes().catch(() => null),
+      api.heldClipsSize().catch(() => null),
       api.oldLibrarySize().catch(() => null),
     ]);
     if (n !== asked) return;
@@ -173,6 +194,7 @@
     cacheBytes = cache;
     mediaBytes = media;
     footageBytes = footage;
+    heldBytes = held;
     oldLibraryBytes = oldLibrary;
   }
 
@@ -513,6 +535,19 @@
         </button>
         {@render failure(deleteFootage)}
         {#if footageNote}<p class="muted hint">{footageNote}</p>{/if}
+        {#if heldBytes}
+          <p class="label">Deleted clips</p>
+          <p class="muted hint">
+            When you delete a clip whose video isn't on this computer, its file is kept so undo can bring it back. It
+            goes when VODscribe next starts, or sooner once undo can't reach it. Deleted clips take {formatBytes(
+              heldBytes,
+            )} now.
+          </p>
+          <button class="danger-outline" onclick={deleteHeldClips} disabled={deleteHeld.running}>
+            {deleteHeld.running ? "Deleting…" : "Delete their files…"}
+          </button>
+          {@render failure(deleteHeld)}
+        {/if}
         {#if oldLibraryBytes}
           <p class="label">Library from before 0.7.5</p>
           <p class="muted hint">

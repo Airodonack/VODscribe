@@ -9,4 +9,5 @@
 - `handed_out.rs`: a file another app was given, which stays when its clip goes.
 - `shown.rs`: Show in folder where the disk takes no hard links, so the file is copied.
 - `lost.rs`: a clip whose video is gone, which keeps the file it had, off its bar too while undo can bring it back, as one of a site's VOD does.
+- `held.rs`: what the files kept of deleted clips take, and deleting them from Settings.
 - `marks.rs`: cuts, chapters and highlights.

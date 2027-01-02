@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-held-clips-size"
+description = "Enables the held_clips_size command without any pre-configured scope."
+commands.allow = ["held_clips_size"]
+
+[[permission]]
+identifier = "deny-held-clips-size"
+description = "Denies the held_clips_size command without any pre-configured scope."
+commands.deny = ["held_clips_size"]

@@ -427,6 +427,15 @@ pub(crate) fn for_undo(paths: &vodscribe_core::Paths, clip: i64) -> Vec<(PathBuf
     })
 }
 
+/// Every clip's files that stay for an undo (`for_undo`), each with its clip.
+pub(crate) fn all_for_undo(paths: &vodscribe_core::Paths) -> Vec<(i64, PathBuf)> {
+    with_leftovers(Some(&paths.leftovers()), |l| {
+        let kept = l.replaced.iter().filter(|r| r.undo.is_some());
+        let there = kept.filter(|r| Leftover::of(r.path()).as_ref() == Some(&r.file));
+        there.map(|r| (r.clip, r.path().to_path_buf())).collect()
+    })
+}
+
 /// At start, after `keep_leftovers_in`: whether any file was being replaced
 /// when the app last stopped, for `settle_replaced`.
 pub(crate) fn any_replaced(paths: &vodscribe_core::Paths) -> bool {
