@@ -699,10 +699,18 @@ fn a_clips_own_file_isnt_waited_for_by_a_drag_while_the_library_is_written_to() 
     let drag = DragOut::new(app.handle().clone(), vec![(clip.id, "Day 3.mp4".into())]);
     let stalled = Stalled::at(&app.paths());
     assert!(matches!(drag.file(0), Made::Making), "handed out unnoted");
-    let waited = stalled.waited_in_all();
+    let waited = stalled.waited_here();
     assert!(waited < Duration::from_secs(1), "the window stood still for {waited:?}");
     drop(stalled);
-    let Made::Ready(given) = drag.file(0) else { panic!("not handed out") };
+    // (Asked again, as the drag does: the app's own writes that waited may be first.)
+    let mut given = None;
+    vodscribe_core::testkit::eventually("the clip handed out", || {
+        if let Made::Ready(file) = drag.file(0) {
+            given = Some(file);
+        }
+        given.is_some()
+    });
+    let given = given.unwrap();
     assert_eq!(given, file_of(&clip));
     assert!(app.db().clip_file_handed_out(clip.id).unwrap(), "not noted");
 }

@@ -39,6 +39,12 @@ struct Shared {
     gave_up: AtomicBool,
 }
 
+thread_local! {
+    /// What this thread's writes have waited since it last stalled a library
+    /// (`Stalled::waited_here`), in milliseconds.
+    static WAITED_HERE: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
 /// What the library at `path` has (`Shared`).
 fn shared(path: &Path) -> &'static Shared {
     static ALL: Mutex<Vec<(PathBuf, &'static Shared)>> = Mutex::new(Vec::new());
@@ -99,6 +105,7 @@ pub(crate) fn waits_till_stopped(conn: &Connection, path: &Path, limit: Duration
         let sleep = SLEEPS[times.min(SLEEPS.len() - 1)];
         if stalled {
             library.in_all.fetch_add(sleep, Ordering::SeqCst);
+            WAITED_HERE.set(WAITED_HERE.get() + sleep);
         }
         std::thread::sleep(Duration::from_millis(if stalled { 1 } else { sleep }));
         1
@@ -163,6 +170,7 @@ impl Stalled {
         let library = shared(&paths.db());
         library.waited.store(0, Ordering::SeqCst);
         library.in_all.store(0, Ordering::SeqCst);
+        WAITED_HERE.set(0);
         library.gave_up.store(false, Ordering::SeqCst);
         library.stalled.store(true, Ordering::SeqCst);
         Stalled { _other: other, library }
@@ -185,6 +193,12 @@ impl Stalled {
     /// All that was waited so far, one write after another.
     pub fn waited_in_all(&self) -> Duration {
         Duration::from_millis(self.library.in_all.load(Ordering::SeqCst))
+    }
+
+    /// All that this thread waited since the library stalled, so counted: what
+    /// the app's other work waits meanwhile isn't this thread's.
+    pub fn waited_here(&self) -> Duration {
+        Duration::from_millis(WAITED_HERE.get())
     }
 
     /// Whether a write gave up.

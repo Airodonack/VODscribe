@@ -54,7 +54,6 @@ fn what_is_changed_while_the_disk_doesnt_answer_is_saved_once_it_does() {
 fn what_is_changed_just_before_a_quit_is_saved_though_the_disk_doesnt_answer() {
     let app = TestApp::new();
     let handle = app.handle().clone();
-    let stalled = Stalled::at(&app.paths());
     let (locked, changing) = std::sync::mpsc::channel();
     let adding = std::thread::spawn(move || {
         let state = handle.state::<crate::AppState>();
@@ -66,6 +65,9 @@ fn what_is_changed_just_before_a_quit_is_saved_though_the_disk_doesnt_answer() {
         db.add_edit("Best of").map(|_| ())
     });
     changing.recv().unwrap();
+    // Only now: a write of the app's own would have the library till the disk
+    // answers, which it does once the change below has waited for it.
+    let stalled = Stalled::at(&app.paths());
     let answering = std::thread::spawn(move || stalled.answers_after(std::time::Duration::from_secs(30)));
     let folder = app.quit();
     answering.join().unwrap();
