@@ -1520,3 +1520,19 @@ fn the_fake_addon_is_the_pack_for_its_folder_and_installs_as_one() {
     want.sort();
     assert_eq!(names, want);
 }
+
+/// A write that has waited half a minute for a stalled library waits on till
+/// the disk answers, however late the test has it do so (`STALL`): on a busy
+/// computer the rest of its limit used to be counted before that.
+#[test]
+fn a_write_waits_for_a_stalled_library_however_late_it_answers() {
+    let library = Library::new();
+    let other = crate::db::Db::open_in(&library.paths).unwrap();
+    let stalled = library::Stalled::at(&library.paths);
+    let adding = std::thread::spawn(move || other.add_edit("Best of").map(|_| ()));
+    eventually("the write has waited half a minute", || stalled.waited() >= Duration::from_secs(30));
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(!stalled.gave_up(), "it gave up after {:?}", stalled.waited());
+    drop(stalled);
+    adding.join().unwrap().unwrap();
+}

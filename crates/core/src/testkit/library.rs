@@ -78,6 +78,16 @@ pub(crate) fn waits_till_stopped(conn: &Connection, path: &Path, limit: Duration
             let past = times.saturating_sub(SLEEPS.len()) as u64;
             SLEEPS.iter().take(times).sum::<u64>() + past * SLEEPS[SLEEPS.len() - 1]
         };
+        // The count stands still at `STALL` till the disk answers: the rest of
+        // the limit would be counted in a third of a second, and the test that
+        // ends the stall may come later than that on a busy computer.
+        let on = |flag: &AtomicBool| flag.load(Ordering::SeqCst);
+        if slept(times) >= STALL.as_millis() as u64 && slept(times) < *limit {
+            while on(&library.stalled) && !on(&library.stopped) {
+                library.waited.fetch_max(slept(times), Ordering::SeqCst);
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
         let stalled = library.stalled.load(Ordering::SeqCst);
         if stalled {
             library.waited.fetch_max(slept(times), Ordering::SeqCst);
@@ -123,9 +133,13 @@ pub(crate) fn has_room(conn: &Connection, path: &Path) -> rusqlite::Result<()> {
     Ok(())
 }
 
+/// The longest a stalled library has a write wait, as counted (`Stalled`).
+const STALL: Duration = Duration::from_secs(30);
+
 /// A library another connection is writing to while the disk doesn't answer:
 /// it has the library's write lock, and every other write waits, till this
-/// is dropped. The time such a write waits is counted, not spent.
+/// is dropped. The time such a write waits is counted, not spent, up to
+/// `STALL`: one that waits longer than that waits for this to be dropped.
 pub struct Stalled {
     _other: Connection,
     library: &'static Shared,
@@ -158,6 +172,7 @@ impl Stalled {
     /// test if one gives up before.
     #[track_caller]
     pub fn answers_after(self, long: Duration) {
+        assert!(long <= STALL, "no wait is counted past {STALL:?}");
         super::eventually("a write waits for the library, or gave up", || self.gave_up() || self.waited() >= long);
         assert!(!self.gave_up(), "a write gave up after {:?}", self.waited());
     }
