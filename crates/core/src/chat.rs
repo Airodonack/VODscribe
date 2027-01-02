@@ -160,7 +160,8 @@ pub trait ChatStore {
 
 /// Fetches a VOD's chat into `store`, carrying on from where an interrupted
 /// fetch got to. False when the site has no chat replay for it (a file on this
-/// computer, another site, or a YouTube video that wasn't a livestream).
+/// computer, another site, a clip the site doesn't say the place of, or a
+/// YouTube video that wasn't a livestream).
 /// Reports a 0..1 fraction while it pages through. A YouTube chat downloads
 /// to `stem` (`Paths::temp_chat`) and an extension.
 pub fn fetch(
@@ -172,7 +173,7 @@ pub fn fetch(
     mut on_progress: impl FnMut(f64),
 ) -> Result<bool> {
     match info.platform.as_str() {
-        "kick" => fetch_kick(info, store, cancel, &mut on_progress)?,
+        "kick" => return fetch_kick(info, store, cancel, &mut on_progress),
         "twitch" => {
             if !fetch_twitch_from(info, store, cancel, &mut on_progress, &twitch_gql)? {
                 return Ok(false);
@@ -488,7 +489,8 @@ fn host(url: &str) -> &str {
 
 // Kick: the channel's chat history, read backward from the VOD's end in pages
 // of 25. The history is the whole channel's, so the VOD's span is worked out
-// from when it started (see `kick::chat_origin`) and its length.
+// from when it started (see `kick::chat_origin`) and its length, and a clip's
+// the same way (`kick::clip_chat_origin`).
 
 // Each slice pages back from its end, saved as it goes, a whole second at a
 // time, with the end of the second it hasn't all of as its position: a page
@@ -499,27 +501,36 @@ fn host(url: &str) -> &str {
 /// celebration, when its sub happened), and the cursor for the page before it.
 type KickPage = (Vec<(f64, String, ChatMessage, Option<f64>)>, Option<i64>);
 
+/// False when there's no chat replay: a clip Kick doesn't say the place of.
 fn fetch_kick(
     info: &VodInfo,
     store: &mut dyn ChatStore,
     cancel: &AtomicBool,
     on_progress: &mut dyn FnMut(f64),
-) -> Result<()> {
+) -> Result<bool> {
+    let is_clip = kick::is_clip(&info.platform_id);
     let origin = retrying(cancel, || {
         let id = info.platform_id.clone();
-        crate::net::unless_canceled(cancel, move || kick::chat_origin(&id))
+        crate::net::unless_canceled(cancel, move || {
+            if is_clip { kick::clip_chat_origin(&id) } else { kick::chat_origin(&id).map(Some) }
+        })
     })?;
+    let Some(origin) = origin else { return Ok(false) };
     // A VOD 0.7.3 added while its stream still ran, or past its channel's 30
     // newest, has no length of its own (`fetch::look_up`).
     let duration = info.duration.filter(|d| *d > 0.0).or(origin.duration);
-    let duration = duration.context("Kick didn't say how long this VOD is.")?;
+    let Some(duration) = duration else {
+        anyhow::ensure!(is_clip, "Kick didn't say how long this VOD is.");
+        return Ok(false);
+    };
     let page = |cursor: i64, stop: &AtomicBool| {
         let url = format!("https://web.kick.com/api/v1/chat/{}/history?cursor={cursor}", origin.channel);
         parse_kick_page(&api(&url, None, &[], stop)?)
     };
     kick_into(store, origin.start, duration, slices_for(duration), page, cancel, on_progress)?;
     let announced = resubs_announced(&store.of_kind(Kind::Sub)?);
-    store.demote(&announced)
+    store.demote(&announced)?;
+    Ok(true)
 }
 
 /// Pages back through Kick's history into `store` in `slices` (see

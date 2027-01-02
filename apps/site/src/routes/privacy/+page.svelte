@@ -66,9 +66,9 @@
     </li>
     <li>
       <strong>Play them.</strong> YouTube and Twitch VODs play in those sites' own players, which load only when you play
-      one. YouTube's player is its privacy-enhanced version (youtube-nocookie.com). Kick VODs stream straight from Kick's
-      servers, and Twitch clips from Twitch's, with a link Twitch signs for each viewing (from gql.twitch.tv). Videos from
-      other sites play from your computer.
+      one. YouTube's player is its privacy-enhanced version (youtube-nocookie.com). Kick VODs and clips stream straight from
+      Kick's servers, and Twitch clips from Twitch's, with a link Twitch signs for each viewing (from gql.twitch.tv). Videos
+      from other sites play from your computer.
     </li>
     <li>
       <strong>Look for VODscriptions, unless you turn it off.</strong> When you add a Kick, Twitch or YouTube VOD, refresh

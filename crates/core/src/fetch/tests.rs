@@ -1001,6 +1001,36 @@ fn a_kick_vods_lookup_stops_when_canceled() {
     assert!(probing.join().unwrap().is_err_and(|e| crate::is_canceled(&e)));
 }
 
+/// A Kick clip is asked of Kick, and its stream of yt-dlp, which is never
+/// asked about the clip's own link, as it can't read one; a stream somewhere
+/// else isn't followed (fetch.rs `probe`: "A Kick clip is asked of Kick alone
+/// (`kick::clip`), as yt-dlp can't read those").
+#[test]
+fn a_kick_clip_is_asked_of_kick_not_yt_dlp() {
+    let dir = TempDir::new("probe-kick-clip");
+    let fake = crate::testkit::YtDlp::at(dir.join("yt-dlp"));
+    let yt_dlp = YtDlp { path: fake.path().into(), js_runtime: None, cache: None };
+    let (net, info) = (crate::testkit::Net::new(), dir.join("info.json"));
+    let made = 1790631000.0;
+    let clip = crate::testkit::sites::KickClip::new("clip_01PROBETESTS0001", 7_100_001, 30.0, made);
+    net.kick_clip(&clip);
+    fake.serves(crate::testkit::yt_dlp::details("Generic", "playlist", &clip.playlist(), "playlist", 30.0));
+    // As yt-dlp would answer for it if its release could: not what's used.
+    fake.serves(crate::testkit::yt_dlp::details("KickClip", "clip_x", &clip.url(), "yt-dlp's", 1.0));
+    let never = AtomicBool::new(false);
+    let found = look_up(&yt_dlp, &clip.url(), &info, &never).unwrap();
+    assert_eq!((found.platform.as_str(), found.platform_id.as_str()), ("kick", "clip_01PROBETESTS0001"));
+    assert_eq!((found.title.as_str(), found.duration), ("A clip", Some(30.0)));
+    let saved: Value = serde_json::from_slice(&std::fs::read(&info).unwrap()).unwrap();
+    assert_eq!(saved["webpage_url"], clip.playlist().as_str(), "what's downloaded later");
+
+    let elsewhere = crate::testkit::sites::KickClip::new("clip_01PROBETESTS0002", 7_100_002, 30.0, made);
+    let elsewhere = elsewhere.saying("playback_url", "https://kick.example/a.m3u8".into());
+    net.public("kick.example").kick_clip(&elsewhere);
+    let refused = probe(&yt_dlp, &elsewhere.url(), &info, &never).unwrap_err();
+    assert_eq!(format!("{refused:#}"), "Kick answered with a stream somewhere other than Kick.");
+}
+
 #[test]
 fn kick_streams_only_from_kick() {
     assert!(is_kick_host("https://web.kick.com/api/v1/stream/manifest.m3u8?init=x"));

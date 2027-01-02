@@ -1,11 +1,11 @@
 //! Fetching a chat into the library: a long VOD's in slices at once, kept as it arrives and carried on from where a
-//! fetch stopped, pages asked again, Twitch's end and its clips, YouTube's read as yt-dlp writes it. Twitch's and
+//! fetch stopped, pages asked again, Twitch's end, its clips and Kick's, YouTube's read as yt-dlp writes it. Twitch's and
 //! Kick's come from their APIs as the kit's network answers them (`TwitchChat`, `KickVod`), YouTube's from the kit's
 //! yt-dlp, and each is kept in a library of the test's own as the chat queue keeps it (`LibraryChat`).
 
 use super::*;
 use crate::db::{Db, LibraryChat, SearchFilter};
-use crate::testkit::sites::{self, KickVod, TwitchChat};
+use crate::testkit::sites::{self, KickClip, KickVod, TwitchChat};
 use crate::testkit::{Gate, Net, Reply, Request, TempDir, WAIT, eventually, yt_dlp};
 use std::sync::atomic::AtomicUsize;
 use std::sync::{Arc, Mutex, mpsc};
@@ -1542,6 +1542,65 @@ fn a_twitch_clip_whose_broadcast_is_gone_has_no_chat_replay() {
     let (db, id) = library_of(&clip);
     assert!(!fetched(&clip, &db, id).unwrap());
     assert_eq!(count(&db, id), 0);
+}
+
+/// A Kick clip of this test's own, 30 s long, from 100 s into `vod`, `n`th of `kick_numbered`'s: as Kick serves it
+/// without its place there, and as the library has it.
+fn kick_clip(n: usize, vod: &KickVod) -> (KickClip, VodInfo) {
+    let id = format!("clip_01CHATTESTS{n:06}");
+    let clip = KickClip::new(&id, 6_000_000 + n as u64, 30.0, FAKE_START + 400.0);
+    let info = VodInfo { platform_id: id, url: clip.url(), ..kick_vod(vod, 30.0) };
+    (clip, info)
+}
+
+/// A Kick clip's chat is its channel's over the clip, at the clip's own times, whether its playlist says when it was
+/// or Kick says where in which VOD; and the clip's start is then known by it (chat.rs `fetch_kick`; kick.rs
+/// `clip_chat_origin`: "the start is the time its playlist gives its first segment; failing that, its place in the
+/// stream's VOD").
+#[test]
+fn a_kick_clips_chat_is_its_channels_over_the_clip() {
+    let all = spread(1000, 500.0);
+    let in_clip: Vec<_> = all
+        .iter()
+        .filter(|(_, m)| (100.0..130.0).contains(&m.time))
+        .map(|(id, m)| (id.clone(), ChatMessage { time: m.time - 100.0, ..m.clone() }))
+        .collect();
+    assert_eq!(in_clip.len(), 60);
+    for by_playlist in [true, false] {
+        let n = own();
+        let (vod, _) = kick_numbered(n, 500.0, &all);
+        let (clip, info) = kick_clip(n, &vod);
+        let clip = if by_playlist { clip.dated(FAKE_START + 100.0) } else { clip.from_vod(&vod, 100.0) };
+        let net = Net::new();
+        net.kick_vod(&vod).kick_clip(&clip);
+        let (db, id) = library_of(&info);
+        let mut keeps = store(&db, id, || {});
+        assert!(fetch(&info, None, Path::new("no-yt-dlp-chat"), &mut keeps, &AtomicBool::new(false), |_| {}).unwrap());
+        let started = vod_start(&keeps.starts).unwrap();
+        assert!((started - (FAKE_START + 100.0)).abs() < 1.0, "{started}");
+        assert_eq!(kept(&db, id), every(&in_clip), "by its playlist: {by_playlist}");
+    }
+}
+
+/// A Kick clip Kick says neither the time nor the place of has no chat replay, and no error, as one of no known length
+/// has (chat.rs `fetch_kick`: "False when there's no chat replay: a clip Kick doesn't say the place of").
+#[test]
+fn a_kick_clip_kick_does_not_place_has_no_chat_replay() {
+    let n = own();
+    let (vod, _) = kick_numbered(n, 500.0, &spread(1000, 500.0));
+    let (clip, info) = kick_clip(n, &vod);
+    let net = Net::new();
+    net.kick_vod(&vod).kick_clip(&clip);
+    let (db, id) = library_of(&info);
+    assert!(!fetched(&info, &db, id).unwrap());
+    assert_eq!(count(&db, id), 0);
+
+    let n = own();
+    let (clip, info) = kick_clip(n, &vod);
+    net.kick_clip(&clip.dated(FAKE_START).without("duration"));
+    let info = VodInfo { duration: None, ..info };
+    let (db, id) = library_of(&info);
+    assert!(!fetched(&info, &db, id).unwrap());
 }
 
 // Events counted once, as the library keeps them.

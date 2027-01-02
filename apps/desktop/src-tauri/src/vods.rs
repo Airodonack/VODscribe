@@ -1980,7 +1980,7 @@ pub(crate) async fn twitch_clip_video(slug: String) -> CmdResult<String> {
         .map_err(err)
 }
 
-/// Playable quality levels for a Kick VOD; Kick has no embeddable VOD player.
+/// Playable quality levels for a Kick VOD or clip; Kick has no embeddable VOD player.
 #[tauri::command]
 pub(crate) async fn kick_stream(url: String) -> CmdResult<Vec<vodscribe_core::kick::Variant>> {
     tauri::async_runtime::spawn_blocking(move || vodscribe_core::kick::variants(&url)).await.map_err(err)?.map_err(err)

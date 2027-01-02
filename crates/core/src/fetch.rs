@@ -143,10 +143,10 @@ fn started_by_site(json: &Value, extractor: &str) -> Option<String> {
     started.map(crate::db::utc_time)
 }
 
-/// What a link to add leads to: `probe`'s answer, and for a Kick VOD what
-/// yt-dlp doesn't say of it, asked of Kick (`kick::finished`): the picture,
-/// and for a VOD not among its channel's 30 newest its title, channel and
-/// length too. Without a length its chat can't be fetched, nor its times
+/// What a link to add leads to: `probe`'s answer (a Kick clip's is all Kick
+/// says of it), and for a Kick VOD what yt-dlp doesn't say of it, asked of
+/// Kick (`kick::finished`): the picture, and for a VOD not among its channel's
+/// 30 newest its title, channel and length too. Without a length its chat can't be fetched, nor its times
 /// shown, so such a VOD is only added once Kick has answered.
 pub fn look_up(yt_dlp: &YtDlp, url: &str, info_path: &Path, cancel: &AtomicBool) -> Result<VodInfo> {
     let info = probe(yt_dlp, url, info_path, cancel)?;
@@ -176,9 +176,15 @@ pub fn look_up(yt_dlp: &YtDlp, url: &str, info_path: &Path, cancel: &AtomicBool)
 }
 
 /// Fetches metadata and saves yt-dlp's info JSON to `info_path`, so the later
-/// download reuses it instead of resolving the URL a second time.
+/// download reuses it instead of resolving the URL a second time. A Kick
+/// clip is asked of Kick alone (`kick::clip`), as yt-dlp can't read those.
 /// `cancel` stops it (yt-dlp can take a while to look a link up).
 pub fn probe(yt_dlp: &YtDlp, url: &str, info_path: &Path, cancel: &AtomicBool) -> Result<VodInfo> {
+    if kick::parse_clip_url(url).is_some() {
+        let (info, raw) = from_kick(yt_dlp, url, kick::clip, cancel)?;
+        crate::fresh::write(info_path, raw)?;
+        return Ok(info);
+    }
     let (info, raw) = match dump_json(yt_dlp.command(), url, cancel) {
         // What the app won't add of what yt-dlp read (a stream still live)
         // isn't asked of Kick again.
@@ -188,21 +194,32 @@ pub fn probe(yt_dlp: &YtDlp, url: &str, info_path: &Path, cancel: &AtomicBool) -
         // the manifest as a plain HLS stream. Kick's own answer says best why
         // it can't be had.
         Err(e) if kick::parse_vod_url(url).is_some() && !crate::is_canceled(&e) => {
-            let link = url.to_string();
-            let (info, manifest) = crate::net::unless_canceled(cancel, move || kick::finished(&link))?;
-            // Checked like any link, which leaves a plain host to compare exactly.
-            let manifest = crate::net::public_url(&manifest)?;
-            if !is_kick_host(&manifest) {
-                bail!("Kick answered with a stream somewhere other than Kick.");
-            }
-            // A plain HLS stream, which only the generic extractor reads; the
-            // link is Kick's own answer, not one pasted in.
-            (info, dump_json(yt_dlp.command_any_extractor(), &manifest, cancel)?.1)
+            from_kick(yt_dlp, url, kick::finished, cancel)?
         }
         Err(e) => return Err(e),
     };
     crate::fresh::write(info_path, raw)?;
     Ok(info)
+}
+
+/// The details of the Kick VOD or clip at `url`, and yt-dlp's of its stream,
+/// where `ask` (`kick::finished`, `kick::clip`) says that is.
+fn from_kick(
+    yt_dlp: &YtDlp,
+    url: &str,
+    ask: fn(&str) -> Result<(VodInfo, String)>,
+    cancel: &AtomicBool,
+) -> Result<(VodInfo, Vec<u8>)> {
+    let link = url.to_string();
+    let (info, stream) = crate::net::unless_canceled(cancel, move || ask(&link))?;
+    // Checked like any link, which leaves a plain host to compare exactly.
+    let stream = crate::net::public_url(&stream)?;
+    if !is_kick_host(&stream) {
+        bail!("Kick answered with a stream somewhere other than Kick.");
+    }
+    // A plain HLS stream, which only the generic extractor reads; the link is
+    // Kick's own answer, not one pasted in.
+    Ok((info, dump_json(yt_dlp.command_any_extractor(), &stream, cancel)?.1))
 }
 
 /// Whether `url` (as `net::public_url` returns it) is https on kick.com or a subdomain.

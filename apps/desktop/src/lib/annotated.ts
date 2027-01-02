@@ -122,10 +122,11 @@ export function channelPerson(
  * annotations give its streamer none: on Twitch the login the site gave
  * (`channel_login`), else, for a VOD added before that was kept, the
  * channel's name in lower case (when that name can be a login); on Kick
- * it's in the VOD's address (kick.com/<login>/videos/…); on YouTube the
- * handle the site gave ("@name") or the channel's id, else either as its
- * channel's page (`channel_url`) has it. None for a file, or when nothing
- * says (never a guess from YouTube's name).
+ * it's in the VOD's address (kick.com/<login>/videos/…, or a clip's:
+ * /clips/… or ?clip=…); on YouTube the handle the site gave ("@name") or
+ * the channel's id, else either as its channel's page (`channel_url`) has
+ * it. None for a file, or when nothing says (never a guess from YouTube's
+ * name).
  */
 export function channelAccount(
   vod: Pick<Vod, "platform" | "channel" | "url" | "channel_login" | "channel_url">,
@@ -135,7 +136,9 @@ export function channelAccount(
     return login && /^[a-z0-9_]{1,25}$/.test(login) ? { platform: "twitch", login } : undefined;
   }
   if (vod.platform === "kick") {
-    const login = /^https:\/\/(?:www\.)?kick\.com\/([A-Za-z0-9_-]+)\/videos\//.exec(vod.url)?.[1];
+    const login = /^https:\/\/(?:www\.)?kick\.com\/([A-Za-z0-9_-]+)(?:\/videos\/|\/clips\/|\/?\?(?:[^#]*&)?clip=)/.exec(
+      vod.url,
+    )?.[1];
     return login ? { platform: "kick", login: login.toLowerCase() } : undefined;
   }
   if (vod.platform === "youtube") {

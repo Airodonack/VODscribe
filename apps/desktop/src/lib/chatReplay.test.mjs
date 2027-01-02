@@ -92,12 +92,16 @@ test("no chat replay yet, for a stream added soon after it, can be asked for aga
     { started_at: "2026-09-28T21:30:05Z", published: "2026-09-28" },
     // A Twitch clip added the day it was made.
     { ...clip, started_at: null, published: "2026-09-29" },
+    // And a Kick one.
+    { platform: "kick", platform_id: "clip_01J8", started_at: null, published: "2026-09-29" },
   ])
     assert.match(said({ chat: "none", ...vod }), /No chat replay Try again/, JSON.stringify(vod));
   for (const vod of [
     // Livestreams and clips of long ago, whose replay is gone or never was.
     { started_at: "2026-09-01T21:30:05Z", published: "2026-09-01" },
     { ...clip, started_at: null, published: "2026-09-01" },
+    // A Kick VOD, whose chat is there from the start.
+    { platform: "kick", platform_id: "01a169a1", started_at: null, published: "2026-09-29" },
     // An uploaded video, which has none.
     { started_at: null, published: "2026-09-29" },
     // The demo's, added at no time.

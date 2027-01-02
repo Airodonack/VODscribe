@@ -15,6 +15,7 @@ import {
   formatFraction,
   formatSpan,
   formatTime,
+  isKickClip,
   isTwitchClip,
   asDropped,
   labelOf,
@@ -156,6 +157,14 @@ test("Twitch clips are told from VODs by their id", () => {
   assert.ok(!isTwitchClip(/** @type {any} */ ({ platform: "kick", platform_id: "abc" })));
 });
 
+/** platform.ts `isKickClip` ("crates/core kick.rs `is_clip` is the same rule", whose spec has the same ids). */
+test("Kick clips are told from VODs by their id", () => {
+  const kick = (/** @type {string} */ platform_id) => /** @type {any} */ ({ platform: "kick", platform_id });
+  assert.ok(isKickClip(kick("clip_01J8RGZRKHXHXXKJEHGRM932A5")));
+  assert.ok(!isKickClip(kick("01a0b0d6-75c0-75a7-8050-a72ab4dc9e0f")) && !isKickClip(kick("")));
+  assert.ok(!isKickClip(/** @type {any} */ ({ platform: "twitch", platform_id: "clip_x" })));
+});
+
 test("things being added are called by their link or file name", () => {
   assert.equal(labelOf(" https://www.twitch.tv/videos/1 "), "twitch.tv/videos/1");
   assert.equal(labelOf("HTTP://kick.com/x"), "kick.com/x");
@@ -172,6 +181,12 @@ test("a Kick VOD's link says no time", () => {
   const kick = vodOf("kick", "01a169a1", "https://kick.com/airodonack/videos/01a169a1");
   assert.equal(linksHaveTime("kick"), false);
   assert.equal(watchUrl(kick, 75), "https://kick.com/airodonack/videos/01a169a1");
+});
+
+test("a Kick clip's link is its own page, and says no time", () => {
+  const clip = vodOf("kick", "clip_01J8", "https://kick.com/airodonack/clips/clip_01J8");
+  assert.equal(watchUrl(clip, 12), "https://kick.com/airodonack/clips/clip_01J8");
+  assert.equal(copyLinkTitle(clip), "Copy a link to this VOD (Kick's links can't say a time)");
 });
 
 test("a Twitch moment link always says its hours", () => {

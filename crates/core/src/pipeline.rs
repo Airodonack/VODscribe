@@ -644,8 +644,8 @@ pub fn refresh_details(
 /// answered for this video. None for a site or a video it can't be asked
 /// about, so yt-dlp is. Each gives what yt-dlp would of the channel, or
 /// fails, so a refresh keeps the same either way:
-/// - Kick (`kick::resolve`): the login, its slug, and no page. Its failure
-///   is the refresh's: yt-dlp asks Kick the same.
+/// - Kick (`kick::resolve`, `kick::clip`): the login, its slug, and no page.
+///   Its failure is the refresh's: yt-dlp asks Kick the same.
 /// - Twitch, a VOD (`twitch::vod_channel`): the login, and no page, as
 ///   yt-dlp names none for a Twitch VOD. Not a clip: yt-dlp names whoever
 ///   clipped it, which isn't kept.
@@ -654,9 +654,10 @@ pub fn refresh_details(
 fn channel_by_api(vod: &fetch::VodInfo, cancel: &AtomicBool) -> Option<Result<(Option<String>, Option<String>)>> {
     let id = vod.platform_id.as_str();
     match vod.platform.as_str() {
-        "kick" if crate::kick::parse_vod_url(&vod.url).is_some() => {
+        "kick" if crate::kick::is_clip(id) || crate::kick::parse_vod_url(&vod.url).is_some() => {
             let link = vod.url.clone();
-            Some(crate::net::unless_canceled(cancel, move || crate::kick::resolve(&link)).and_then(|(info, _)| {
+            let ask = if crate::kick::is_clip(id) { crate::kick::clip } else { crate::kick::resolve };
+            Some(crate::net::unless_canceled(cancel, move || ask(&link)).and_then(|(info, _)| {
                 anyhow::ensure!(info.platform_id == id, "The site answered with another video, so nothing changed.");
                 Ok((info.channel_login, info.channel_url))
             }))

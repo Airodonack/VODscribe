@@ -14,11 +14,13 @@
 //! refresh a YouTube or Twitch VOD, answered by the kit's network.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 
 use serde_json::{Value, json};
 use vodscribe_core::db::ChatStatus;
-use vodscribe_core::testkit::sites::KickVod;
+use vodscribe_core::stretches::Transcribed;
+use vodscribe_core::testkit::sites::{KickClip, KickVod};
 use vodscribe_core::testkit::{Gate, Media, Reply, TempDir, eventually, yt_dlp};
 
 use super::*;
@@ -439,6 +441,97 @@ fn a_kick_vod_that_is_gone_says_so_once() {
         Err(json!("Kick says this VOD doesn't exist. It may have been deleted or made private."))
     );
     assert!(vods(&app).is_empty());
+}
+
+/// Kick clip `n` of these tests', 30 s long, on a channel of its own, which
+/// Kick serves, its playlist read by yt-dlp as a plain HLS stream.
+fn a_kick_clip(app: &TestApp, n: u64) -> KickClip {
+    let clip = KickClip::new(&format!("clip_01ADDTESTS{n:04}"), 6_410_000 + n, 30.0, 1790631100.0);
+    app.net.kick_clip(&clip);
+    app.yt_dlp.serves(yt_dlp::details("Generic", "playlist", &clip.playlist(), "playlist", 30.0));
+    clip
+}
+
+/// A Kick clip is added by either form of its link, once, as Kick names it,
+/// with its picture, and plays from its own video; one Kick has nothing of is
+/// answered with Kick's word for it (CHANGELOG.md, 0.7.5: "Kick clips play and
+/// transcribe."; kick.rs `clip`).
+#[test]
+fn a_kick_clip_is_added_as_kick_names_it_and_plays() {
+    let app = TestApp::new();
+    let clip = a_kick_clip(&app, 1);
+    app.net.serves(&clip.picture(), JPEG);
+    let added = add_link(&app, "https://www.kick.com/barky?clip=clip_01ADDTESTS0001").unwrap();
+    assert_eq!(added["created"], true);
+    assert_eq!(add_link(&app, &clip.url()).unwrap()["created"], false);
+    app.threads_done();
+    let vod = vods(&app).remove(0);
+    assert_eq!((vod.info.platform.as_str(), vod.info.platform_id.as_str()), ("kick", "clip_01ADDTESTS0001"));
+    assert_eq!((vod.info.title.as_str(), vod.info.channel.as_deref()), ("A clip", Some("Barky")));
+    assert_eq!((vod.info.channel_login.as_deref(), vod.info.duration), (Some("barky"), Some(30.0)));
+    assert_eq!((vod.info.url, vod.info.published.as_deref()), (clip.url(), Some("2026-09-28")));
+    assert!(vod.thumb.is_some_and(|name| name.ends_with(".jpg")));
+    let plays = app.invoke("kick_stream", json!({ "url": clip.url() })).unwrap();
+    assert_eq!(plays, json!([{ "name": "source", "height": 0, "url": clip.playlist() }]));
+
+    app.net.answers("https://web.kick.com/api/v1/clips/clip_01ADDTESTS0002", 404);
+    assert_eq!(
+        add_link(&app, "https://kick.com/barky/clips/clip_01ADDTESTS0002"),
+        Err(json!("Kick says this clip doesn't exist. It may have been deleted."))
+    );
+}
+
+/// A Kick clip is transcribed and its video kept as a VOD's is, its stream's
+/// address asked of Kick again once the one it was added with is refused; and
+/// one Kick doesn't say the place of has no chat replay, which is no failure
+/// (fetch.rs `download_or_reprobe`: "probing `url` again … and trying once more
+/// if the site refuses"; chat.rs `fetch_kick`: "False when there's no chat
+/// replay: a clip Kick doesn't say the place of").
+#[test]
+fn a_kick_clip_is_transcribed_and_kept_from_an_address_asked_again() {
+    let app = transcribing();
+    app.fetches_chats();
+    app.hears(&[(10.0, "The Eagle has landed.")]);
+    let address = |signed: &str| format!("https://clips.kick.com/test/again/playlist.m3u8?sig={signed}");
+    let first = AtomicBool::new(true);
+    app.net.replies("https://web.kick.com/api/v1/clips/clip_01ADDTESTS0004", move |_| {
+        let signed = address(if first.swap(false, Ordering::SeqCst) { "old" } else { "new" });
+        let clip = KickClip::new("clip_01ADDTESTS0004", 6_410_004, 30.0, 1790631100.0);
+        let clip = clip.saying("playback_url", json!(signed));
+        Some(Reply::json(&json!({ "message": "success", "data": clip.data() })))
+    });
+    app.net.serves(&address("new"), "#EXTM3U\n#EXTINF:30.000,\n0.ts\n");
+    for signed in ["old", "new"] {
+        app.yt_dlp.serves(yt_dlp::details("Generic", "playlist", &address(signed), "playlist", 30.0));
+    }
+    app.yt_dlp.refuses(&address("old"));
+    let id = add_link(&app, "https://kick.com/barky/clips/clip_01ADDTESTS0004").unwrap()["vod"]["id"].as_i64().unwrap();
+    app.ask(id, 0.0, None).unwrap();
+    let done = app.settled(id);
+    assert_eq!((done.transcribed, done.error), (Transcribed::All, None));
+    assert_eq!(app.lines(id), lines(&[(10.0, "The Eagle has landed.")]));
+    app.invoke("keep_video", json!({ "id": id })).unwrap();
+    eventually("its video kept", || app.vod(id).media);
+    eventually("its chat looked for", || app.vod(id).chat != ChatStatus::Pending);
+    assert_eq!((app.vod(id).chat, app.vod(id).chat_error), (ChatStatus::None, None));
+}
+
+/// A Kick clip added before 0.7.5, its link as yt-dlp kept it, plays now, and
+/// its Refresh details asks Kick, which yt-dlp can't (pipeline.rs
+/// `channel_by_api`: "Kick (`kick::resolve`, `kick::clip`): the login, its
+/// slug, and no page").
+#[test]
+fn an_older_kick_clip_plays_and_refreshes() {
+    let app = TestApp::new();
+    let clip = a_kick_clip(&app, 3);
+    let link = "https://kick.com/barky?clip=clip_01ADDTESTS0003";
+    let (info, _) = vodscribe_core::kick::clip(&clip.url()).unwrap();
+    let older = fetch::VodInfo { url: link.into(), channel_login: None, ..info };
+    let id = app.db().add_vod(&older).unwrap().0.id;
+    let plays = app.invoke("kick_stream", json!({ "url": link })).unwrap();
+    assert_eq!(plays[0]["url"], clip.playlist().as_str());
+    let refreshed = refresh(&app, id).unwrap().unwrap();
+    assert_eq!((refreshed.info.channel_login.as_deref(), refreshed.info.url.as_str()), (Some("barky"), link));
 }
 
 /// Files dropped on the window or picked are added as VODs that play from

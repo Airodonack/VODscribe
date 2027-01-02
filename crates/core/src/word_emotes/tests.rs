@@ -358,6 +358,19 @@ fn a_kick_vods_channel_is_the_user_id_7tv_goes_by() {
     assert_eq!(providers.shown(&kick_vod("01a0b0d6-75c0", "emotes-test-barky"), &["7tv"]), ["barkyHi b1/1x.webp"]);
 }
 
+/// A Kick clip's channel is found as a VOD's, whichever form its link was
+/// kept in (word_emotes.rs `kick_slug`: "or a clip's").
+#[test]
+fn a_kick_clips_channel_is_found_by_its_link() {
+    let providers = Providers::new("word-emotes-kick-clip");
+    providers.serves("https://kick.com/api/v2/channels/emotes-test-clips", json!({ "user_id": 125 }));
+    providers.serves("https://7tv.io/v3/users/kick/125", seven_account(&[seven("clipHi", "c1", 0)]));
+    let page = "https://kick.com/emotes-test-clips";
+    for (id, link) in [("clip_A1", format!("{page}/clips/clip_A1")), ("clip_A2", format!("{page}?clip=clip_A2"))] {
+        assert_eq!(providers.shown(&vod("kick", id, &link), &["7tv"]), ["clipHi c1/1x.webp"], "{link}");
+    }
+}
+
 /// Whose VOD it is is looked up once and kept: its lists are found again
 /// with the site no longer answering (word_emotes.rs `for_vod`'s comment: "Whose VOD it is,
 /// looked up once per VOD and kept (a VOD's channel never changes, where a

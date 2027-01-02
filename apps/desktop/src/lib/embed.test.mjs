@@ -163,8 +163,8 @@ class Hls {
   }
 }
 
-/** Kick: a new address for a VOD's stream each time it's asked, or what it says instead. */
-const kick = { asked: 0, refuses: "" };
+/** Kick: a new address for a VOD's stream each time it's asked, or a clip's one `file`, or what it says instead. */
+const kick = { asked: 0, file: "", refuses: "" };
 const page = new EventTarget();
 /** The page's ResizeObservers, as far as embed.ts uses one: `resize` says each element watched has another size. */
 const resizes = {
@@ -196,6 +196,7 @@ Object.assign(globalThis, {
     async invoke(cmd) {
       if (cmd === "kick_stream") {
         if (kick.refuses) throw kick.refuses;
+        if (kick.file) return [{ name: "source", height: 0, url: kick.file }];
         return [{ name: "720p", height: 720, url: `https://kick.test/${++kick.asked}.m3u8` }];
       }
       if (cmd === "twitch_clip_video") return "https://twitch.test/clip.mp4";
@@ -740,6 +741,16 @@ test("a Kick VOD opened part way in shows the time it opens at while its stream 
   assert.equal(player.shown?.(), 4000);
   el.landed();
   assert.equal(read(), 100);
+  player.destroy();
+});
+
+/** embed.ts `kick` ("A clip's can be one file, which the <video> loads by itself"). */
+test("a Kick clip that's one file plays from it", async () => {
+  kick.file = "https://clips.kick.test/a/clip.mp4?sig=x";
+  const { player, el } = await video(5, true);
+  kick.file = "";
+  assert.equal(el.src, "https://clips.kick.test/a/clip.mp4?sig=x");
+  assert.equal(player.playing(), true);
   player.destroy();
 });
 

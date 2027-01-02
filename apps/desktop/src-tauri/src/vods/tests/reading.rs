@@ -200,7 +200,7 @@ fn a_twitch_clip_plays_from_its_video() {
 
 /// A Kick VOD has its quality levels, to play them, from Kick's API and its
 /// stream's list (`vods.rs` `kick_stream`: "Playable quality levels for
-/// a Kick VOD; Kick has no embeddable VOD player"; `kick.rs` `variants`:
+/// a Kick VOD or clip; Kick has no embeddable VOD player"; `kick.rs` `variants`:
 /// "Lists a VOD's quality levels, for playback").
 #[test]
 fn a_kick_vod_has_its_quality_levels() {

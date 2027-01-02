@@ -304,10 +304,10 @@ impl Channel {
     }
 }
 
-/// The channel's page name in a Kick VOD link: kick.com/<slug>/videos/<id>.
+/// The channel's page name in a Kick VOD's link (kick.com/<slug>/videos/<id>) or a clip's (`kick::parse_clip_url`).
 fn kick_slug(url: &str) -> Option<&str> {
     let path = url.split("://").nth(1)?.split_once('/')?.1;
-    let slug = path.split('/').next()?;
+    let slug = path.split(['/', '?', '#']).next()?;
     (!slug.is_empty() && slug.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')).then_some(slug)
 }
 

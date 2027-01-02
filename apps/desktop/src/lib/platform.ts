@@ -75,12 +75,16 @@ export const twitchId = (vod: Vod) => twitchNumber(vod.platform_id);
 /** A Twitch clip goes by its slug, where a VOD's id is a number; no id is neither. crates/core twitch.rs `is_clip` is the same rule. */
 export const isTwitchClip = (vod: Vod) => vod.platform === "twitch" && !/^v?\d*$/.test(vod.platform_id);
 
+/** A Kick clip's id says it's one, where a VOD's is a UUID. crates/core kick.rs `is_clip` is the same rule. */
+export const isKickClip = (vod: Vod) => vod.platform === "kick" && vod.platform_id.startsWith("clip_");
+
 /** Whether the chat replay a site had none of when it was asked may be there
  *  by now: `vod` was added within two days of its stream. YouTube takes a
  *  while to put up a livestream's, and Twitch to say which broadcast a clip
- *  of a stream still going is from. Not an uploaded video, which has none. */
+ *  of a stream still going is from, as Kick may. Not an uploaded video, which has none. */
 export function chatMayCome(vod: Vod): boolean {
-  const from = vod.platform === "youtube" ? vod.started_at : isTwitchClip(vod) ? vod.published : null;
+  const isClip = isTwitchClip(vod) || isKickClip(vod);
+  const from = vod.platform === "youtube" ? vod.started_at : isClip ? vod.published : null;
   const after = from ? vod.added_at - Date.parse(from) / 1000 : -1;
   return after >= 0 && after < 2 * 24 * 60 * 60;
 }

@@ -12,7 +12,7 @@ Try it in your browser first: the demo at [vodscribe.com](https://vodscribe.com)
 
 ## What works
 
-- Plays Kick, Twitch and YouTube VODs. Links from over a thousand other sites work too, and so do video and audio files on your computer.
+- Plays Kick, Twitch and YouTube VODs, and Kick and Twitch clips. Links from over a thousand other sites work too, and so do video and audio files on your computer.
 - Transcribes on your computer. It knows English and 24 other European languages, with NVIDIA's Parakeet speech model.
 - Searches everything said and typed. One search covers the transcripts and chat replays of every VOD in your library.
 - Shows the chat replay. Kick, Twitch and YouTube livestreams get their chat beside the transcript, and a timeline of how busy it was.

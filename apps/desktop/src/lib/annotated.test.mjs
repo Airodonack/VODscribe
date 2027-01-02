@@ -271,6 +271,17 @@ test("a Kick VOD's channel is the login in its address", () => {
   });
 });
 
+/** annotated.ts `channelAccount` ("or a clip's: /clips/… or ?clip=…"). */
+test("a Kick clip's channel is the login in its address, in either form", () => {
+  for (const url of [
+    "https://kick.com/Ada_Plays/clips/clip_01J8",
+    "https://www.kick.com/ada_plays?clip=clip_01J8",
+    "https://kick.com/ada_plays/?sort=date&clip=clip_01J8",
+  ])
+    assert.deepEqual(channelAccount(vod("kick", "Ada", url)), { platform: "kick", login: "ada_plays" }, url);
+  assert.equal(channelAccount(vod("kick", "Ada", "https://kick.com/ada#?clip=clip_01J8")), undefined);
+});
+
 /** annotated.ts `channelAccount` ("None for a file, or when nothing says"). */
 test("a Kick address without the channel, or a file, has no account", () => {
   assert.equal(channelAccount(vod("kick", "Ada", "https://kick.com/video/0b7f")), undefined);

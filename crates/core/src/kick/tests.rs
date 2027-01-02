@@ -1,10 +1,11 @@
 //! The specs of `kick.rs`: its parsers of Kick's links and answers (a
 //! parser, so the function is the spec), what's refused before Kick is
-//! asked, and `resolve`, `variants` and `chat_origin` against Kick's API as
-//! the kit's network answers it (`KickVod`).
+//! asked, and `resolve`, `clip`, `variants`, `chat_origin` and
+//! `clip_chat_origin` against Kick's API as the kit's network answers it
+//! (`KickVod`, `KickClip`).
 
 use super::*;
-use crate::testkit::sites::KickVod;
+use crate::testkit::sites::{KickClip, KickVod};
 use crate::testkit::{Net, Reply, eventually};
 
 /// When the VODs here started, in Unix seconds: 2026-09-28T21:30:00Z.
@@ -53,8 +54,8 @@ fn a_link_that_is_not_a_kick_vods_is_not_looked_up() {
 /// title, its series as the channel, its slug as the channel's login and
 /// no page, its length, its link, and its poster (kick.rs `resolve`: "Resolves a
 /// Kick VOD to its metadata and a (short-lived, signed) HLS manifest URL";
-/// pipeline.rs `channel_by_api`: "Kick (`kick::resolve`): the login, its slug, and no
-/// page").
+/// pipeline.rs `channel_by_api`: "Kick (`kick::resolve`, `kick::clip`): the login,
+/// its slug, and no page").
 #[test]
 fn a_kick_vods_details_are_as_kick_gives_them() {
     let json = json!({
@@ -276,4 +277,279 @@ fn finds_when_a_vod_starts() {
                     #EXTINF:10.000,\n0.ts\n#EXT-X-PROGRAM-DATE-TIME:2026-09-28T20:15:47.046Z\n";
     assert_eq!(first_program_date(playlist), Some(1790626537.046));
     assert_eq!(first_program_date("#EXTM3U\n"), None);
+}
+
+// Clips.
+
+/// Clip `n` of these tests', 30 s long, on channel `8_000_000 + n`, made
+/// 100 s after `STARTED`.
+fn a_kick_clip(n: u64) -> KickClip {
+    KickClip::new(&format!("clip_01KITTESTS{n:04}"), 8_000_000 + n, 30.0, STARTED + 100.0)
+}
+
+/// The id in clip `clip`'s link.
+fn clip_id(clip: &KickClip) -> String {
+    parse_clip_url(&clip.url()).unwrap().1
+}
+
+/// Both forms of a clip's link give its channel's slug and its id, with
+/// "www." or not, whatever else the address has, and nothing else is one
+/// (kick.rs `parse_clip_url`: "Returns (channel slug, clip id) for a clip's
+/// link").
+#[test]
+fn a_kick_clips_link_gives_its_channel_and_id() {
+    let id = "clip_01J8RGZRKHXHXXKJEHGRM932A5";
+    let want = Some(("barky".to_string(), id.to_string()));
+    for link in [
+        format!("https://kick.com/barky/clips/{id}"),
+        format!("https://www.kick.com/barky/clips/{id}"),
+        format!("http://kick.com/barky/clips/{id}/"),
+        format!("kick.com/barky/clips/{id}?sort=view&range=all#top"),
+        format!("https://kick.com/barky?clip={id}"),
+        format!("https://www.kick.com/barky/?a=b&clip={id}&c=d#x"),
+        format!("https://kick.com/barky/clips?sort=date&clip={id}"),
+    ] {
+        assert_eq!(parse_clip_url(&link), want, "{link}");
+        assert_eq!(parse_vod_url(&link), None, "{link}");
+    }
+    let vod = "01a0b0d6-75c0-75a7-8050-a72ab4dc9e0f";
+    for link in [
+        "https://kick.com/barky".to_string(),
+        "https://kick.com/barky/clips".to_string(),
+        "https://kick.com/barky?clip=".to_string(),
+        "https://kick.com/barky?clip=01J8RGZRKH".to_string(),
+        format!("https://kick.com/barky#?clip={id}"),
+        format!("https://kick.com/barky?eclip={id}"),
+        format!("https://kick.com/barky/videos/{vod}"),
+        format!("https://kick.com/barky/videos/{vod}?clip={id}"),
+        format!("https://kick.com/barky/clips/{id}/more"),
+        format!("https://kick.com/barky/clips/{id}%2F..%2Fx"),
+        format!("https://notkick.com/barky/clips/{id}"),
+        format!("https://kick.com.example/barky/clips/{id}"),
+    ] {
+        assert_eq!(parse_clip_url(&link), None, "{link}");
+    }
+}
+
+/// A clip is told from a VOD by its id (kick.rs `is_clip`: "Whether
+/// `platform_id` (a Kick item's id in the library) is a clip's rather than a
+/// VOD's").
+#[test]
+fn a_kick_clip_is_told_from_a_vod_by_its_id() {
+    assert!(is_clip("clip_01J8RGZRKHXHXXKJEHGRM932A5"));
+    assert!(!is_clip("01a0b0d6-75c0-75a7-8050-a72ab4dc9e0f") && !is_clip(""));
+}
+
+/// A clip's details are as Kick gives them: its own title, length and
+/// picture, its channel and not who made it, the day it was made, no start,
+/// and its own page (kick.rs `clip`: "The details of the clip at `url`, and
+/// where its video is for now").
+#[test]
+fn a_kick_clips_details_are_as_kick_gives_them() {
+    let net = Net::new();
+    let clip_ = a_kick_clip(1);
+    net.kick_clip(&clip_);
+    let id = clip_id(&clip_);
+    let (info, video) = clip(&format!("https://www.kick.com/barky?clip={id}")).unwrap();
+    assert_eq!((info.platform.as_str(), info.platform_id.as_str()), ("kick", id.as_str()));
+    assert_eq!((info.title.as_str(), info.channel.as_deref()), ("A clip", Some("Barky")));
+    assert_eq!((info.channel_login.as_deref(), info.channel_url), (Some("barky"), None));
+    assert_eq!((info.duration, info.url), (Some(30.0), clip_.url()));
+    assert_eq!(info.thumbnail, Some(clip_.picture()));
+    assert_eq!((info.published.as_deref(), info.started_at), (Some("2026-09-28"), None));
+    assert_eq!(video, clip_.playlist());
+}
+
+/// A clip's video is at whichever of the addresses Kick gives, a playlist
+/// first; with none there's nothing to play, which is for subscribers only if
+/// Kick says it is (kick.rs `clip_video`: "a playlist, if any of the addresses
+/// it can have is one").
+#[test]
+fn a_kick_clips_video_is_where_kick_says() {
+    let of = |clip: &KickClip| parse_clip(&clip.data(), "barky", "clip_x").map(|(_, video)| video);
+    let whole = "https://clips.kick.com/test/clip.mp4";
+    let signed = "https://clips.kick.com/test/a.m3u8?sig=x";
+    assert_eq!(of(&a_kick_clip(2).saying("playback_url", json!(signed))).unwrap(), signed);
+    assert_eq!(of(&a_kick_clip(2).saying("clip_url", json!(whole))).unwrap(), a_kick_clip(2).playlist());
+    let only = a_kick_clip(2).saying("clip_url", json!(whole)).without("video_url");
+    assert_eq!(of(&only).unwrap(), whole);
+    let none = a_kick_clip(2).saying("clip_url", json!("")).saying("video_url", json!("http://clips.kick.com/a.m3u8"));
+    assert_eq!(format!("{:#}", of(&none).unwrap_err()), "Kick didn't offer a way to play this clip.");
+    let subscribers = none.saying("status", json!("sub_only"));
+    assert_eq!(
+        format!("{:#}", of(&subscribers).unwrap_err()),
+        "That clip is only for subscribers, so VODscribe can't get it."
+    );
+}
+
+/// A clip that's gone, and one Kick fails to answer for, say so as a VOD
+/// does; an answer that isn't a clip's is asked again (kick.rs `clip_answer`:
+/// "the errors are `playback`'s").
+#[test]
+fn a_kick_clip_kick_does_not_have_or_does_not_answer_for_says_so() {
+    let net = Net::new();
+    let said = |n: u64, status: u16, body: Value| {
+        let asked = a_kick_clip(n);
+        let url = format!("https://web.kick.com/api/v1/clips/{}", clip_id(&asked));
+        net.replies(&url, move |_| Some(Reply { status, ..Reply::json(&body) }));
+        let e = clip(&asked.url()).unwrap_err();
+        (format!("{e:#}"), e.chain().any(|c| c.is::<Transient>()))
+    };
+    let gone = json!({ "data": { "details": "Resource not found", "type": "NOT_FOUND" } });
+    assert_eq!(said(3, 404, gone), ("Kick says this clip doesn't exist. It may have been deleted.".into(), false));
+    let down = json!({ "data": { "type": "unavailable" } });
+    assert_eq!(
+        said(4, 503, down),
+        ("Kick isn't responding right now (503 unavailable). Try again later.".into(), true)
+    );
+    assert_eq!(
+        said(5, 200, json!({ "message": "oops" })),
+        ("Kick's answer couldn't be read. Try again later.".into(), true)
+    );
+}
+
+/// A clip plays from its own video: a playlist of it alone as it is, one of
+/// qualities from those, and a file from that (kick.rs `variants`: "A clip
+/// with no levels to choose from has one, its video as it is, of no height").
+#[test]
+fn a_kick_clip_plays_from_its_own_video() {
+    let net = Net::new();
+    let listed =
+        |clip: &KickClip| variants(&clip.url()).unwrap().into_iter().map(|v| (v.height, v.url)).collect::<Vec<_>>();
+    let alone = a_kick_clip(6);
+    net.kick_clip(&alone);
+    assert_eq!(listed(&alone), [(0, alone.playlist())]);
+
+    let qualities = a_kick_clip(7);
+    let master = "#EXTM3U\n#EXT-X-STREAM-INF:RESOLUTION=1280x720\nhttps://clips.kick.com/test/7/720.m3u8\n";
+    net.serves(&qualities.playlist(), master).kick_clip(&qualities);
+    assert_eq!(listed(&qualities), [(720, "https://clips.kick.com/test/7/720.m3u8".to_string())]);
+
+    let whole = "https://clips.kick.com/test/8/clip.mp4";
+    let file = a_kick_clip(8).saying("clip_url", json!(whole)).without("video_url");
+    net.kick_clip(&file);
+    assert_eq!(listed(&file), [(0, whole.to_string())]);
+
+    let page = a_kick_clip(9);
+    net.serves(&page.playlist(), "<!DOCTYPE html>").kick_clip(&page);
+    assert_eq!(format!("{:#}", variants(&page.url()).unwrap_err()), "Kick didn't offer a way to play this clip.");
+}
+
+/// A clip's chat is its channel's from the time its playlist gives, or from
+/// its place in its stream's VOD (kick.rs `clip_chat_origin`: "the start is
+/// the time its playlist gives its first segment; failing that, its place in
+/// the stream's VOD").
+#[test]
+fn a_kick_clips_chat_is_its_channels_from_when_it_was() {
+    let net = Net::new();
+    let dated = a_kick_clip(30).dated(STARTED + 40.25);
+    net.kick_clip(&dated);
+    let origin = clip_chat_origin(&clip_id(&dated)).unwrap();
+    assert_eq!(origin, Some(ChatOrigin { channel: 8_000_030, start: STARTED + 40.25, duration: Some(30.0) }));
+
+    let vod = a_kick_vod(31).started(STARTED);
+    let placed = a_kick_clip(31).without("channel").from_vod(&vod, 40.0);
+    net.kick_vod(&vod).kick_clip(&placed);
+    let origin = clip_chat_origin(&clip_id(&placed)).unwrap();
+    assert_eq!(origin, Some(ChatOrigin { channel: 8_000_031, start: STARTED + 40.0, duration: Some(30.0) }));
+}
+
+/// A clip Kick doesn't say the place of, or says one that can't be right, has
+/// no chat, and that's no error: when it was made is never taken for when it
+/// was (kick.rs `clip_chat_origin`: "chat at a wrong time is worse than
+/// none"; `ClipFrom::made`: "a bound on when it starts, never its start").
+#[test]
+fn a_kick_clip_of_no_known_place_has_no_chat() {
+    let net = Net::new();
+    let vod = a_kick_vod(40).started(STARTED);
+    net.kick_vod(&vod);
+    let gone = a_kick_vod(41);
+    playback_answers(&net, 41, 404, json!({}));
+    for (what, clip) in [
+        ("neither told", a_kick_clip(50)),
+        ("a time of the file's own, as it was made", a_kick_clip(51).dated(STARTED + 100.0)),
+        ("a time long before", a_kick_clip(52).dated(0.0)),
+        ("no day it was made, to check the time by", a_kick_clip(53).dated(STARTED).without("created_at")),
+        ("no channel", a_kick_clip(54).dated(STARTED).without("channel")),
+        ("a VOD, and not where in it", a_kick_clip(55).from_vod(&vod, 0.0).without("vod_starts_at")),
+        ("a place past the VOD's end", a_kick_clip(56).from_vod(&vod, 40_000.0)),
+        ("a place after it was made", a_kick_clip(57).from_vod(&vod, 90.0)),
+        ("a VOD that's gone", a_kick_clip(58).from_vod(&gone, 40.0)),
+        ("a VOD's id that isn't one", a_kick_clip(59).from_vod(&vod, 40.0).saying("vod", json!({ "id": "../x" }))),
+    ] {
+        net.kick_clip(&clip);
+        assert_eq!(clip_chat_origin(&clip_id(&clip)).expect(what), None, "{what}");
+    }
+}
+
+/// A clip's playlist or VOD that can't be had for a moment is asked again,
+/// not taken for one that doesn't say; refused for good, it is (kick.rs
+/// `clip_chat_origin`: "Errors as `chat_origin`").
+#[test]
+fn a_kick_clips_place_that_cannot_be_had_for_a_moment_is_asked_again() {
+    let net = Net::new();
+    let transient = |clip: &KickClip| {
+        let e = clip_chat_origin(&clip_id(clip)).unwrap_err();
+        assert!(e.chain().any(|c| c.is::<Transient>()), "not asked again: {e:#}");
+        format!("{e:#}")
+    };
+    let away = a_kick_clip(70).dated(STARTED);
+    net.answers(&away.playlist(), 503).kick_clip(&away);
+    assert_eq!(transient(&away), "Kick didn't say when this clip started.");
+    let vod = a_kick_vod(71);
+    playback_answers(&net, 71, 503, json!({}));
+    let clip = a_kick_clip(71).from_vod(&vod, 40.0);
+    net.kick_clip(&clip);
+    assert_eq!(transient(&clip), "Kick isn't responding right now (503). Try again later.");
+    let refused = a_kick_clip(72).dated(STARTED);
+    net.answers(&refused.playlist(), 403).kick_clip(&refused);
+    assert_eq!(clip_chat_origin(&clip_id(&refused)).unwrap(), None);
+}
+
+/// A playlist whose first time is of a later segment started that much
+/// earlier (kick.rs `first_program_date`: "the first time it gives, less the
+/// segments before the one that's of").
+#[test]
+fn a_time_of_a_later_segment_is_taken_back_to_the_first() {
+    let playlist = "#EXTM3U\n#EXTINF:4.000,\n0.ts\n#EXTINF:2.5,\n1.ts\n\
+                    #EXT-X-PROGRAM-DATE-TIME:2026-09-28T20:15:37.000Z\n#EXTINF:4.000,\n2.ts\n";
+    assert_eq!(first_program_date(playlist), Some(1790626537.0 - 6.5));
+    // Some say a segment's length first, and then its time.
+    let length_first = "#EXTM3U\n#EXTINF:4.000,\n#EXT-X-PROGRAM-DATE-TIME:2026-09-28T20:15:37.000Z\n0.ts\n";
+    assert_eq!(first_program_date(length_first), Some(1790626537.0));
+}
+
+/// Asks Kick for real about a clip that may be looked up, and says what
+/// decides its chat: `CLIP=<its link> cargo test -p vodscribe-core -- --ignored --nocapture kick_clip_live`.
+#[test]
+#[ignore = "network"]
+fn kick_clip_live() {
+    let _for_real = crate::testkit::net::for_real();
+    let link = std::env::var("CLIP").expect("CLIP: a Kick clip's link");
+    let (_, id) = parse_clip_url(&link).expect("not a Kick clip's link");
+    let answer = clip_answer(&id).unwrap();
+    for at in ["/created_at", "/started_at", "/livestream_id", "/vod", "/vod_starts_at", "/channel/id", "/status"] {
+        eprintln!("{at}: {}", answer.pointer(at).map_or("none".into(), Value::to_string));
+    }
+    let (info, video) = clip(&link).unwrap();
+    eprintln!("{info:?}");
+    let never = std::sync::atomic::AtomicBool::new(false);
+    if is_playlist(&video) {
+        let playlist = crate::net::get_bytes(&video, API_MAX_BYTES, &never).unwrap();
+        let playlist = String::from_utf8_lossy(&playlist).into_owned();
+        eprintln!("its playlist:\n{}", playlist.lines().take(12).collect::<Vec<_>>().join("\n"));
+    }
+    // The page's <video> plays it only if this names its origin, or any.
+    let played = variants(&link).unwrap().remove(0).url;
+    let resp = crate::net::agent().get(&played).header("Origin", "tauri://localhost").call().unwrap();
+    eprintln!("played from {played}\nallows: {:?}", resp.headers().get("access-control-allow-origin"));
+    eprintln!("chat from: {:?}", clip_chat_origin(&id).unwrap());
+    let mut store = crate::chat::MemoryChat::default();
+    let found = crate::chat::fetch(&info, None, std::path::Path::new("/nowhere"), &mut store, &never, |_| {}).unwrap();
+    eprintln!("chat: {found}, {} messages", store.messages.len());
+    for m in store.messages.iter().take(5) {
+        eprintln!("  {:.1} s  {}: {}", m.time, m.author, m.text());
+    }
+    let length = info.duration.unwrap();
+    assert!(store.messages.iter().all(|m| (0.0..=length).contains(&m.time)), "at the clip's own times");
 }

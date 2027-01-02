@@ -691,7 +691,7 @@ function fileSource(video: HTMLMediaElement, src: string): Source {
   return { again: () => video.load() };
 }
 
-/** Where Kick says VOD `vod`'s stream is, for now: the address doesn't last. */
+/** Where Kick says VOD or clip `vod`'s stream is, for now: the address doesn't last. */
 async function kickStream(vod: Vod): Promise<string> {
   const variants = await api.kickStream(vod.url);
   // 720p is plenty for a preview pane and keeps bandwidth down.
@@ -700,7 +700,7 @@ async function kickStream(vod: Vod): Promise<string> {
   return pick.url;
 }
 
-/** Kick has no VOD embed, so play its HLS stream in a plain <video>. */
+/** Kick has no VOD embed, so play its HLS stream in a plain <video>, and a clip's. */
 async function kick(
   el: HTMLElement,
   vod: Vod,
@@ -716,7 +716,8 @@ async function kick(
     time,
     play,
     (video, failed) => {
-      if (!Hls.isSupported()) return fileSource(video, stream);
+      // A clip's can be one file, which the <video> loads by itself.
+      if (!Hls.isSupported() || /\.mp4$/i.test(new URL(stream).pathname)) return fileSource(video, stream);
       const hls = new Hls({ startPosition: time });
       // What it gives up on (after some tries of its own) it says here
       // alone, and then loads nothing till it's asked to.

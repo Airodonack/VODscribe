@@ -8,6 +8,7 @@ Clips now resize by dragging their edges, whole VODs and edits drag out of the l
 
 - Sound-only VODs play in VODscribe's player. A podcast from a site without its own player plays as it comes in, and in the same player once kept.
 - Other sites' videos start sooner. What the site said when you added the VOD is used again, or it's asked while you read the note about downloading.
+- Kick clips play and transcribe. Add one by its link, to watch, clip and transcribe as you do a VOD.
 - Twitch's muted parts are marked. The timeline draws slanted lines over them, as what's downloaded once they're muted is silent there.
 - The timeline's thumbnail follows slow pointers. Zoomed in, it shows the exact frame under one that moves slowly, not only once it rests.
 - Clips resize by their edges. Drag an edge of a clip's pill, or of a clip in an edit's timeline, without opening it.

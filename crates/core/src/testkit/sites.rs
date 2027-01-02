@@ -8,7 +8,8 @@
 //!   (`Net::twitch_clip`), and what it muted of a VOD (`Net::twitch_muted`).
 //! - Kick's API: a VOD's playback answer, the playlists it names, its
 //!   channel's list of VODs, and that channel's chat history, paged back as
-//!   Kick pages it (`KickVod`, `Net::kick_vod`).
+//!   Kick pages it (`KickVod`, `Net::kick_vod`); and a clip, with or without
+//!   what places it in its stream (`KickClip`, `Net::kick_clip`).
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -278,6 +279,92 @@ impl KickVod {
     }
 }
 
+/// A Kick clip as Kick's API serves it (`Net::kick_clip`): its answer, in the
+/// shape yt-dlp reads, and the playlist of its video. What places it in its
+/// stream is there only if a test says so (`dated`, `from_vod`), as it isn't
+/// known what Kick says since December 2026. Its chat is in its channel's
+/// history, which a `KickVod` of that channel serves.
+#[derive(Clone)]
+pub struct KickClip {
+    id: String,
+    playlist_at: Option<f64>,
+    data: Value,
+}
+
+impl KickClip {
+    /// Clip `id` (`clip_…`), `duration` seconds long, of the channel numbered
+    /// `channel`, made at `made` (Unix seconds).
+    pub fn new(id: &str, channel: u64, duration: f64, made: f64) -> Self {
+        let mut clip = KickClip { id: id.into(), playlist_at: None, data: Value::Null };
+        clip.data = json!({
+            "id": id,
+            "title": "A clip",
+            "channel": { "id": channel, "username": "Barky", "slug": "barky" },
+            "creator": { "id": 77, "username": "Ada", "slug": "ada" },
+            "category": { "name": "Just Chatting" },
+            "livestream_id": "129336888",
+            "duration": duration,
+            "created_at": crate::db::utc_time(made),
+            "is_mature": false,
+            "thumbnail_url": clip.picture(),
+            "clip_url": clip.playlist(),
+            "video_url": clip.playlist(),
+        });
+        clip
+    }
+
+    /// Its link, as its page is: on the channel `barky`.
+    pub fn url(&self) -> String {
+        format!("https://kick.com/barky/clips/{}", self.id)
+    }
+
+    /// Its playlist's link, as its answer gives it.
+    pub fn playlist(&self) -> String {
+        format!("https://clips.kick.com/test/{}/playlist.m3u8", self.id)
+    }
+
+    /// Its picture's link, as its answer gives it.
+    pub fn picture(&self) -> String {
+        format!("https://clips.kick.com/test/{}/thumbnail.webp", self.id)
+    }
+
+    /// Its playlist says its first segment was at `at` (Unix seconds).
+    pub fn dated(mut self, at: f64) -> Self {
+        self.playlist_at = Some(at);
+        self
+    }
+
+    /// Its answer says it's of `vod`, from `at` seconds in, as Kick's did
+    /// before December 2026.
+    pub fn from_vod(self, vod: &KickVod, at: f64) -> Self {
+        self.saying("vod", json!({ "id": vod.id })).saying("vod_starts_at", json!(at))
+    }
+
+    /// Its answer's `field` is `value`.
+    pub fn saying(mut self, field: &str, value: Value) -> Self {
+        self.data[field] = value;
+        self
+    }
+
+    /// What its answer says of it.
+    pub fn data(&self) -> Value {
+        self.data.clone()
+    }
+
+    /// Its answer has no `field`.
+    pub fn without(mut self, field: &str) -> Self {
+        self.data.as_object_mut().unwrap().remove(field);
+        self
+    }
+}
+
+/// The line a playlist says its next segment was at `at` with (Unix seconds).
+fn program_date(at: f64) -> String {
+    let millis = ((at - at.floor()) * 1e3).round() as i64;
+    let whole = crate::db::utc_time(at.floor()).replace('Z', &format!(".{millis:03}Z"));
+    format!("#EXT-X-PROGRAM-DATE-TIME:{whole}\n")
+}
+
 /// A message as Kick's chat history gives it: sent at `at` (Unix seconds,
 /// of which Kick says the whole ones) by `sender`, in Kick's green.
 pub fn kick_message(at: f64, sender: &str, content: &str) -> Value {
@@ -364,11 +451,7 @@ impl Net {
             vod.playlist("360p30")
         );
         self.serves(&vod.master(), master);
-        let date = vod.started.map_or(String::new(), |at| {
-            let millis = ((at - at.floor()) * 1e3).round() as i64;
-            let whole = crate::db::utc_time(at.floor()).replace('Z', &format!(".{millis:03}Z"));
-            format!("#EXT-X-PROGRAM-DATE-TIME:{whole}\n")
-        });
+        let date = vod.started.map_or(String::new(), program_date);
         for quality in ["1080p60", "360p30"] {
             self.serves(&vod.playlist(quality), format!("#EXTM3U\n{date}#EXTINF:10.000,\n0.ts\n"));
         }
@@ -378,5 +461,13 @@ impl Net {
             let cursor = request.url.split_once("cursor=")?.1.split('&').next()?.parse().ok()?;
             Some(vod.page(asked.fetch_add(1, Ordering::Relaxed), cursor))
         })
+    }
+
+    /// Kick's API serves `clip` (`KickClip`): its answer and its playlist.
+    pub fn kick_clip(&self, clip: &KickClip) -> &Self {
+        let answer = json!({ "message": "success", "data": clip.data });
+        self.serves(&format!("https://web.kick.com/api/v1/clips/{}", clip.id), answer.to_string());
+        let date = clip.playlist_at.map_or(String::new(), program_date);
+        self.serves(&clip.playlist(), format!("#EXTM3U\n{date}#EXTINF:10.000,\n0.ts\n"))
     }
 }
