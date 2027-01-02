@@ -192,8 +192,11 @@ Object.assign(globalThis, {
   location: { origin: "tauri://localhost", hostname: "localhost", href: "tauri://localhost/" },
   fake: {
     Hls,
-    /** @param {string} cmd */
-    async invoke(cmd) {
+    /** The VODs Twitch was asked what it has muted of. @type {number[]} */
+    mutesAsked: [],
+    /** @param {string} cmd @param {any} [args] */
+    async invoke(cmd, args) {
+      if (cmd === "muted_asked") this.mutesAsked.push(args.vodId);
       if (cmd === "kick_stream") {
         if (kick.refuses) throw kick.refuses;
         if (kick.file) return [{ name: "source", height: 0, url: kick.file }];
@@ -542,6 +545,26 @@ async function twitch(time, play, create) {
   };
   return { made, told, says, autoplay: new URL(frame.src).searchParams.get("autoplay") };
 }
+
+test("Twitch is asked what it has muted of a VOD as its player opens, and of nothing else", async () => {
+  const { mutesAsked } = /** @type {any} */ (globalThis).fake;
+  /** What was asked as this one opened. @param {string} platform @param {string} id */
+  const asked = async (platform, id) => {
+    mutesAsked.length = 0;
+    const { made } = open(platform, id, 0, true);
+    await settle();
+    const ids = [...mutesAsked];
+    void made.then((player) => player.destroy());
+    return ids;
+  };
+  const clip = "SlugOfAClip";
+  const ids = [await asked("youtube", "noa29qsTc4g"), await asked("kick", "abc"), await asked("twitch", clip)];
+  const { made, says } = await twitch(0, true, createPlayer);
+  ids.push([...mutesAsked]);
+  says("Playing", 0);
+  (await made).destroy();
+  assert.deepEqual(ids, [[], [], [], [1]]);
+});
 
 test("Twitch on a Mac is opened paused, and played once it says where it is", async () => {
   const { made, told, says, autoplay } = await twitch(0, true, createOnMac);

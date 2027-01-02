@@ -120,6 +120,8 @@ struct AppState {
     adding: Mutex<std::collections::HashMap<u64, std::sync::Arc<std::sync::atomic::AtomicBool>>>,
     /// VODs whose details are being refreshed (`vods::refresh_details`), one at a time each.
     refreshing: Mutex<std::collections::HashSet<i64>>,
+    /// VODs Twitch was asked about as they played (`muted::muted_asked`), since the app started.
+    mutes_asked: Mutex<std::collections::HashSet<i64>>,
     /// The work that couldn't start with the app (`start_queues`), in the
     /// page's words, for it to say (`not_started`).
     not_started: Mutex<Vec<&'static str>>,
@@ -484,6 +486,7 @@ fn manage_library(app: &AppHandle, paths: Paths, db: Db) -> anyhow::Result<std::
         embed: embed::Embed::default(),
         adding: Mutex::default(),
         refreshing: Mutex::default(),
+        mutes_asked: Mutex::default(),
         not_started: Mutex::default(),
     });
     Ok(chat_rx)
@@ -772,6 +775,7 @@ fn commands() -> impl Fn(tauri::ipc::Invoke<Rt>) -> bool + Send + Sync + 'static
         annotations::streamer_index,
         vods::cancel_add,
         vods::refresh_details,
+        muted::muted_asked,
         vods::list_vods,
         vods::add_files,
         vods::media_extensions,

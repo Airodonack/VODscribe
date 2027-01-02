@@ -50,6 +50,31 @@ fn refresh_details_asks_again_and_a_failure_keeps_what_was_known() {
     assert_eq!(app.db().vod(other.id).unwrap().unwrap().muted, [(0.0, 180.0)]);
 }
 
+/// Played in Twitch's player, a VOD added before Twitch muted it is asked
+/// about, once each time the app is open; a failure to ask isn't that once
+/// (muted.rs `muted_asked`).
+#[test]
+fn playing_it_asks_once_while_the_app_is_open() {
+    let app = TestApp::new();
+    let vod = app.add_site_vod("twitch", "3100000015", "Day 3", 600.0);
+    let muted = || app.db().vod(vod.id).unwrap().unwrap().muted;
+    let plays = || {
+        app.invoke("muted_asked", json!({ "vodId": vod.id })).unwrap();
+        app.threads_done();
+    };
+    // Nothing answers yet: 404.
+    plays();
+    assert_eq!(muted(), []);
+    app.net.twitch_muted("3100000015", &[(180, 180)]);
+    plays();
+    assert_eq!(muted(), [(180.0, 360.0)]);
+    assert_eq!(told(&app, vod.id), Some(json!([[180.0, 360.0]])));
+    // Asked again, this would come back.
+    app.db().set_muted(vod.id, &[]).unwrap();
+    plays();
+    assert_eq!(muted(), []);
+}
+
 /// Its video downloaded, for a clip or an edit, asks too: what came is
 /// silent where Twitch muted it (muted.rs: "again as its video or sound is
 /// downloaded").

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-muted-asked"
+description = "Enables the muted_asked command without any pre-configured scope."
+commands.allow = ["muted_asked"]
+
+[[permission]]
+identifier = "deny-muted-asked"
+description = "Denies the muted_asked command without any pre-configured scope."
+commands.deny = ["muted_asked"]

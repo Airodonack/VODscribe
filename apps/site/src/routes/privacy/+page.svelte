@@ -49,8 +49,8 @@
       <strong>Get the VODs you add.</strong> It downloads their details and audio from Kick, Twitch or YouTube, or from the
       site the link is on, the way your browser would. From other sites it downloads the video too, and keeps it on your computer
       to play there, until you delete it or the VOD. When you ask, it downloads a VOD's video, or the parts of it you clip
-      or edit, from the same place. For a Twitch VOD it also asks Twitch (gql.twitch.tv) which parts are muted. It only follows
-      links to the internet, never ones to your computer or your local network.
+      or edit, from the same place. For a Twitch VOD it also asks Twitch (gql.twitch.tv) which parts are muted, and again
+      as you play it. It only follows links to the internet, never ones to your computer or your local network.
     </li>
     <li>
       <strong>Get their chat.</strong> For Kick and Twitch VODs it reads the chat replay from those sites, as their own pages

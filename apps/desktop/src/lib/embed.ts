@@ -418,6 +418,8 @@ async function twitch(
   onerror?: (message: string | null) => void,
 ): Promise<EmbeddedPlayer> {
   if (isTwitchClip(vod)) return twitchClip(el, vod, time, play, onerror);
+  // Twitch hears of the VOD from here on, so it's asked what it has muted of it too.
+  void api.mutedAsked(vod.id).catch(() => {});
   const ours = await bridgeable(vod);
   // On a Mac it's opened paused, and played once it has loaded: played
   // sooner, it freezes the window (heldPlay.ts).

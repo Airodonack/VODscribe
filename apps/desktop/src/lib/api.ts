@@ -941,6 +941,9 @@ export const api = {
   /** A site's VOD's "Refresh details": what its site names of its channel now, and its VODscription asked for
    *  again (vods.rs `refresh_details`); the VOD then, or null when one for it is under way already. */
   refreshDetails: (vodId: number) => invoke<Vod | null>("refresh_details", { vodId }),
+  /** A Twitch VOD opens in Twitch's player: Twitch is asked what it has muted of it, once each time the app is open
+   *  (muted.rs `muted_asked`). A "vod" event tells if that's news. */
+  mutedAsked: (vodId: number) => invoke<void>("muted_asked", { vodId }),
   /** Edit `id`'s own marks, each where its moment plays on the edit's timeline. */
   editMarks: (id: number) => invoke<Mark[]>("edit_marks", { id }),
   /** The chapters and highlights of its VODs removed from edit `id`, where they'd show on its timeline. */
