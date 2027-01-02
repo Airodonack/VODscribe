@@ -331,6 +331,83 @@ fn a_file_that_cant_be_opened_just_now_says_why() {
     }
 }
 
+/// An ffmpeg that can't open a file, and says of it what it says on every
+/// system of one it may not read, and on Windows of one that's in use too.
+fn denied(pc: &Computer) -> crate::testkit::tools::Fake {
+    crate::testkit::tools::fake(pc.dir.join("denied/ffmpeg"), |run| {
+        run.err("Error opening input files: Permission denied\n");
+        1
+    })
+}
+
+/// A file its permissions don't let VODscribe open, or in a folder they don't
+/// let it into, is said to be so, with what to do (core local.rs, `refused`),
+/// and added once they do.
+#[cfg(unix)]
+#[test]
+fn a_file_without_permission_says_to_check_its_permissions() {
+    use std::os::unix::fs::PermissionsExt;
+    let pc = Computer::new("local-denied");
+    let video = pc.file("clip.mp4", &Media::video(2.0));
+    let allow = |path: &Path, mode| fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    allow(&video, 0o000);
+    if fs::File::open(&video).is_ok() {
+        allow(&video, 0o644);
+        return; // Root may open anything.
+    }
+    let ffmpeg = denied(&pc);
+    let told = refusal(probe(ffmpeg.path(), &video, &AtomicBool::new(false)));
+    assert_eq!(told, "VODscribe isn't allowed to open clip.mp4. Check the file's permissions, then add it again.");
+    let told = why_nothing(ffmpeg.path(), &video).unwrap();
+    assert!(told.ends_with("clip.mp4. Check the file's permissions, then play it again."), "the player's: {told}");
+    allow(&video, 0o644);
+    allow(&pc.dir, 0o000);
+    let told = probe(ffmpeg.path(), &video, &AtomicBool::new(false)).map(|_| ()).map_err(|e| format!("{e:#}"));
+    allow(&pc.dir, 0o755);
+    let told = told.expect_err("refused");
+    assert!(told.ends_with("clip.mp4. Check the file's permissions, then add it again."), "its folder's: {told}");
+    assert!(pc.probe(&video).is_ok());
+}
+
+/// A file another program holds for itself, which ffmpeg says of as of one
+/// without permission (core local.rs, `refused`), is added once it's let go.
+#[cfg(windows)]
+#[test]
+fn a_file_another_program_holds_says_to_close_it_there() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let pc = Computer::new("local-held");
+    let video = pc.file("clip.mp4", &Media::video(2.0));
+    let held = fs::OpenOptions::new().read(true).share_mode(0).open(&video).unwrap();
+    let ffmpeg = denied(&pc);
+    let told = refusal(probe(ffmpeg.path(), &video, &AtomicBool::new(false)));
+    assert_eq!(told, "Another program is using clip.mp4. Close it there, then add it again.");
+    drop(held);
+    assert!(pc.probe(&video).is_ok());
+}
+
+/// What each system's refusals are, by its own error numbers (core local.rs,
+/// `refused`): macOS' privacy settings say "Operation not permitted", a
+/// file's permissions "Permission denied". Any other is left in its words.
+#[test]
+fn a_refusal_is_told_by_the_systems_error() {
+    let told = |code| refused("a.mp4", &std::io::Error::from_raw_os_error(code), "add it again");
+    let permissions = "VODscribe isn't allowed to open a.mp4. Check the file's permissions, then add it again.";
+    #[cfg(target_os = "macos")]
+    {
+        let privacy = "macOS isn't letting VODscribe open a.mp4. \
+                       Allow it in System Settings › Privacy & Security, then add it again.";
+        assert_eq!(told(1).as_deref(), Some(privacy));
+    }
+    #[cfg(windows)]
+    for code in [32, 33] {
+        let held = "Another program is using a.mp4. Close it there, then add it again.";
+        assert_eq!(told(code).as_deref(), Some(held), "{code}");
+    }
+    let (access, input) = if cfg!(windows) { (5, 1117) } else { (13, 5) };
+    assert_eq!(told(access).as_deref(), Some(permissions));
+    assert_eq!(told(input), None, "an input/output error");
+}
+
 /// A file whose name came with letters no text has, so that it isn't there by
 /// that name, is said to be misnamed (core local.rs, `misnamed`); one that
 /// really has U+FFFD in its name is added.

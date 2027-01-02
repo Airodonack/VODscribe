@@ -77,15 +77,42 @@ impl std::error::Error for Unreadable {}
 const NOTHING_IN_IT: &[&str] =
     &["Input #0", "Invalid data found", "File ended prematurely", "End of file", "Format not on whitelist"];
 
-/// Why `name`, a file ffmpeg found no picture and no sound in, can't be used,
-/// by what ffmpeg said of it (`details`): it read it and there's none, it's
-/// no media as it is, or it couldn't be read, with why.
-fn nothing_found(name: &str, details: &str) -> String {
+/// Why the system refused to open file `name` (`e`), and what to do about it
+/// before the user does `again` ("add it again"). None for a reason that's
+/// best said in the system's words.
+fn refused(name: &str, e: &std::io::Error, again: &str) -> Option<String> {
+    // Windows' sharing and lock violations. ffmpeg calls them "Permission
+    // denied", as it does a file the user has no right to.
+    if cfg!(windows) && matches!(e.raw_os_error(), Some(32 | 33)) {
+        return Some(format!("Another program is using {name}. Close it there, then {again}."));
+    }
+    if e.kind() != std::io::ErrorKind::PermissionDenied {
+        return None;
+    }
+    // "Operation not permitted": macOS' privacy settings, where a file's own
+    // permissions are "Permission denied".
+    if cfg!(target_os = "macos") && e.raw_os_error() == Some(1) {
+        return Some(format!(
+            "macOS isn't letting VODscribe open {name}. Allow it in System Settings › Privacy & Security, then {again}."
+        ));
+    }
+    Some(format!("VODscribe isn't allowed to open {name}. Check the file's permissions, then {again}."))
+}
+
+/// Why `name`, the file at `path`, which ffmpeg found no picture and no sound
+/// in, can't be used, by what ffmpeg said of it (`details`): it read it and
+/// there's none, it's no media as it is, or it couldn't be read, with why. The
+/// system is asked why it refuses (`refused`, with `again`), as ffmpeg's
+/// words don't tell its reasons apart.
+fn nothing_found(name: &str, path: &Path, details: &str, again: &str) -> String {
     if details.contains("Input #0") {
         return format!("{name} has no picture and no sound.");
     }
     if NOTHING_IN_IT.iter().any(|said| details.contains(said)) {
         return format!("{name} can't be read. It may be damaged, or still being recorded or copied.");
+    }
+    if let Some(why) = std::fs::File::open(path).err().and_then(|e| refused(name, &e, again)) {
+        return why;
     }
     let last = details.trim().lines().last().unwrap_or_default();
     match last.rsplit_once(": ").map_or(last, |(_, why)| why).trim_end_matches('.') {
@@ -94,7 +121,8 @@ fn nothing_found(name: &str, details: &str) -> String {
     }
 }
 
-/// `nothing_found` of `path`, which `media` found no picture and no sound in.
+/// `nothing_found` of `path`, which `media` found no picture and no sound in
+/// as it was to play.
 pub fn why_nothing(ffmpeg: &Path, path: &Path) -> Result<String> {
     let mut cmd = tools::command(ffmpeg);
     tools::ffmpeg_allow(&mut cmd, tools::FFMPEG_AUDIO)
@@ -102,7 +130,7 @@ pub fn why_nothing(ffmpeg: &Path, path: &Path) -> Result<String> {
         .arg(path)
         .stdin(Stdio::null());
     let out = tools::output(&mut cmd).context("run ffmpeg")?;
-    Ok(nothing_found(&tools::shown(path), &String::from_utf8_lossy(&out.stderr)))
+    Ok(nothing_found(&tools::shown(path), path, &String::from_utf8_lossy(&out.stderr), "play it again"))
 }
 
 /// Network shares and device paths (\\server\share, \\?\UNC\, \\.\): opening
@@ -113,6 +141,9 @@ pub(crate) fn is_remote(path: &Path) -> bool {
     let path = path.to_string_lossy();
     path.strip_prefix(slashes).is_some_and(|rest| rest.starts_with(slashes) || rest.starts_with(r"??\"))
 }
+
+/// What the user is to do again, of a file that couldn't be added (`refused`).
+const ADD_AGAIN: &str = "add it again";
 
 /// How long ffmpeg may read a file being added. It takes a moment, but macOS may
 /// ask the user first, and one kept online only (OneDrive's, iCloud's) is
@@ -146,7 +177,13 @@ pub fn probe(ffmpeg: &Path, path: &Path, cancel: &AtomicBool) -> Result<VodInfo>
         bail!("{} has letters in its name VODscribe can't read. Rename it, then add it again.", tools::shown(path));
     }
     // dunce gives plain C:\ paths on Windows, not \\?\C:\.
-    let path = dunce::canonicalize(path).with_context(|| format!("{} can't be opened.", tools::shown(path)))?;
+    let path = dunce::canonicalize(path).map_err(|e| {
+        let name = tools::shown(path);
+        match refused(&name, &e, ADD_AGAIN) {
+            Some(why) => anyhow::anyhow!(why),
+            None => anyhow::Error::new(e).context(format!("{name} can't be opened.")),
+        }
+    })?;
     if !is_media(&path) {
         return Err(no_media(&path).into());
     }
@@ -167,7 +204,7 @@ pub fn probe(ffmpeg: &Path, path: &Path, cancel: &AtomicBool) -> Result<VodInfo>
     let details = String::from_utf8_lossy(&out.stderr);
     let streams = parse_streams(&details);
     if !streams.audio && !streams.picture {
-        let nothing = nothing_found(&name, &details);
+        let nothing = nothing_found(&name, &path, &details, ADD_AGAIN);
         if NOTHING_IN_IT.iter().any(|said| details.contains(said)) {
             return Err(Unreadable(nothing).into());
         }

@@ -102,7 +102,7 @@ Clips now resize by dragging their edges, whole VODs and edits drag out of the l
   - VODscriptions' impossible start times are ignored. A file that said a VOD started on February 30, or at 25:00, gave it a start on another day.
   - Quitting leaves no empty files. On a Mac, a clip dropped in a folder and still being made left one if you quit.
   - VODs keep trying for their pictures. One its site refused once, or an older one when you were offline, never got its picture.
-  - Files that won't open say why. One you may not read, or still being recorded or copied, was said to have no picture and no sound.
+  - Files that won't open say why. One another program holds, one you may not read, or one still being recorded or copied was said to have no picture and no sound.
   - Unreadable file names are pointed out. On Linux and Windows, one among the files you dropped kept them all out, with nothing said.
   - Mac zips give only their videos. Dragged out of one, the hidden file beside each video was received too, and failed.
   - Setup finishes on Windows. The GPU add-on or the speech model could fail at the very end with "Access is denied".
