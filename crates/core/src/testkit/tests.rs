@@ -1429,7 +1429,7 @@ fn every_host_downloads_come_from_is_among_the_sites() {
 
 /// A connection's write is refused at once on a library whose writes are
 /// stopped (`Db::stop_writes`), rather than waited for (library.rs
-/// `waits_till_stopped`).
+/// `Shared::waits`).
 #[test]
 fn a_write_to_a_library_whose_writes_are_stopped_is_refused_at_once() {
     let library = Library::new();
@@ -1519,6 +1519,18 @@ fn the_fake_addon_is_the_pack_for_its_folder_and_installs_as_one() {
     let mut want = Addon::libraries();
     want.sort();
     assert_eq!(names, want);
+}
+
+/// On a disk that never answers a write waits its whole turn out, counted not
+/// spent, and gives up (`Stalled`: "waits its whole turn out").
+#[test]
+fn a_write_gives_up_on_a_library_stalled_for_good() {
+    let library = Library::new();
+    let stalled = library::Stalled::for_good(&library.paths);
+    let began = std::time::Instant::now();
+    assert!(library.db.add_edit("Best of").is_err());
+    assert!(stalled.gave_up() && stalled.waited() >= crate::db::TURN, "waited {:?}", stalled.waited());
+    assert!(began.elapsed() < Duration::from_secs(30), "the turn was spent: {:?}", began.elapsed());
 }
 
 /// A write that has waited half a minute for a stalled library waits on till

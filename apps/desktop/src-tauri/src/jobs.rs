@@ -395,6 +395,7 @@ impl<J: Clone + Send + 'static> Jobs<J> {
         let watcher = self.watcher.clone();
         // (Not started, the runner goes with its closure, and closes the queue.)
         let thread = std::thread::Builder::new().name(name.into()).spawn(move || {
+            crate::library::own_work();
             let mut runner = runner;
             loop {
                 let over = match runner.next(&take, &passed, &ended) {

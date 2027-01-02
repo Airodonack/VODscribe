@@ -110,6 +110,7 @@ pub(crate) fn begin(app: &AppHandle) {
     }
     let handle = app.clone();
     let thread = std::thread::spawn(move || {
+        crate::library::own_work();
         (0..TOOLS.len()).for_each(|tool| renew(&handle, tool));
         handle.state::<AppState>().newer_tools.now().under_way = false;
     });

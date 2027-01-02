@@ -1182,7 +1182,7 @@ pub(crate) fn open_vods(app: &AppHandle) -> Vec<i64> {
     match open_view(app) {
         Some(Doc::Vod(id)) => vec![id],
         Some(Doc::Edit(id)) => {
-            let pieces = state.db.lock().unwrap().edit_pieces(id).unwrap_or_default();
+            let pieces = state.db.look().edit_pieces(id).unwrap_or_default();
             pieces.into_iter().map(|p| p.vod_id).collect()
         }
         None => Vec::new(),

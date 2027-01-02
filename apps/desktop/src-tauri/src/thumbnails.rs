@@ -79,7 +79,10 @@ pub(crate) fn set(app: &AppHandle, id: i64, name: &str) -> bool {
 /// `cache_thumbnail` on a thread of its own, for a VOD just added.
 pub(crate) fn ask(app: &AppHandle, id: i64) {
     let handle = app.clone();
-    let thread = std::thread::spawn(move || cache_thumbnail(&handle, id));
+    let thread = std::thread::spawn(move || {
+        crate::library::own_work();
+        cache_thumbnail(&handle, id)
+    });
     // A test's app waits for it before it ends.
     #[cfg(test)]
     crate::testkit::started(app, thread);

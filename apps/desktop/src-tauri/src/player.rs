@@ -19,6 +19,7 @@ use vodscribe_player::timeline::Timeline;
 
 use crate::AppHandle;
 use crate::history::Doc;
+use crate::library::Library;
 use crate::{AppState, CmdResult, err};
 
 /// The player open, if one is.
@@ -73,14 +74,14 @@ impl Native {
     /// An edit plays its pieces' VODs, so their work goes on: the edit's
     /// timeline shows their storyboards. Its pieces are read as they are
     /// now, since they change while it plays.
-    pub(crate) fn playing_other(&self, db: &Mutex<Db>, vod: i64) -> bool {
+    pub(crate) fn playing_other(&self, db: &Library, vod: i64) -> bool {
         // The player's lock let go before the library's is taken.
         let playing = self.open.lock().unwrap().as_ref().filter(|o| o.player.playing()).map(|o| o.doc);
         match playing {
             None => false,
             Some(Doc::Vod(id)) => id != vod,
             Some(Doc::Edit(id)) => {
-                !db.lock().unwrap().edit_pieces(id).is_ok_and(|pieces| pieces.iter().any(|p| p.vod_id == vod))
+                !db.look().edit_pieces(id).is_ok_and(|pieces| pieces.iter().any(|p| p.vod_id == vod))
             }
         }
     }
@@ -205,10 +206,10 @@ pub(crate) async fn player_open(app: AppHandle, id: i64, at: f64, play: bool) ->
         let state = app.state::<AppState>();
         let ffmpeg = tools::find_ffmpeg(&state.paths.bin()).ok_or_else(|| anyhow::anyhow!(crate::worker::NO_FFMPEG))?;
         let coming = missing && state.videos.wanted(id);
-        let file = if coming { None } else { crate::media::playable_file(&state.db.lock().unwrap(), id) };
+        let file = if coming { None } else { crate::media::playable_file(&state.db.look(), id) };
         match file {
             Some(file) => {
-                let vod = state.db.lock().unwrap().vod(id)?;
+                let vod = state.db.look().vod(id)?;
                 // Its length in the library, for where a slow drive gives no
                 // time to count it, so that the player ends where the timeline
                 // does. Not one changed since it was added: that's another's.
@@ -218,7 +219,7 @@ pub(crate) async fn player_open(app: AppHandle, id: i64, at: f64, play: bool) ->
                 // A VOD whose video 0.7.3 kept is still as long as its site
                 // said, and a sound file added before 0.7.5 as ffmpeg guessed.
                 let counted = local::counted_length(Path::new(&file));
-                let db = state.db.lock().unwrap();
+                let db = state.db.look();
                 let corrected = counted.is_some_and(|length| db.correct_length(id, length).unwrap_or(false));
                 if db.lengthen(id, Some(player.duration())).unwrap_or(false) || corrected {
                     let _ = crate::emit_vod(app, &db, id);
@@ -241,12 +242,12 @@ pub(crate) async fn player_open(app: AppHandle, id: i64, at: f64, play: bool) ->
 /// downloads (`streamed`), plays the video kept, if it was kept meanwhile:
 /// `refile` found no player open then (it was being probed), and the
 /// section it plays goes once the video is kept.
-fn catch_up(native: &Native, db: &Mutex<Db>, id: i64) {
+fn catch_up(native: &Native, db: &Library, id: i64) {
     // Read after the open is in place: a video recorded since the open read
     // the library was, so its `refile` either found this player or comes
     // before this.
     let kept = {
-        let db = db.lock().unwrap();
+        let db = db.look();
         let here = |v: &Vod| v.source_path.is_none() && crate::videos::is_here(&db, v.id);
         let vod = db.vod(id).ok().flatten().filter(here);
         vod.and_then(|v| Some((crate::media::playable_file(&db, id)?, v.info.duration?)))
@@ -272,7 +273,7 @@ fn catch_up(native: &Native, db: &Mutex<Db>, id: i64) {
 fn streamed(app: &AppHandle, ffmpeg: &std::path::Path, id: i64, at: f64) -> anyhow::Result<Player> {
     let state = app.state::<AppState>();
     let timeline = {
-        let db = state.db.lock().unwrap();
+        let db = state.db.look();
         let vod = db.vod(id)?.ok_or_else(|| anyhow::anyhow!("That VOD is gone."))?;
         so_far(app, &db, &vod).ok_or_else(|| anyhow::anyhow!("This VOD has no file here to play."))?
     };
@@ -301,7 +302,7 @@ pub(crate) fn footage_grew(app: &AppHandle, vod_id: i64) {
         return;
     }
     let timeline = {
-        let db = state.db.lock().unwrap();
+        let db = state.db.look();
         let Ok(Some(vod)) = db.vod(vod_id) else { return };
         // Kept meanwhile: `refile` puts the player on the video kept.
         if vod.source_path.is_some() || crate::videos::is_here(&db, vod_id) {
@@ -365,9 +366,13 @@ fn edit_timeline(app: &AppHandle, id: i64) -> anyhow::Result<(Timeline, Vec<Plan
 /// Asks for the footage edit `id` lacks.
 fn ask_for_missing(app: &AppHandle, id: i64) -> anyhow::Result<()> {
     let state = app.state::<AppState>();
-    let db = state.db.lock().unwrap();
-    let pieces = crate::edits::pieces(app, &db, id)?;
-    state.footage.ask_for(&db, id, crate::edits::missing(app, &db, &pieces));
+    let missing = |db: &Db| anyhow::Ok(crate::edits::missing(app, db, &crate::edits::pieces(app, db, id)?));
+    // Only looked at, with none missing: nothing is written then.
+    let lacks = !missing(&state.db.look())?.is_empty();
+    if lacks {
+        let db = state.db.lock().unwrap();
+        state.footage.ask_for(&db, id, missing(&db)?);
+    }
     Ok(())
 }
 
@@ -388,7 +393,7 @@ pub(crate) async fn retry_footage(app: AppHandle, id: i64) -> CmdResult<()> {
 /// now, and its stretches for the page.
 fn clip_timeline(app: &AppHandle, id: i64) -> anyhow::Result<(Timeline, Vec<PlannedStretch>)> {
     let state = app.state::<AppState>();
-    let db = state.db.lock().unwrap();
+    let db = state.db.look();
     let pieces = crate::edits::pieces(app, &db, id)?;
     let timeline = Timeline::of(&pieces, crate::footage::covering(app, &db));
     drop(db);

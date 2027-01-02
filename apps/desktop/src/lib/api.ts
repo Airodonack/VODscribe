@@ -882,6 +882,12 @@ export const api = {
   openFilesDir: () => invoke<void>("open_files_dir"),
   /** Quits the app, as closing its window does. */
   quit: () => invoke<void>("quit_app"),
+  /** Starts the app again, into an update just installed: quits as `quit` does first. */
+  restart: () => invoke<void>("restart_app"),
+  /** The page shows `said`, as `events.quitWaits` told it to. */
+  quitShown: (said: QuitWaits) => invoke<void>("quit_shown", { said }),
+  /** Quits though the last change isn't saved, giving it up (QuitWaits.svelte). */
+  quitNow: () => invoke<void>("quit_now"),
   /** The work that couldn't start with the app, as the library couldn't be read in full; told once it's up. */
   notStarted: () => invoke<string[]>("not_started"),
   /** Adds a link; `ticket` lets cancelAdd stop it while it's looked up. */
@@ -1296,7 +1302,12 @@ const on = fanned<{ payload: any }>(listen as never) as <T>(
   handler: (e: { payload: T }) => void,
 ) => Promise<UnlistenFn>;
 
+/** What a quit waits for: the last change being saved, or the user, as it couldn't be (quitting.rs). */
+export type QuitWaits = "saving" | "unsaved";
+
 export const events = {
+  /** A quit waits, and the page is to say so (QuitWaits.svelte). */
+  quitWaits: (cb: (said: QuitWaits) => void) => on<QuitWaits>("quit-waits", (e) => cb(e.payload)),
   /** The app's own player's time and state, at every change and now and then while playing. */
   playerTime: (cb: (status: PlayerStatus) => void) => on<PlayerStatus>("player-time", (e) => cb(e.payload)),
   /** The app can't draw the picture in the player's box any more: the page does (Screen.svelte). */

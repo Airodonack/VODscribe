@@ -354,7 +354,7 @@ pub(crate) fn carry_on(app: &AppHandle) {
     let (card, addon) = (card_chosen(paths), crate::setup::addon_installed(paths));
     // Before the download's lock (`SpeechModel::now`).
     let (waits, for_processor) = {
-        let db = state.db.lock().unwrap();
+        let db = state.db.look();
         let some = |found: anyhow::Result<bool>| found.unwrap_or(false);
         (some(db.vods_asked_for().map(|v| !v.is_empty())), some(db.for_processor().map(|s| !s.is_empty())))
     };
@@ -412,6 +412,7 @@ fn go(app: &AppHandle, begun: Option<Arc<AtomicBool>>) {
 fn run(app: &AppHandle, stop: Arc<AtomicBool>) {
     let handle = app.clone();
     let thread = std::thread::spawn(move || {
+        crate::library::own_work();
         let mut next = Some(stop);
         while let Some(stop) = next {
             next = download(&handle, &stop);

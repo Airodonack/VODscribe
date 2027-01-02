@@ -336,7 +336,7 @@ pub(crate) async fn footage_bytes(app: AppHandle) -> u64 {
 pub(crate) fn stretches_bytes(app: &AppHandle) -> u64 {
     let files: Vec<String> = {
         let state = app.state::<AppState>();
-        let db = state.db.lock().unwrap();
+        let db = state.db.look();
         let kept = db.vods().unwrap_or_default().into_iter().filter(footage::is_kept);
         kept.filter_map(|v| db.media_path(v.id).ok().flatten()).collect()
     };
@@ -436,7 +436,7 @@ pub(crate) async fn vod_frame(
     let bytes = tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
         let source = {
-            let db = state.db.lock().unwrap();
+            let db = state.db.look();
             find(&app, &db, vod_id, at, at + 0.001)
         };
         let ffmpeg = tools::find_ffmpeg(&state.paths.bin());
@@ -482,6 +482,7 @@ impl Footage {
     pub(crate) fn run(&self, app: AppHandle, left: Vec<Ask>, dirs: Vec<PathBuf>) -> Result<()> {
         self.dirs.lock().unwrap().extend(dirs.iter().cloned());
         let thread = std::thread::Builder::new().name("footage".into()).spawn(move || {
+            crate::library::own_work();
             let state = app.state::<AppState>();
             // What a tidying cut short left; not through a link, where the
             // files would be the user's.
@@ -495,6 +496,7 @@ impl Footage {
             // And now and then, so what's unused goes though nothing more is fetched.
             let every = app.clone();
             let tidying = std::thread::Builder::new().name("footage-tidy".into()).spawn(move || {
+                crate::library::own_work();
                 let footage = &every.state::<AppState>().footage;
                 loop {
                     let closed = footage.closed.lock().unwrap();

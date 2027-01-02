@@ -26,12 +26,14 @@ mod job_list;
 mod jobs;
 mod last_copy;
 mod leaving;
+mod library;
 mod loopback;
 mod media;
 mod muted;
 mod newer_tools;
 mod page;
 mod player;
+mod quitting;
 mod receive;
 mod recovery;
 mod resolve;
@@ -76,7 +78,7 @@ type WebviewWindow = tauri::WebviewWindow<Rt>;
 
 struct AppState {
     paths: Paths,
-    db: Mutex<Db>,
+    db: library::Library,
     /// A read-only connection for what the views ask for (the transcript,
     /// chat, stretches, clips), which never waits for the writes on `db`.
     reads: Mutex<Db>,
@@ -122,6 +124,8 @@ struct AppState {
     refreshing: Mutex<std::collections::HashSet<i64>>,
     /// VODs Twitch was asked about as they played (`muted::muted_asked`), since the app started.
     mutes_asked: Mutex<std::collections::HashSet<i64>>,
+    /// A quit that waits for a change to be saved (`quitting`).
+    quit: quitting::Quit,
     /// The work that couldn't start with the app (`start_queues`), in the
     /// page's words, for it to say (`not_started`).
     not_started: Mutex<Vec<&'static str>>,
@@ -355,7 +359,10 @@ fn start_library(app: &mut tauri::App<Rt>, paths: Paths, db: Db) {
         vodscribe_core::cache::remove_old(&old);
     });
     let handle = app.handle().clone();
-    std::thread::spawn(move || thumbnails::cache_missing_thumbnails(handle));
+    std::thread::spawn(move || {
+        library::own_work();
+        thumbnails::cache_missing_thumbnails(handle)
+    });
     let handle = app.handle().clone();
     std::thread::spawn(move || chats::run(handle, chat_rx));
     annotations::check_library_at_start(app.handle());
@@ -451,7 +458,7 @@ fn tidy_at_start(paths: &Paths, folders: &Folders, db: &Db) -> Vec<(i64, f64, f6
 /// The state the commands use (`AppState`), on the library `db` that
 /// `paths` lays out; returns what the chat queue's runner reads (`chats::run`).
 fn manage_library(app: &AppHandle, paths: Paths, db: Db) -> anyhow::Result<std::sync::mpsc::Receiver<i64>> {
-    let db = Mutex::new(db);
+    let db = library::Library::new(db);
     let reads = Mutex::new(Db::open_reader(&paths)?);
     let searches = vodscribe_core::searcher::Searcher::new(Db::open_reader(&paths)?);
     let worker = Worker::start(app.clone(), paths.clone())?;
@@ -487,6 +494,7 @@ fn manage_library(app: &AppHandle, paths: Paths, db: Db) -> anyhow::Result<std::
         adding: Mutex::default(),
         refreshing: Mutex::default(),
         mutes_asked: Mutex::default(),
+        quit: quitting::Quit::default(),
         not_started: Mutex::default(),
     });
     Ok(chat_rx)
@@ -698,10 +706,16 @@ pub fn run() {
             if let Err(e) = screen::attach(app.handle(), &main) {
                 eprintln!("The player's screen couldn't be put in the window: {e:#}");
             }
-            // Closed before the window goes, while the player may be painting.
+            #[cfg(target_os = "macos")]
+            quitting::macos::ask_before_ending(app.handle());
             let closing = app.handle().clone();
             main.on_window_event(move |event| {
-                if let tauri::WindowEvent::CloseRequested { .. } = event {
+                if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                    if !quitting::may_end(&closing, |app| exit(app, 0)) {
+                        api.prevent_close();
+                        return;
+                    }
+                    // Closed before the window goes, while the player may be painting.
                     screen::close(&closing);
                     trace_exit("screen closed, before the window goes");
                 }
@@ -954,6 +968,9 @@ fn commands() -> impl Fn(tauri::ipc::Invoke<Rt>) -> bool + Send + Sync + 'static
         erase::open_erased,
         not_started,
         quit_app,
+        restart_app,
+        quitting::quit_shown,
+        quitting::quit_now,
     ]
 }
 
@@ -961,7 +978,8 @@ fn commands() -> impl Fn(tauri::ipc::Invoke<Rt>) -> bool + Send + Sync + 'static
 /// said so: this one's window comes to the front. If this one is quitting
 /// (`quit`, which can take seconds) its window has gone, so it starts again
 /// once it has, or nothing would open. (On Windows it can't be told then: the
-/// other waits till it has gone and starts itself, last_copy.rs.)
+/// other waits till it has gone and starts itself, last_copy.rs.) One that
+/// still waits for a change to be saved (`quitting`) has its window.
 fn opened_again(app: &AppHandle) {
     if app.try_state::<Quitting>().is_some() {
         restart(app);
@@ -987,14 +1005,21 @@ fn ended(app: &AppHandle) {
 /// settings just made: less than the few seconds a system shutting down gives an app.
 const DISK_WAIT: Duration = Duration::from_secs(3);
 
+/// How long into a quit it waits for the app's own work to let go of the
+/// library, whose disk may not answer: it's done again at the next start.
+const WORK_WAIT: Duration = Duration::from_secs(5);
+
 /// As the app quits: what it started (downloads, transcription, encodes,
 /// a removed VOD's erasure) stops with it rather than running on without
 /// it. The library's writes stop first, so the jobs whose processes stop
 /// don't record that as a failure: they carry on at the next start as
-/// after any quit (an erasure too: `vods::Sweeper`). A clip cut and not
-/// pasted goes at the next start (`clips::tidy_at_start`): it's to wait for
-/// the disk, and quitting isn't, but for the choices and the settings just
-/// made, small and lost otherwise (`DISK_WAIT`).
+/// after any quit (an erasure too: `vods::Sweeper`). What the user has just
+/// changed is saved before that: waited for before the event loop ended,
+/// where it could be (`quitting`), and here where the system ends the app.
+/// A clip cut and not pasted goes at the next start
+/// (`clips::tidy_at_start`): it's to wait for the disk, and quitting isn't,
+/// but for the choices and the settings just made, small and lost otherwise
+/// (`DISK_WAIT`).
 fn quit(app: &AppHandle) {
     let until = Instant::now() + DISK_WAIT;
     app.manage(Quitting);
@@ -1009,19 +1034,34 @@ fn quit(app: &AppHandle) {
     if let Some(display) = gtk::gdk::Display::default() {
         display.flush();
     }
+    let saves = || {
+        if let Some(kept) = app.try_state::<choices::Kept>() {
+            kept.finish(until);
+        }
+        vodscribe_core::settings::finish_saves(until);
+        trace_exit("choices and settings on the disk");
+    };
     if let Some(state) = app.try_state::<AppState>() {
         // However long that takes: whoever has it may be saving what the user
         // has just changed, on a disk that doesn't answer (`db::TURN` at
-        // most), and that would be lost.
-        let db = state.db.lock().unwrap_or_else(|e| e.into_inner());
-        trace_exit("library's lock taken");
-        let _ = db.stop_writes();
-        trace_exit("library's writes stopped");
-        // Held till the process ends. A test's app lets go, so it can end:
-        // what its jobs still write is in the transaction `stop_writes`
-        // began, gone as the library closes.
-        #[cfg(not(test))]
-        std::mem::forget(db);
+        // most), and that would be lost. Not once the user gave it up.
+        let given_up = state.quit.given_up();
+        if let Some((db, left)) = state.db.at_the_end(given_up, WORK_WAIT) {
+            trace_exit("library's lock taken");
+            // What's left of it, for another connection's write.
+            let _ = db.stop_writes_within(if given_up { Duration::ZERO } else { left });
+            trace_exit("library's writes stopped");
+            // Held till the process ends. A test's app lets go, so it can end:
+            // what its jobs still write is in the transaction `stop_writes`
+            // began, gone as the library closes.
+            #[cfg(not(test))]
+            std::mem::forget(db);
+        } else {
+            trace_exit("library left to what has it");
+            // Before the processes stop: with the library's writes going on, a
+            // job could record that as a failure while these are waited for.
+            saves();
+        }
     }
     // In a test, only the test's own: others run beside it.
     #[cfg(not(test))]
@@ -1044,19 +1084,26 @@ fn quit(app: &AppHandle) {
         trace_exit("clips dropped and not made yet called off");
     }
     // Last: they're being written meanwhile.
-    if let Some(kept) = app.try_state::<choices::Kept>() {
-        kept.finish(until);
-    }
-    vodscribe_core::settings::finish_saves(until);
-    trace_exit("choices and settings on the disk");
+    saves();
 }
 
-/// Quits, as closing the window does (Ctrl+Q, ⌘Q): the event loop ends and
-/// `quit` runs its work.
+/// Quits, as closing the window does (Ctrl+Q, ⌘Q): once what the user has just
+/// changed is saved (`quitting`), the event loop ends and `quit` runs its work.
 #[tauri::command]
 fn quit_app(app: AppHandle) {
     trace_exit("quit asked for by key");
-    exit(&app, 0);
+    if quitting::may_end(&app, |app| exit(app, 0)) {
+        exit(&app, 0);
+    }
+}
+
+/// Quits as `quit_app` does, then starts the app again, into an update just
+/// installed.
+#[tauri::command]
+fn restart_app(app: AppHandle) {
+    if quitting::may_end(&app, restart) {
+        restart(&app);
+    }
 }
 
 /// Ends the app with `code`: its event loop ends, then `ended`. On Linux it

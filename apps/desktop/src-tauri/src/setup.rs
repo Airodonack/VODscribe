@@ -10,12 +10,13 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use tauri::{Manager, State};
 use vodscribe_core::asked::Queue;
-use vodscribe_core::db::{Db, Status};
+use vodscribe_core::db::Status;
 use vodscribe_core::gpu::{self, GpuInfo};
 use vodscribe_core::settings::{ClipCodec, Settings};
 use vodscribe_core::{Paths, Progress, deps, model, tools};
 
 use crate::AppHandle;
+use crate::library::Library;
 use crate::{AppState, CmdResult, err};
 
 #[derive(Serialize)]
@@ -367,6 +368,7 @@ impl Install {
         let again = self.again.clone();
         crate::job_list::changed(&app);
         let thread = std::thread::spawn(move || {
+            crate::library::own_work();
             let report = Reporter::new(app.clone(), progress_event, last.clone());
             let result = install(&app, &cancel, &report);
             *last.lock().unwrap() = None;
@@ -699,7 +701,7 @@ fn settle_addon(app: &AppHandle, paths: &Paths, result: &anyhow::Result<()>) {
 /// library let go: the files are big. Then it's no longer to be deleted
 /// (`ADDON_CANCELED`); what couldn't be, or was still being as the app quit,
 /// goes at the next start (`resume_addon`).
-fn discard_addon(db: &Mutex<Db>, paths: &Paths) {
+fn discard_addon(db: &Library, paths: &Paths) {
     match gpu::discard(&paths.gpu_pack()).and(model::discard(&paths.models(), &model::GPU_MODEL)) {
         Ok(()) => {
             let _ = db.lock().unwrap().forget_asked(Queue::Addon, ADDON_CANCELED);

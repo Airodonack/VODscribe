@@ -49,6 +49,7 @@ impl ChatQueue {
 
 /// Fetches the chat of every VOD that needs it, then of each VOD pushed.
 pub(crate) fn run(app: AppHandle, rx: Receiver<i64>) {
+    crate::library::own_work();
     let pending = app.state::<AppState>().db.lock().unwrap().chat_pending().unwrap_or_else(|e| {
         eprintln!("chats left to fetch: {e:#}");
         Vec::new()
@@ -86,7 +87,7 @@ fn fetch(app: &AppHandle, id: i64) {
     // Saved a batch at a time, so the view can show chat as it arrives
     // (`chat-saved`) and an interrupted fetch carries on where it got to.
     let mut store = LibraryChat {
-        db: &state.db,
+        db: state.db.shared(),
         vod_id: id,
         stopped: flag.clone(),
         on_save: Box::new(|| {

@@ -31,7 +31,7 @@ fn a_video_deleted_while_its_storyboard_is_made_is_deleted() {
     std::fs::create_dir_all(kept.parent().unwrap()).unwrap();
     std::fs::write(&kept, b"video").unwrap();
     db.set_media_path(id, Some(&kept.to_string_lossy())).unwrap();
-    let db = std::sync::Mutex::new(db);
+    let db = crate::library::Library::new(db);
     let videos = crate::videos::Videos::new();
 
     // The storyboard's job: a batch reads the file till it's stopped,

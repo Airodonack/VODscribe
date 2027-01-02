@@ -284,6 +284,50 @@ fn a_length_and_a_rate_already_known_wait_for_no_disk() {
     }
 }
 
+/// A write that waited its turn out is known to have, once (db.rs `gave_up`),
+/// and one refused for another reason hasn't.
+#[test]
+fn a_write_that_gave_up_waiting_says_so_once() {
+    let library = Library::new();
+    let db = &library.db;
+    assert!(db.conn.execute("INSERT INTO nowhere VALUES (1)", []).is_err());
+    assert!(!db.gave_up());
+    let stalled = Stalled::for_good(&library.paths);
+    assert!(db.add_edit("Best of").is_err());
+    drop(stalled);
+    assert!(db.gave_up());
+    assert!(!db.gave_up());
+}
+
+/// So is one its disk refuses, alone or among others (`Db::gave_up`: "or its
+/// disk refused it").
+#[test]
+fn a_write_a_full_disk_refuses_is_known_to_have_been() {
+    let library = Library::new();
+    let db = &library.db;
+    db.conn.execute_batch("PRAGMA max_page_count = 1").unwrap();
+    let long = "x".repeat(1 << 20);
+    let full = db.conn.execute("INSERT INTO asked (queue, job, at) VALUES (?1, 1, 1)", [&long]).unwrap_err();
+    assert_eq!(unsaved(&full.into()), Some(Unsaved::Full));
+    assert!(db.gave_up());
+    assert!(db.add_edit(&long).is_err());
+    assert!(db.gave_up());
+    assert!(!db.gave_up());
+}
+
+/// The same of a disk that fails its writes.
+#[test]
+#[cfg(target_os = "linux")]
+fn a_write_the_disk_fails_is_known_to_have_been() {
+    let library = Library::new();
+    library.db.add_edit("Best of").unwrap();
+    crate::testkit::library::fails_writes(&library.paths);
+    let failed = library.db.add_edit("Worst of").unwrap_err();
+    assert!(format!("{failed:#}").contains("disk I/O error"), "{failed:#}");
+    assert!(library.db.gave_up());
+    assert_eq!(library.db.edits(Default::default()).unwrap().len(), 1);
+}
+
 /// A quit waits five seconds for a write whose disk doesn't answer, not as
 /// long as a job's write does (db.rs `stop_writes`: "Someone waits for the
 /// app to end"). Where it isn't quitting after all (Delete all VODscribe

@@ -30,6 +30,7 @@ use vodscribe_core::{Paths, fetch, given, local, pipeline, tools};
 
 use crate::AppHandle;
 use crate::jobs::Jobs;
+use crate::library::Library;
 use crate::{AppState, CmdResult, err};
 
 const PROGRESS_EVERY: Duration = Duration::from_millis(250);
@@ -295,11 +296,11 @@ pub(crate) fn is_here(db: &Db, id: i64) -> bool {
 /// take a while to answer. Whether it's so.
 pub(crate) fn look_for_kept(app: &AppHandle, id: i64) -> bool {
     let state = app.state::<AppState>();
-    let kept = state.db.lock().unwrap().media_path(id).ok().flatten();
+    let kept = state.db.look().media_path(id).ok().flatten();
     let missing = kept.is_some_and(|file| !Path::new(&file).is_file());
     if missing {
         state.videos.2.lock().unwrap().insert(id);
-        let _ = crate::emit_vod(app, &state.db.lock().unwrap(), id);
+        let _ = crate::emit_vod(app, &state.db.look(), id);
     }
     missing
 }
@@ -515,7 +516,7 @@ fn stream_then_keep(
 /// (so a video recorded is never one a download is still writing). The file
 /// it makes is recorded as the VOD's before there is one, and it fails if
 /// someone else's has the name (`pipeline::claim_media`).
-fn begin(db: &Mutex<Db>, videos: &Videos, id: i64) -> Result<Option<Vod>> {
+fn begin(db: &Library, videos: &Videos, id: i64) -> Result<Option<Vod>> {
     let _files = videos.files();
     let db = db.lock().unwrap();
     let Some(vod) = db.vod(id)? else { return Ok(None) };
@@ -556,7 +557,7 @@ fn refile_kept(app: &AppHandle, id: i64) {
 /// site said less (`Db::lengthen`). Before it's recorded, so that the player
 /// playing it as it downloaded plays all of it from then on (`refile_kept`).
 /// The file is read with the library let go.
-fn lengthen(db: &Mutex<Db>, ffmpeg: &Path, id: i64, file: &Path) -> Result<()> {
+fn lengthen(db: &Library, ffmpeg: &Path, id: i64, file: &Path) -> Result<()> {
     let length = local::length(ffmpeg, file);
     db.lock().unwrap().lengthen(id, length)?;
     Ok(())
@@ -565,7 +566,7 @@ fn lengthen(db: &Mutex<Db>, ffmpeg: &Path, id: i64, file: &Path) -> Result<()> {
 /// Records `file`, just downloaded, as VOD `id`'s kept video, put in its
 /// place first (`pipeline::place_video`). What other downloads of it left
 /// goes in between (`pipeline::remove_parts`).
-fn record(db: &Mutex<Db>, videos: &Videos, paths: &Paths, id: i64, file: &Path, stop: &AtomicBool) -> Result<()> {
+fn record(db: &Library, videos: &Videos, paths: &Paths, id: i64, file: &Path, stop: &AtomicBool) -> Result<()> {
     let _files = videos.files();
     let db = db.lock().unwrap();
     if stop.load(Ordering::Relaxed) {
@@ -938,7 +939,7 @@ pub(crate) struct GivenVideos {
 #[tauri::command]
 pub(crate) async fn given_videos(state: State<'_, AppState>) -> CmdResult<GivenVideos> {
     // (A drag over is noted under the library's hold: `taken`.)
-    let db = state.db.lock().unwrap();
+    let db = state.db.look();
     let drags = state.videos.4.lock().unwrap().drags;
     Ok(GivenVideos { vods: given::once_given(&db).map_err(err)?, drags })
 }

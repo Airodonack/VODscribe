@@ -22,6 +22,7 @@ use vodscribe_core::{Paths, clips, fetch, given, local, pipeline, thumbs, tools,
 
 use crate::AppHandle;
 use crate::clips::{Made, Outgoing};
+use crate::library::Library;
 use crate::videos::GivenVideos;
 use crate::worker::{self, Stop};
 use crate::{AppState, CmdResult, emit_vod, err, speech_model, thumbnails};
@@ -166,7 +167,8 @@ pub(crate) async fn refresh_details(app: AppHandle, vod_id: i64) -> CmdResult<Op
         let state = app.state::<AppState>();
         let Some(_under_way) = Refreshing::claim(&state.refreshing, vod_id) else { return Ok(None) };
         let yt_dlp = tools::find_yt_dlp(&state.paths.bin()).ok_or_else(|| anyhow::anyhow!(fetch::NO_YT_DLP))?;
-        let mut vod = pipeline::refresh_details(&state.db, &yt_dlp, &state.paths, vod_id, &AtomicBool::new(false))?;
+        let mut vod =
+            pipeline::refresh_details(state.db.shared(), &yt_dlp, &state.paths, vod_id, &AtomicBool::new(false))?;
         state.videos.mark_missing(&state.db.lock().unwrap(), &mut vod);
         pipeline::mark_partial(&state.paths, &mut vod);
         crate::page::emit(&app, "vod", &vod);
@@ -398,7 +400,7 @@ pub(crate) fn add_with(
 /// built-in player can't play. Takes the VOD's id, not a path.
 #[tauri::command]
 pub(crate) async fn open_file(app: AppHandle, state: State<'_, AppState>, id: i64) -> CmdResult<()> {
-    let source = state.db.lock().unwrap().vod(id).map_err(err)?.and_then(|v| v.source_path);
+    let source = state.db.look().vod(id).map_err(err)?.and_then(|v| v.source_path);
     let source = source.ok_or("That VOD isn't a file on this computer.")?;
     // Opening a program would run it, so only ever open media files.
     if !local::is_media(Path::new(&source)) {
@@ -425,7 +427,7 @@ pub(crate) async fn media_extensions() -> CmdResult<Vec<String>> {
 /// Takes the VOD's id, not a path, so the UI can't point it anywhere else.
 #[tauri::command]
 pub(crate) async fn show_file(app: AppHandle, state: State<'_, AppState>, id: i64) -> CmdResult<()> {
-    let file = pipeline::file_on_disk(&state.db.lock().unwrap(), &state.paths, id).map_err(err)?;
+    let file = pipeline::file_on_disk(&state.db.look(), &state.paths, id).map_err(err)?;
     let file = file.ok_or("That VOD has no file on this computer.")?;
     crate::system::reveal(&app, Path::new(&file))
 }
@@ -526,7 +528,7 @@ pub(crate) async fn drag_entries(
     let mut giving = vec![app.state::<AppState>().clips.giving(&edits)];
     let rows = {
         let state = app.state::<AppState>();
-        let db = state.db.lock().unwrap();
+        let db = state.db.look();
         items.iter().map(|&item| to_give(&db, item)).collect::<anyhow::Result<Vec<_>>>().map_err(err)?
     };
     // (Looked for with the library let go: the user's disk may be slow.)
@@ -646,15 +648,15 @@ fn erase_in_parts(app: &AppHandle, part: impl Fn(&Db) -> anyhow::Result<usize>) 
 /// leaves: the page says it as it asks (`delete_vod`, `edits::delete_edit`).
 #[tauri::command]
 pub(crate) async fn removal(state: State<'_, AppState>, vods: Vec<i64>, edits: Vec<i64>) -> CmdResult<Removal> {
-    state.db.lock().unwrap().removal(&vods, &edits).map_err(err)
+    state.db.look().removal(&vods, &edits).map_err(err)
 }
 
 /// Has the words of rows just erased out of the search indexes
 /// (`db::tidy`), unless `stopped`: before their VOD's row goes, with the
 /// library free in between, as `erase_source` holds it and the queue of
 /// transcriptions. Only tidying: an error is said, and passed over.
-fn tidy_indexes(db: &Mutex<Db>, stopped: impl Fn() -> bool) {
-    if let Err(e) = vodscribe_core::db::tidy(db, stopped) {
+fn tidy_indexes(db: &Library, stopped: impl Fn() -> bool) {
+    if let Err(e) = vodscribe_core::db::tidy(db.shared(), stopped) {
         eprintln!("the search indexes: {e:#}");
     }
 }
@@ -1392,7 +1394,7 @@ pub(crate) async fn delete_video(
 /// another process has open can't be deleted on Windows, and would stay till
 /// the next start. Called with the record forgotten already (no job starts on
 /// the file again) and the library let go of.
-pub(crate) fn remove_kept(storyboards: &crate::storyboards::Storyboards, db: &Mutex<Db>, paths: &Paths, id: i64) {
+pub(crate) fn remove_kept(storyboards: &crate::storyboards::Storyboards, db: &Library, paths: &Paths, id: i64) {
     storyboards.let_go(id);
     remove_media(db, paths, id);
 }
@@ -1400,7 +1402,7 @@ pub(crate) fn remove_kept(storyboards: &crate::storyboards::Storyboards, db: &Mu
 /// `pipeline::remove_left`, the library let go of while the files are
 /// deleted (a big video can take a moment). What can't be deleted now is at
 /// the next start (`pipeline::finish_media`).
-pub(crate) fn remove_media(db: &Mutex<Db>, paths: &Paths, id: i64) {
+pub(crate) fn remove_media(db: &Library, paths: &Paths, id: i64) {
     #[cfg(test)]
     crate::testkit::deletes_video(paths);
     let removed = (|| -> anyhow::Result<()> {
@@ -1453,6 +1455,7 @@ pub(crate) fn delete_left(app: &AppHandle, id: i64) {
     }
     let handle = app.clone();
     let thread = std::thread::spawn(move || {
+        crate::library::own_work();
         let state = handle.state::<AppState>();
         for _ in 0..TRIES {
             std::thread::sleep(TRY_AFTER);
@@ -1473,7 +1476,7 @@ pub(crate) fn delete_left(app: &AppHandle, id: i64) {
 
 /// `delete_video`'s work: `remove` deletes the files (`remove_kept`).
 pub(crate) fn delete_kept_video(
-    db: &Mutex<Db>,
+    db: &Library,
     videos: &crate::videos::Videos,
     paths: &Paths,
     id: i64,

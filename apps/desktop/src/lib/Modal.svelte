@@ -18,12 +18,15 @@
     open = $bindable(),
     label,
     small = false,
+    closes = true,
     children,
   }: {
     open: boolean;
     label: string;
     /** A short question rather than a window: as tall as what it says. */
     small?: boolean;
+    /** Whether the user can close it; without, only what opened it does. */
+    closes?: boolean;
     children: Snippet;
   } = $props();
 
@@ -62,7 +65,7 @@
       // Not one that closed what was over this.
       if (e.defaultPrevented || !over?.hasEscape()) return;
       e.preventDefault();
-      open = false;
+      if (closes) open = false;
       return;
     }
     if (!isTab(e) || !over?.hasTab()) return;
@@ -97,16 +100,18 @@
     role="presentation"
     onpointerdown={(e) => (downOnBackdrop = e.target === e.currentTarget)}
     onclick={(e) => {
-      if (downOnBackdrop && e.target === e.currentTarget) open = false;
+      if (closes && downOnBackdrop && e.target === e.currentTarget) open = false;
       downOnBackdrop = false;
     }}
   >
     <div bind:this={panel} class="modal" class:small role="dialog" aria-modal="true" aria-label={label} tabindex="-1">
       <header>
         <h2>{label}</h2>
-        <button class="icon" onclick={() => (open = false)} aria-label="Close" title="Close (Esc)"
-          ><Icon name="x" size={16} /></button
-        >
+        {#if closes}
+          <button class="icon" onclick={() => (open = false)} aria-label="Close" title="Close (Esc)"
+            ><Icon name="x" size={16} /></button
+          >
+        {/if}
       </header>
       <div class="body">
         {@render children()}

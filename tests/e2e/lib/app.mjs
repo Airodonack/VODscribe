@@ -5,10 +5,10 @@
 // The app's native dialogs can't be clicked from the page, so the test
 // answers them: the file picker returns `app.files`, and a question the
 // button in `app.answer`. A restart the app asks for (plugin-process's
-// relaunch) is noted, not done: the test restarts it itself (ctx.restart), as
-// one the app started couldn't be driven. Tauri's invoke can't be replaced
-// (it's defined read-only), so the answers go in at the fetch that carries
-// each call.
+// relaunch, or the app's own) is noted, not done: the test restarts it
+// itself (ctx.restart), as one the app started couldn't be driven. Tauri's
+// invoke can't be replaced (it's defined read-only), so the answers go in at
+// the fetch that carries each call.
 
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -520,7 +520,7 @@ export class App {
           window.__e2e.asked.push(init?.body);
           return Promise.resolve(answer(window.__e2e.answer));
         }
-        if (cmd === "plugin:process|restart") {
+        if (cmd === "plugin:process|restart" || cmd === "restart_app") {
           window.__e2e.restarts++;
           return Promise.resolve(answer(null));
         }

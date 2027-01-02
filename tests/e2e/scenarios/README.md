@@ -62,6 +62,7 @@ One file per scenario, each on an empty library. A scenario's `expects` says wha
 - `player-picture.mjs`: what the app's own player shows, seen on the screen and clicked with the OS's mouse.
 - `player-seek.mjs`: a far seek while playing lands and stays.
 - `quit-mid-job.mjs`: quitting mid-transcription leaves nothing running, and it carries on at the next start, before one asked after it.
+- `quit-waits.mjs`: a quit while the library's disk doesn't answer says it's saving the last change, and ends once it's saved, or by Quit anyway.
 - `readd-erasing.mjs`: a VOD removed and added again while it's being erased.
 - `readd-stuck.mjs`: a VOD removed and added again while its work won't stop.
 - `recovery.mjs`: a library that won't open starts the recovery screen.

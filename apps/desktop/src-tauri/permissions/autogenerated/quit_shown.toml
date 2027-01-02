@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-quit-shown"
+description = "Enables the quit_shown command without any pre-configured scope."
+commands.allow = ["quit_shown"]
+
+[[permission]]
+identifier = "deny-quit-shown"
+description = "Denies the quit_shown command without any pre-configured scope."
+commands.deny = ["quit_shown"]

@@ -39,7 +39,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 use tauri::Manager;
-use vodscribe_core::db::{Clip, ClipStatus, Db, Vod};
+use vodscribe_core::db::{Clip, ClipStatus, Vod};
 use vodscribe_core::testkit::tools::{self as fakes, At, Fake, Run};
 use vodscribe_core::testkit::{
     Addon, Ffmpeg, Gate, Media, Net, NvidiaSmi, SpeechModel, TempDir, WAIT, Worker, YtDlp, eventually, library, yt_dlp,
@@ -73,6 +73,7 @@ const EVENTS: &[&str] = &[
     "history",
     "jobs",
     "player-time",
+    "quit-waits",
     "received",
     "tauri://drag-drop",
     "tauri://drag-enter",
@@ -444,6 +445,11 @@ impl TestApp {
     pub(crate) fn quit(mut self) -> Folder {
         crate::quit(self.handle());
         self.folder.take().unwrap()
+    }
+
+    /// Whether the app has ended itself (`exited`).
+    pub(crate) fn has_ended(&self) -> bool {
+        self.app.state::<Ending>().code.lock().unwrap().is_some()
     }
 
     /// Once the app has ended itself (`lib.rs`'s `exit`, as Ctrl+Q's
@@ -867,7 +873,7 @@ impl TestApp {
     }
 
     /// The library, held until the guard is dropped (as a command holds it).
-    pub(crate) fn db(&self) -> MutexGuard<'_, Db> {
+    pub(crate) fn db(&self) -> crate::library::Held<'_> {
         self.state().inner().db.lock().unwrap()
     }
 

@@ -5,7 +5,6 @@
 //! made taken back to an older format (`back_to`), and the libraries and
 //! settings files releases left (`Released`).
 
-use std::ffi::{c_int, c_void};
 use std::io::{Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -23,7 +22,7 @@ use crate::transcript::{Segment, Word};
 /// What the connections to one library this process opens share, never freed:
 /// a connection reads it for as long as it's open.
 #[derive(Default)]
-struct Shared {
+pub(crate) struct Shared {
     /// Its writes have been stopped for good (`Db::stop_writes`: its app
     /// quit, or was killed).
     stopped: AtomicBool,
@@ -37,6 +36,8 @@ struct Shared {
     in_all: AtomicU64,
     /// A write gave up since it stalled.
     gave_up: AtomicBool,
+    /// Its disk never answers (`Stalled::for_good`).
+    for_good: AtomicBool,
 }
 
 thread_local! {
@@ -46,7 +47,7 @@ thread_local! {
 }
 
 /// What the library at `path` has (`Shared`).
-fn shared(path: &Path) -> &'static Shared {
+pub(crate) fn shared(path: &Path) -> &'static Shared {
     static ALL: Mutex<Vec<(PathBuf, &'static Shared)>> = Mutex::new(Vec::new());
     let mut all = ALL.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((_, shared)) = all.iter().find(|(at, _)| at == path) {
@@ -63,60 +64,40 @@ pub fn set_stopped(paths: &Paths, now: bool) {
     shared(&paths.db()).stopped.store(now, Ordering::SeqCst);
 }
 
-/// `conn`, a connection to the library at `path`, waits for another's write
-/// as the app's does (`busy_timeout`'s `limit`, at SQLite's own pace), but
-/// not once the library's writes are stopped: it's refused then at once.
-/// The app's process ends as it quits, whatever its jobs wait for; a test's
-/// app waits for its jobs to end, and each of their writes waited its limit.
-pub(crate) fn waits_till_stopped(conn: &Connection, path: &Path, limit: Duration) -> rusqlite::Result<()> {
-    struct Waiter {
-        library: &'static Shared,
-        limit: u64,
-    }
-    unsafe extern "C" fn wait(waiter: *mut c_void, times: c_int) -> c_int {
-        // How long SQLite's own handler (`sqliteDefaultBusyCallback`) sleeps
-        // each time, in milliseconds; then the last again, till the limit.
-        const SLEEPS: [u64; 12] = [1, 2, 5, 10, 15, 20, 25, 25, 25, 50, 50, 100];
-        // SAFETY: the waiter leaked, given below.
-        let Waiter { library, limit } = unsafe { &*waiter.cast::<Waiter>() };
-        let times = times as usize;
-        let slept = |times: usize| {
-            let past = times.saturating_sub(SLEEPS.len()) as u64;
-            SLEEPS.iter().take(times).sum::<u64>() + past * SLEEPS[SLEEPS.len() - 1]
-        };
+impl Shared {
+    /// How long a write that has waited for `slept` sleeps before it tries
+    /// again, where the app's would for `sleep` (not at all: it gives up; core
+    /// db.rs `Waits`). On a stalled library that's counted, and it sleeps a
+    /// millisecond. Once the library's writes are stopped it's refused at
+    /// once: the app's process ends as it quits, whatever its jobs wait for; a
+    /// test's app waits for its jobs to end, and each of their writes waited
+    /// its limit.
+    pub(crate) fn waits(&self, slept: Duration, sleep: Duration) -> Duration {
         // The count stands still at `STALL` till the disk answers: the rest of
         // the limit would be counted in a third of a second, and the test that
         // ends the stall may come later than that on a busy computer.
         let on = |flag: &AtomicBool| flag.load(Ordering::SeqCst);
-        if slept(times) >= STALL.as_millis() as u64 && slept(times) < *limit {
-            while on(&library.stalled) && !on(&library.stopped) {
-                library.waited.fetch_max(slept(times), Ordering::SeqCst);
+        if slept >= STALL && !sleep.is_zero() {
+            while on(&self.stalled) && !on(&self.stopped) && !on(&self.for_good) {
+                self.waited.fetch_max(slept.as_millis() as u64, Ordering::SeqCst);
                 std::thread::sleep(Duration::from_millis(1));
             }
         }
-        let stalled = library.stalled.load(Ordering::SeqCst);
+        let stalled = self.stalled.load(Ordering::SeqCst);
         if stalled {
-            library.waited.fetch_max(slept(times), Ordering::SeqCst);
+            self.waited.fetch_max(slept.as_millis() as u64, Ordering::SeqCst);
         }
-        if library.stopped.load(Ordering::SeqCst) || slept(times) >= *limit {
-            library.gave_up.fetch_or(stalled, Ordering::SeqCst);
-            return 0;
+        if sleep.is_zero() || self.stopped.load(Ordering::SeqCst) {
+            self.gave_up.fetch_or(stalled, Ordering::SeqCst);
+            return Duration::ZERO;
         }
-        let sleep = SLEEPS[times.min(SLEEPS.len() - 1)];
-        if stalled {
-            library.in_all.fetch_add(sleep, Ordering::SeqCst);
-            WAITED_HERE.set(WAITED_HERE.get() + sleep);
+        if !stalled {
+            return sleep;
         }
-        std::thread::sleep(Duration::from_millis(if stalled { 1 } else { sleep }));
-        1
+        self.in_all.fetch_add(sleep.as_millis() as u64, Ordering::SeqCst);
+        WAITED_HERE.set(WAITED_HERE.get() + sleep.as_millis() as u64);
+        Duration::from_millis(1)
     }
-    // Never freed, so it outlives the connection.
-    let waiter: &'static Waiter =
-        Box::leak(Box::new(Waiter { library: shared(path), limit: limit.as_millis() as u64 }));
-    // SAFETY: the connection is open, and `wait` only reads the waiter.
-    let set =
-        unsafe { ffi::sqlite3_busy_handler(conn.handle(), Some(wait), std::ptr::from_ref(waiter).cast_mut().cast()) };
-    if set == ffi::SQLITE_OK { Ok(()) } else { Err(rusqlite::Error::SqliteFailure(ffi::Error::new(set), None)) }
 }
 
 /// The libraries whose disk is full (`fills_up`).
@@ -143,10 +124,32 @@ pub(crate) fn has_room(conn: &Connection, path: &Path) -> rusqlite::Result<()> {
 /// The longest a stalled library has a write wait, as counted (`Stalled`).
 const STALL: Duration = Duration::from_secs(30);
 
+/// The disk of the library at `paths` fails every write to its log from now,
+/// where each of SQLite's goes first, for the connections open to it; what's
+/// there is still read. The system itself refuses them, as the log's file is
+/// put in its place open for reading only, so what's said is SQLite's own
+/// I/O error.
+#[cfg(target_os = "linux")]
+pub fn fails_writes(paths: &Paths) {
+    use std::os::fd::AsRawFd;
+    let log = beside_it(&paths.db(), "-wal").canonicalize().unwrap();
+    let reads = std::fs::File::open(&log).unwrap();
+    let opened = std::fs::read_dir("/proc/self/fd").unwrap().flatten();
+    let its = opened.filter(|fd| std::fs::read_link(fd.path()).is_ok_and(|file| file == log));
+    let its: Vec<i32> = its.map(|fd| fd.file_name().to_str().unwrap().parse().unwrap()).collect();
+    for fd in its.into_iter().filter(|&fd| fd != reads.as_raw_fd()) {
+        // SAFETY: both are open files of this process, `fd` SQLite's own,
+        // which goes on using it by its number.
+        assert_eq!(unsafe { libc::dup3(reads.as_raw_fd(), fd, libc::O_CLOEXEC) }, fd);
+    }
+}
+
 /// A library another connection is writing to while the disk doesn't answer:
 /// it has the library's write lock, and every other write waits, till this
 /// is dropped. The time such a write waits is counted, not spent, up to
 /// `STALL`: one that waits longer than that waits for this to be dropped.
+/// But on a disk that never answers (`for_good`): there it waits its whole
+/// turn out, so counted, and gives up.
 pub struct Stalled {
     _other: Connection,
     library: &'static Shared,
@@ -155,16 +158,22 @@ pub struct Stalled {
 impl Stalled {
     /// The library at `paths` stalls now.
     pub fn at(paths: &Paths) -> Self {
-        Self::by(paths, "BEGIN IMMEDIATE")
+        Self::by(paths, "BEGIN IMMEDIATE", false)
+    }
+
+    /// The library at `paths` stalls now, and its disk never answers: for a
+    /// test of a write that gives up, which drops this once it has.
+    pub fn for_good(paths: &Paths) -> Self {
+        Self::by(paths, "BEGIN IMMEDIATE", true)
     }
 
     /// The other connection is reading, as a search does, not writing: only
     /// what empties the library's log waits for it (`Db::empty_log`).
     pub fn reading(paths: &Paths) -> Self {
-        Self::by(paths, "BEGIN; SELECT count(*) FROM vods;")
+        Self::by(paths, "BEGIN; SELECT count(*) FROM vods;", false)
     }
 
-    fn by(paths: &Paths, doing: &str) -> Self {
+    fn by(paths: &Paths, doing: &str, for_good: bool) -> Self {
         let other = beside(&paths.db());
         other.execute_batch(doing).unwrap();
         let library = shared(&paths.db());
@@ -172,6 +181,7 @@ impl Stalled {
         library.in_all.store(0, Ordering::SeqCst);
         WAITED_HERE.set(0);
         library.gave_up.store(false, Ordering::SeqCst);
+        library.for_good.store(for_good, Ordering::SeqCst);
         library.stalled.store(true, Ordering::SeqCst);
         Stalled { _other: other, library }
     }

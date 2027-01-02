@@ -13,7 +13,6 @@ const fakes = {
   "@tauri-apps/api/event": `export const listen = async () => () => {};`,
   "@tauri-apps/api/window": `export const getCurrentWindow = () => globalThis.fake.window;`,
   "@tauri-apps/plugin-dialog": `export const confirm = (text) => globalThis.fake.confirm(text); export const message = (text) => globalThis.fake.message(text);`,
-  "@tauri-apps/plugin-process": `export const relaunch = () => globalThis.fake.relaunch();`,
   "@tauri-apps/plugin-updater": `export const check = (options) => globalThis.fake.newer(options);`,
 };
 // A build's `import.meta.env.DEV` is false.
@@ -82,7 +81,7 @@ let questions = [];
 let yes = true;
 globalThis.fake = {
   /** @param {string} cmd */
-  invoke: async (cmd) => answers[cmd],
+  invoke: async (cmd) => (cmd === "restart_app" ? void done.push("restarted") : answers[cmd]),
   /** @param {{ timeout?: number }} options */
   newer: async (options) => (asked++, newer(options)),
   window: {
@@ -96,7 +95,6 @@ globalThis.fake = {
   message: async (text) => (done.push(text), "Ok"),
   /** @param {string} text */
   confirm: async (text) => (questions.push(text), yes),
-  relaunch: async () => void done.push("restarted"),
 };
 
 let copies = 0;

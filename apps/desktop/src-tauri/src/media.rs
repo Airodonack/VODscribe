@@ -117,7 +117,7 @@ impl Drop for MediaServer {
 #[tauri::command]
 pub(crate) async fn media_url(app: AppHandle, state: State<'_, AppState>, id: i64) -> CmdResult<String> {
     tauri::async_runtime::spawn_blocking(move || crate::videos::look_for_kept(&app, id)).await.map_err(err)?;
-    let file = playable_file(&state.db.lock().unwrap(), id);
+    let file = playable_file(&state.db.look(), id);
     if let Some(file) = file {
         tauri::async_runtime::spawn_blocking(move || local::source(&file)).await.map_err(err)?.map_err(err)?;
     }
@@ -145,7 +145,7 @@ pub(crate) fn playable_file(db: &Db, id: i64) -> Option<String> {
 /// (`open_regular`).
 pub(crate) fn served_file(app: &AppHandle, id: i64) -> Option<PathBuf> {
     let state = app.state::<AppState>();
-    let file = PathBuf::from(playable_file(&state.db.lock().unwrap(), id)?);
+    let file = PathBuf::from(playable_file(&state.db.look(), id)?);
     let own = [&state.paths.root, &state.paths.local].into_iter().any(|dir| file.starts_with(dir));
     if own || !file.is_symlink() {
         return Some(file);
@@ -186,7 +186,7 @@ pub(crate) async fn peaks(app: AppHandle, state: State<'_, AppState>, id: i64) -
 fn read_peaks(app: &AppHandle, id: i64) -> Result<Vec<u8>> {
     let state = app.state::<AppState>();
     let dir = state.paths.vod_home(id).peaks();
-    let file = playable_file(&state.db.lock().unwrap(), id).map(PathBuf::from);
+    let file = playable_file(&state.db.look(), id).map(PathBuf::from);
     let (Some(file), Some(ffmpeg)) = (file, tools::find_ffmpeg(&state.paths.bin())) else {
         return Ok(Vec::new());
     };
@@ -195,7 +195,7 @@ fn read_peaks(app: &AppHandle, id: i64) -> Result<Vec<u8>> {
     // of the list is still a source of the edits that use it. Asked with
     // the library held through the save, as the erasure holds it.
     let keep = |save: &dyn Fn(&Db) -> Result<()>| {
-        let db = state.db.lock().unwrap();
+        let db = state.db.look();
         if db.vod(id)?.is_some() && !db.is_gone(id)? { save(&db) } else { Ok(()) }
     };
     let known = || {
@@ -290,7 +290,7 @@ fn turn(app: &AppHandle, dir: &Path, id: i64) -> Turn {
 /// play from a file here, or sound alone.
 #[tauri::command]
 pub(crate) async fn frame(state: State<'_, AppState>, id: i64, time: f64) -> CmdResult<tauri::ipc::Response> {
-    let file = playable_file(&state.db.lock().unwrap(), id);
+    let file = playable_file(&state.db.look(), id);
     let (Some(file), Some(ffmpeg)) = (file, tools::find_ffmpeg(&state.paths.bin())) else {
         return Ok(tauri::ipc::Response::new(Vec::new()));
     };
@@ -309,13 +309,13 @@ pub(crate) async fn frame(state: State<'_, AppState>, id: i64, time: f64) -> Cmd
 /// (`Db::set_rate`): the grid the record snaps the VOD's times to.
 #[tauri::command]
 pub(crate) async fn frame_rate(state: State<'_, AppState>, id: i64) -> CmdResult<Option<f64>> {
-    let file = playable_file(&state.db.lock().unwrap(), id);
+    let file = playable_file(&state.db.look(), id);
     let (Some(file), Some(ffmpeg)) = (file, tools::find_ffmpeg(&state.paths.bin())) else { return Ok(None) };
     let fps = tauri::async_runtime::spawn_blocking(move || local::frame_rate(&ffmpeg, Path::new(&file)))
         .await
         .map_err(err)?
         .map_err(err)?;
-    let _ = state.db.lock().unwrap().set_rate(id, fps.and_then(vodscribe_core::time::Rate::from_fps));
+    let _ = state.db.look().set_rate(id, fps.and_then(vodscribe_core::time::Rate::from_fps));
     Ok(fps)
 }
 

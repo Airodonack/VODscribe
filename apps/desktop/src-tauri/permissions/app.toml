@@ -207,4 +207,7 @@ permissions = [
   "allow-open-erased",
   "allow-not-started",
   "allow-quit-app",
+  "allow-restart-app",
+  "allow-quit-shown",
+  "allow-quit-now",
 ]

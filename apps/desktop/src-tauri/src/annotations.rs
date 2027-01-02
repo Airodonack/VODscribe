@@ -165,6 +165,7 @@ pub(crate) fn look_up_added(app: &AppHandle, vod: &Vod) {
     let (handle, id) = (app.clone(), vod.id);
     let (platform, platform_id) = (vod.info.platform.clone(), vod.info.platform_id.clone());
     let thread = std::thread::spawn(move || {
+        crate::library::own_work();
         let _asking = asking;
         if !may_ask(&handle) {
             return;
@@ -203,6 +204,7 @@ pub(crate) fn look_up_refreshed(app: &AppHandle, vod: &Vod) {
     let (handle, id) = (app.clone(), vod.id);
     let (platform, platform_id) = (vod.info.platform.clone(), vod.info.platform_id.clone());
     let thread = std::thread::spawn(move || {
+        crate::library::own_work();
         let _asking = asking;
         if !may_ask(&handle) {
             return;
@@ -250,7 +252,7 @@ pub(crate) async fn check_annotations(app: AppHandle, vod_id: i64) -> CmdResult<
         let app = task_app;
         let vod = {
             let state = app.state::<AppState>();
-            let db = state.db.lock().unwrap();
+            let db = state.db.look();
             db.vod(vod_id)?.ok_or_else(|| anyhow::anyhow!("That VOD is gone."))?
         };
         let can_have = annotations::can_be_published(&vod.info.platform);
@@ -259,7 +261,7 @@ pub(crate) async fn check_annotations(app: AppHandle, vod_id: i64) -> CmdResult<
             look_up(&app, vod_id, &vod.info.platform, &vod.info.platform_id)
                 .map_err(|e| anyhow::anyhow!("Couldn't check for a VODscription: {e:#}"))?;
         }
-        let offer = app.state::<AppState>().db.lock().unwrap().annotations_offer(vod_id)?;
+        let offer = app.state::<AppState>().db.look().annotations_offer(vod_id)?;
         Ok(Checked { asked, can_have, offer })
     })
     .await
@@ -274,7 +276,7 @@ pub(crate) async fn check_annotations(app: AppHandle, vod_id: i64) -> CmdResult<
 /// Nothing when the user turned asking off; offline, an error.
 fn check_library(app: &AppHandle) -> anyhow::Result<annotations_filter::Checked> {
     let state = app.state::<AppState>();
-    annotations_filter::check_library(&state.db, &state.paths, |id| {
+    annotations_filter::check_library(state.db.shared(), &state.paths, |id| {
         let _ = emit_vod(app, &state.db.lock().unwrap(), id);
     })
 }
@@ -285,6 +287,7 @@ fn check_library(app: &AppHandle) -> anyhow::Result<annotations_filter::Checked>
 pub(crate) fn check_library_at_start(app: &AppHandle) {
     let app = app.clone();
     std::thread::spawn(move || {
+        crate::library::own_work();
         if let Err(e) = check_library(&app)
             && cfg!(debug_assertions)
         {
@@ -319,7 +322,7 @@ pub(crate) async fn fetch_annotations(app: AppHandle, vod_id: i64) -> CmdResult<
     let (annotations, version) = tauri::async_runtime::spawn_blocking(move || {
         let vod = {
             let state = task_app.state::<AppState>();
-            let db = state.db.lock().unwrap();
+            let db = state.db.look();
             db.vod(vod_id)?.ok_or_else(|| anyhow::anyhow!("That VOD is gone."))?
         };
         let downloaded = annotations::download(&vod.info.platform, &vod.info.platform_id);

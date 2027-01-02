@@ -6,7 +6,6 @@
 // the next start.
 
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { relaunch } from "@tauri-apps/plugin-process";
 import { check, type Update } from "@tauri-apps/plugin-updater";
 import { api, type Job } from "./api";
 import { ask, tell } from "./ask";
@@ -203,7 +202,7 @@ class Updates {
     try {
       await update.install();
       // Windows has already closed the app to run the installer by now.
-      await relaunch();
+      await api.restart();
     } catch (e) {
       const why = `The update couldn't be installed (${e}). You can download it from vodscribe.com instead.`;
       const main = getCurrentWindow();
@@ -214,7 +213,7 @@ class Updates {
       if (os === "windows" && !(await main.isVisible())) {
         await main.show();
         await tell(why, "Restart VODscribe");
-        await relaunch();
+        await api.restart();
         return;
       }
       this.error = why;

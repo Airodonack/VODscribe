@@ -25,6 +25,7 @@
   import { settingsWindow } from "./settingsWindow.svelte";
   import Setup from "./Setup.svelte";
   import DeleteOutcome from "./DeleteOutcome.svelte";
+  import QuitWaits from "./QuitWaits.svelte";
   import { isAll } from "./deleteAll";
   import Transcript from "./Transcript.svelte";
   import type { PaneTabs } from "./TranscriptHead.svelte";
@@ -1270,6 +1271,7 @@
   <ResolveNote />
 {/if}
 <DeleteOutcome bind:outcome={erased} />
+<QuitWaits />
 
 <style>
   /* The library, the main column and the chapters and highlights pane (a

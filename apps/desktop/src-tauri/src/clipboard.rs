@@ -269,7 +269,7 @@ fn let_go_once_kept(app: &AppHandle, nth: u64) {
         let state = app.state::<AppState>();
         // Asked before the flush too: a paste given its copy while that runs
         // may not be on the disk after it.
-        let mut awaited = still_awaited(&app, &state.db.lock().unwrap());
+        let mut awaited = still_awaited(&app, &state.db.look());
         if let Err(e) = vodscribe_core::db::flush(&state.paths) {
             eprintln!("the clips cut stay for now: {e:#}");
             return;

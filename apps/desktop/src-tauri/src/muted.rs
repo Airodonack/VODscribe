@@ -22,6 +22,7 @@ pub(crate) fn look_up(app: &AppHandle, vod: &Vod) {
     }
     let (handle, id, platform_id) = (app.clone(), vod.id, vod.info.platform_id.clone());
     let thread = std::thread::spawn(move || {
+        crate::library::own_work();
         let muted = match twitch::muted(&platform_id, &AtomicBool::new(false)) {
             Ok(muted) => muted,
             Err(e) => {

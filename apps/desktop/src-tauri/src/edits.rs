@@ -532,7 +532,7 @@ pub(crate) async fn create_edit(state: State<'_, AppState>) -> CmdResult<Edit> {
 #[tauri::command]
 pub(crate) async fn get_edit(app: AppHandle, id: i64) -> CmdResult<EditView> {
     let state = app.state::<AppState>();
-    let db = state.db.lock().unwrap();
+    let db = state.db.look();
     view(&app, &db, id)
 }
 
@@ -1064,7 +1064,7 @@ pub(crate) async fn edit_thumb(app: AppHandle, id: i64) -> CmdResult<tauri::ipc:
     let bytes = tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
         let (source, thumb) = {
-            let db = state.db.lock().unwrap();
+            let db = state.db.look();
             let pieces = pieces(&app, &db, id).ok().unwrap_or_default();
             let Some((p, (a, b))) = pieces.iter().find_map(|p| Some((p, *p.spans().first()?))) else {
                 return Vec::new();

@@ -78,8 +78,10 @@ impl Storyboards {
             learn_length(&app, id);
             make(&app, id, stop);
         })?;
-        let thread =
-            std::thread::Builder::new().name("storyboards-sweep".into()).spawn(move || sweep(&sweeping, &dirs))?;
+        let thread = std::thread::Builder::new().name("storyboards-sweep".into()).spawn(move || {
+            crate::library::own_work();
+            sweep(&sweeping, &dirs)
+        })?;
         #[cfg(test)]
         {
             *self.sweeping.lock().unwrap() = Some(thread);
@@ -494,7 +496,7 @@ fn find(app: &AppHandle, doc: Doc, time: f64) -> Option<Found> {
     let state = app.state::<AppState>();
     match doc {
         Doc::Vod(id) => {
-            let source = crate::footage::find(app, &state.db.lock().unwrap(), id, time, time + 0.001)?;
+            let source = crate::footage::find(app, &state.db.look(), id, time, time + 0.001)?;
             (!tools::served(&source.path)).then_some(Found {
                 vod_id: id,
                 file_time: time - source.offset,
@@ -504,7 +506,7 @@ fn find(app: &AppHandle, doc: Doc, time: f64) -> Option<Found> {
         }
         Doc::Edit(id) => {
             let mut edits = state.storyboards.edits.lock().unwrap();
-            let db = state.db.lock().unwrap();
+            let db = state.db.look();
             let revision = db.revision(id).ok().flatten();
             let fresh = edits.get(&id).is_some_and(|p| p.revision == revision && p.made.elapsed() < PLANNED_FOR);
             if !fresh {

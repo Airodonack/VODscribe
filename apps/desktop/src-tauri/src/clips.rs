@@ -17,7 +17,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
@@ -38,6 +38,7 @@ use crate::drag_source::{Ending, ReleasedEarly};
 use crate::files::{delete_file, delete_leftovers, writing};
 use crate::history::{self, Doc, Moved};
 use crate::jobs::Jobs;
+use crate::library::{Held, Library};
 use crate::{AppState, CmdResult, err};
 
 /// How often a cut's progress is sent.
@@ -1167,11 +1168,11 @@ pub(crate) fn flush_make(app: &AppHandle, id: i64, out: &Path) -> bool {
 /// which that start leaves alone.
 pub(crate) fn let_go_make<'a>(
     app: &'a AppHandle,
-    db: MutexGuard<'a, Db>,
+    db: Held<'a>,
     id: i64,
     replaced: crate::files::Replacing,
     on_disk: bool,
-) -> MutexGuard<'a, Db> {
+) -> Held<'a> {
     let state = app.state::<AppState>().inner();
     if replaced.is_for_undo() {
         if replaced.names() {
@@ -1716,7 +1717,7 @@ fn picture_again(app: &AppHandle, clips: Vec<(i64, String)>) {
 /// or a link, isn't the app's and stays: a picture numbered as no clip has
 /// been yet too, and all of them where a folder itself is a link, to one of
 /// the user's (`3.png` is what a camera or a scan may be named).
-fn tidy_pictures(dirs: &[PathBuf], db: &Mutex<Db>) {
+fn tidy_pictures(dirs: &[PathBuf], db: &Library) {
     // Listed before the library's held, and deleted after: there may be
     // thousands of folders. (No other clip is ever given the id of one gone.)
     let mut pictures: Vec<(i64, bool, PathBuf)> = Vec::new();
@@ -2254,7 +2255,7 @@ fn held_files(app: &AppHandle, db: &Db) -> Result<Vec<HeldFile>> {
 #[tauri::command]
 pub(crate) async fn held_clips_size(app: AppHandle) -> CmdResult<u64> {
     tauri::async_runtime::spawn_blocking(move || {
-        let files = held_files(&app, &app.state::<AppState>().db.lock().unwrap()).map_err(err)?;
+        let files = held_files(&app, &app.state::<AppState>().db.look()).map_err(err)?;
         let again = |i: usize, file: &HeldFile| {
             files[..i].iter().any(|f| f.clip == file.clip && vodscribe_core::given::same_file(&f.path, &file.path))
         };
@@ -2657,7 +2658,7 @@ const BRIEFLY: Duration = Duration::from_millis(50);
 
 /// The library, unless it's busy for longer than `patience` (asked on the
 /// main thread, which never waits on it for long).
-fn briefly(db: &Mutex<Db>, patience: Duration) -> Option<MutexGuard<'_, Db>> {
+fn briefly(db: &Library, patience: Duration) -> Option<Held<'_>> {
     let end = Instant::now() + patience;
     loop {
         match db.try_lock() {
@@ -2759,7 +2760,7 @@ pub(crate) async fn drag_clip(
     // can wait for its files: why is said only if it's let go on another app
     // (`start_drag`), and nothing lands there.
     for &id in &ids {
-        match made_in(&app.state::<AppState>().db.lock().unwrap(), id) {
+        match made_in(&app.state::<AppState>().db.look(), id) {
             Made::Ready(_) => {}
             Made::Making | Made::Failed(_) if drags_before_made(&app) => {}
             Made::Making => return Err("That clip's file isn't made yet.".into()),

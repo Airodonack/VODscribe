@@ -1,10 +1,12 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
+use std::ffi::{c_int, c_void};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
-use rusqlite::{Connection, OptionalExtension, Row, params};
+use rusqlite::{Connection, OptionalExtension, Row, ffi, params};
 use serde::{Deserialize, Serialize};
 
 use crate::chat::{ChatMessage, ChatPart, Kind};
@@ -333,7 +335,7 @@ pub struct SearchResults {
 }
 
 pub struct Db {
-    pub(crate) conn: Connection,
+    pub(crate) conn: Conn,
     /// Where the library's files are (`Paths`): every path the library
     /// gives is built from these, a row's id and what it records of the
     /// file (its extension); none is stored.
@@ -2334,22 +2336,33 @@ pub enum Unsaved {
 /// Why nothing can be saved for now, if that's what `e` came of: what failed
 /// with it can be done once the disk has room again, or takes writes again.
 pub fn unsaved(e: &anyhow::Error) -> Option<Unsaved> {
-    use rusqlite::{ErrorCode, ffi};
+    e.chain().find_map(unsaved_by)
+}
+
+/// `unsaved`, of one error alone.
+fn unsaved_by(cause: &(dyn std::error::Error + 'static)) -> Option<Unsaved> {
+    use rusqlite::ErrorCode;
     use std::io::ErrorKind;
-    e.chain().find_map(|cause| {
-        if let Some(e) = cause.downcast_ref::<rusqlite::Error>().and_then(|e| e.sqlite_error()) {
-            return match (e.code, e.extended_code) {
-                (ErrorCode::DiskFull, _) => Some(Unsaved::Full),
-                (ErrorCode::ReadOnly, _) | (_, ffi::SQLITE_IOERR_WRITE) => Some(Unsaved::ReadOnly),
-                _ => None,
-            };
-        }
-        match cause.downcast_ref::<std::io::Error>()?.kind() {
-            ErrorKind::StorageFull | ErrorKind::QuotaExceeded => Some(Unsaved::Full),
-            ErrorKind::ReadOnlyFilesystem => Some(Unsaved::ReadOnly),
+    if let Some(e) = cause.downcast_ref::<rusqlite::Error>().and_then(|e| e.sqlite_error()) {
+        return match (e.code, e.extended_code) {
+            (ErrorCode::DiskFull, _) => Some(Unsaved::Full),
+            (ErrorCode::ReadOnly, _) | (_, ffi::SQLITE_IOERR_WRITE) => Some(Unsaved::ReadOnly),
             _ => None,
-        }
-    })
+        };
+    }
+    match cause.downcast_ref::<std::io::Error>()?.kind() {
+        ErrorKind::StorageFull | ErrorKind::QuotaExceeded => Some(Unsaved::Full),
+        ErrorKind::ReadOnlyFilesystem => Some(Unsaved::ReadOnly),
+        _ => None,
+    }
+}
+
+/// Whether the disk refused the write that failed with `cause`: for a reason
+/// `unsaved` names, or with any other I/O error of SQLite's (a flush that
+/// fails, a drive gone), which say less of what can be done about it.
+fn disk_refused(cause: &(dyn std::error::Error + 'static)) -> bool {
+    let sqlite = cause.downcast_ref::<rusqlite::Error>().and_then(|e| e.sqlite_error_code());
+    unsaved_by(cause).is_some() || sqlite == Some(rusqlite::ErrorCode::SystemIoFailure)
 }
 
 /// How long a write waits for another connection's to be over before it
@@ -2358,7 +2371,7 @@ pub fn unsaved(e: &anyhow::Error) -> Option<Unsaved> {
 /// seen on a disk others kept busy. What a job had downloaded or made was lost
 /// with a write that gave up sooner: its request failed, or stayed under way
 /// with nothing working on it till the next start.
-const TURN: Duration = Duration::from_secs(60);
+pub const TURN: Duration = Duration::from_secs(60);
 
 /// How long one waits so that has someone waiting for it: as the app starts,
 /// before there's a window to say anything in (`Db::open_at_start`), and as it
@@ -2366,17 +2379,103 @@ const TURN: Duration = Duration::from_secs(60);
 /// holds up the app's other writes (`Db::empty_log`).
 const SHORT_TURN: Duration = Duration::from_secs(5);
 
-/// Has each write of `conn`, a connection to the library at `path`, wait up
-/// to `limit` for another connection's to be over.
-fn waits_its_turn(conn: &Connection, path: &Path, limit: Duration) -> rusqlite::Result<()> {
-    #[cfg(not(any(test, feature = "testkit")))]
-    {
-        let _ = path;
-        conn.busy_timeout(limit)
-    }
-    // A test's waits as long, but not on a library whose app has quit.
+/// How the writes of one connection wait for another's to be over: as with
+/// SQLite's own timeout and at its pace, and it's known whether one gave up
+/// (`Db::gave_up`).
+struct Waits {
+    /// The longest a write waits, in milliseconds.
+    limit: AtomicU64,
+    /// A write gave up, or its disk refused it, since this was last asked.
+    gave_up: AtomicBool,
+    /// What a test does to the library it's a connection to.
     #[cfg(any(test, feature = "testkit"))]
-    crate::testkit::library::waits_till_stopped(conn, path, limit)
+    library: &'static crate::testkit::library::Shared,
+}
+
+impl Waits {
+    /// For a connection to the library at `path`, its writes waiting up to
+    /// `limit`.
+    fn new(path: &Path, limit: Duration) -> Box<Self> {
+        #[cfg(not(any(test, feature = "testkit")))]
+        let _ = path;
+        Box::new(Self {
+            limit: AtomicU64::new(limit.as_millis() as u64),
+            gave_up: AtomicBool::new(false),
+            #[cfg(any(test, feature = "testkit"))]
+            library: crate::testkit::library::shared(path),
+        })
+    }
+
+    /// Has `conn`'s writes wait so, for as long as it's open: `self` is to
+    /// outlive it.
+    fn set(&self, conn: &Connection) -> rusqlite::Result<()> {
+        // SAFETY: the connection is open, and `self`, boxed, stays where it is
+        // till the connection is closed (`Conn`, `Db::open_inner`).
+        let set = unsafe {
+            ffi::sqlite3_busy_handler(conn.handle(), Some(Self::wait), std::ptr::from_ref(self).cast_mut().cast())
+        };
+        if set == ffi::SQLITE_OK { Ok(()) } else { Err(rusqlite::Error::SqliteFailure(ffi::Error::new(set), None)) }
+    }
+
+    /// SQLite asks, of a write that has waited `times` times, whether it waits
+    /// again (1, having waited) or gives up (0).
+    unsafe extern "C" fn wait(waits: *mut c_void, times: c_int) -> c_int {
+        // How long SQLite's own handler (`sqliteDefaultBusyCallback`) sleeps
+        // each time, in milliseconds; then the last again, till the limit.
+        const SLEEPS: [u64; 12] = [1, 2, 5, 10, 15, 20, 25, 25, 25, 50, 50, 100];
+        // SAFETY: what `set` gave, which outlives the connection.
+        let waits = unsafe { &*waits.cast::<Self>() };
+        let times = times as usize;
+        let past = times.saturating_sub(SLEEPS.len()) as u64;
+        let slept = SLEEPS.iter().take(times).sum::<u64>() + past * SLEEPS[SLEEPS.len() - 1];
+        let left = waits.limit.load(Ordering::SeqCst).saturating_sub(slept);
+        let sleep = Duration::from_millis(SLEEPS[times.min(SLEEPS.len() - 1)].min(left));
+        #[cfg(any(test, feature = "testkit"))]
+        let sleep = waits.library.waits(Duration::from_millis(slept), sleep);
+        if sleep.is_zero() {
+            waits.gave_up.store(true, Ordering::SeqCst);
+            return 0;
+        }
+        std::thread::sleep(sleep);
+        1
+    }
+}
+
+/// A connection to the library. Each write made by itself (`execute`), and
+/// each transaction (`Db::atomically`), that the disk refuses is noted for
+/// `Db::gave_up`.
+pub(crate) struct Conn {
+    conn: Connection,
+    /// What has its writes wait. After `conn`, which uses it till it's closed.
+    waits: Box<Waits>,
+}
+
+impl Conn {
+    pub(crate) fn execute(&self, sql: &str, params: impl rusqlite::Params) -> rusqlite::Result<usize> {
+        self.conn.execute(sql, params).inspect_err(|e| self.failed(disk_refused(e)))
+    }
+
+    pub(crate) fn execute_batch(&self, sql: &str) -> rusqlite::Result<()> {
+        self.conn.execute_batch(sql).inspect_err(|e| self.failed(disk_refused(e)))
+    }
+
+    /// A write failed, as the `disk` refused it or for another reason.
+    fn failed(&self, disk: bool) {
+        self.waits.gave_up.fetch_or(disk, Ordering::SeqCst);
+    }
+}
+
+impl std::ops::Deref for Conn {
+    type Target = Connection;
+    fn deref(&self) -> &Connection {
+        &self.conn
+    }
+}
+
+impl std::ops::DerefMut for Conn {
+    fn deref_mut(&mut self) -> &mut Connection {
+        &mut self.conn
+    }
 }
 
 /// Has every commit made so far to the library `paths` lays out on the disk
@@ -2499,7 +2598,15 @@ impl Db {
 
     /// Has this connection's writes wait up to `limit` for another's.
     fn waits(&self, limit: Duration) -> Result<()> {
-        Ok(waits_its_turn(&self.conn, &self.files.db(), limit)?)
+        self.conn.waits.limit.store(limit.as_millis() as u64, Ordering::SeqCst);
+        Ok(())
+    }
+
+    /// Whether a write of this connection gave up waiting (`TURN`), or its
+    /// disk refused it, since this was last asked: what it was to save isn't
+    /// saved. One refused for what it is doesn't count.
+    pub fn gave_up(&self) -> bool {
+        self.conn.waits.gave_up.swap(false, Ordering::SeqCst)
     }
 
     /// Does `work`, its writes waiting no longer than `limit` for another
@@ -2543,8 +2650,10 @@ impl Db {
         let path = paths.db();
         let conn = Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
             .with_context(|| format!("open the library at {} for reading", crate::tools::shown(&path)))?;
-        conn.busy_timeout(SHORT_TURN)?;
+        let waits = Waits::new(&path, SHORT_TURN);
+        waits.set(&conn)?;
         conn.execute_batch(HELD_CLIPS)?;
+        let conn = Conn { conn, waits };
         Ok(Self { conn, files: paths.clone(), revised: RefCell::default(), turn: Cell::new(SHORT_TURN) })
     }
 
@@ -2553,7 +2662,13 @@ impl Db {
     /// so jobs whose processes are stopped then don't record a failure.
     pub fn stop_writes(&self) -> Result<()> {
         // Someone waits for the app to end: not as long as a job's write waits.
-        self.within(SHORT_TURN, |db| Ok(db.conn.execute_batch("BEGIN IMMEDIATE")?))?;
+        self.stop_writes_within(SHORT_TURN)
+    }
+
+    /// `stop_writes`, waiting no longer than `limit` for another connection's
+    /// write; if that isn't over by then, writes go on.
+    pub fn stop_writes_within(&self, limit: Duration) -> Result<()> {
+        self.within(limit, |db| Ok(db.conn.execute_batch("BEGIN IMMEDIATE")?))?;
         #[cfg(any(test, feature = "testkit"))]
         crate::testkit::library::set_stopped(&self.files, true);
         Ok(())
@@ -2574,8 +2689,10 @@ impl Db {
             return Err(std::io::Error::new(std::io::ErrorKind::NotFound, said).into());
         }
         clear_links_beside(path)?;
+        // (Before the connection, to outlive it if this fails.)
+        let waits = Waits::new(path, turn);
         let mut conn = Connection::open(path)?;
-        waits_its_turn(&conn, path, turn)?;
+        waits.set(&conn)?;
         #[cfg(any(test, feature = "testkit"))]
         crate::testkit::library::has_room(&conn, path)?;
         // Transactions take the write lock when they begin, waiting (as above)
@@ -2635,7 +2752,7 @@ impl Db {
         tidy_copies(path, COPIES_KEPT_FOR);
         conn.execute_batch(GONE_MAKES)?;
         conn.execute_batch(HELD_CLIPS)?;
-        Ok(Self { conn, files, revised: RefCell::default(), turn: Cell::new(turn) })
+        Ok(Self { conn: Conn { conn, waits }, files, revised: RefCell::default(), turn: Cell::new(turn) })
     }
 
     /// Inserts a VOD, or returns the existing row if it was already added;
@@ -3379,14 +3496,17 @@ impl Db {
         if !self.conn.is_autocommit() {
             return f(self);
         }
-        // A test's disk may be full (`Disk::Full`).
-        #[cfg(any(test, feature = "testkit"))]
-        crate::testkit::library::room_to_write(&self.files)?;
-        let tx = self.conn.unchecked_transaction()?;
-        self.revised.borrow_mut().clear();
-        let out = f(self)?;
-        tx.commit()?;
-        Ok(out)
+        let all = || {
+            // A test's disk may be full (`Disk::Full`).
+            #[cfg(any(test, feature = "testkit"))]
+            crate::testkit::library::room_to_write(&self.files)?;
+            let tx = self.conn.unchecked_transaction()?;
+            self.revised.borrow_mut().clear();
+            let out = f(self)?;
+            tx.commit()?;
+            Ok(out)
+        };
+        all().inspect_err(|e: &anyhow::Error| self.conn.failed(e.chain().any(disk_refused)))
     }
 
     /// VOD `id`'s frame rate, once its video has been read (`set_rate`).
@@ -3781,8 +3901,10 @@ impl Db {
         // A read on another connection at the time keeps it from finishing,
         // so it's tried a few times. No other write gets its turn while it
         // waits, and a search can read for a minute, so it's given up after
-        // `SHORT_TURN` in all: the log is emptied some other time.
+        // `SHORT_TURN` in all: the log is emptied some other time. No change
+        // is lost with that, so it's not for `gave_up` to say.
         const TIMES: u32 = 5;
+        let gave_up = self.gave_up();
         self.within(SHORT_TURN / TIMES, |db| {
             for _ in 0..TIMES {
                 let busy: i64 = db.conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0)).unwrap_or(1);
@@ -3792,7 +3914,9 @@ impl Db {
                 std::thread::sleep(Duration::from_millis(50));
             }
             Ok(())
-        })
+        })?;
+        self.conn.waits.gave_up.store(gave_up, Ordering::SeqCst);
+        Ok(())
     }
 
     /// Deletes up to `limit` of VOD `vod_id`'s chat messages; how many, 0 when

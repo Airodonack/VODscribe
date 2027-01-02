@@ -184,7 +184,10 @@ impl Worker {
                 Stage::Download => "download",
                 Stage::Transcribe => "transcribe",
             };
-            let thread = std::thread::Builder::new().name(name.into()).spawn(move || run(stage, ctx, rx))?;
+            let thread = std::thread::Builder::new().name(name.into()).spawn(move || {
+                crate::library::own_work();
+                run(stage, ctx, rx)
+            })?;
             #[cfg(test)]
             threads.push(thread);
             #[cfg(not(test))]
