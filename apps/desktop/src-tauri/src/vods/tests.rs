@@ -82,6 +82,7 @@ impl Transcriptions for TestApp {
     }
 
     fn ask(&self, vod: i64, start: f64, end: Option<f64>) -> Result<Value, Value> {
+        self.awaits_model();
         self.invoke("transcribe_stretch", json!({ "vodId": vod, "start": start, "end": end }))
     }
 

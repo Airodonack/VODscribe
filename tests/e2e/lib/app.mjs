@@ -631,6 +631,11 @@ export class App {
     return this.js(`return window.__e2e.asked.length`);
   }
 
+  /** The last question's words. */
+  async lastAsked() {
+    return JSON.parse(await this.js(`return String(window.__e2e.asked.at(-1))`)).message;
+  }
+
   /**
    * What the page has logged as an error since the harness began to listen,
    * and `from`, how long after its start that was, ms: an error as its first
@@ -644,10 +649,11 @@ export class App {
 
   /**
    * Gets to the library: through first-run setup if the app asks for it
-   * (the tools), and with the speech model in, which downloads as a job once
-   * the library shows (about 1 GB in all, unless they're there).
+   * (the tools), and with the speech model in, downloaded as if the question
+   * before the first transcription had been answered (about 1 GB in all,
+   * unless they're there). With `model` false, without it, as it's asked for.
    */
-  async toLibrary() {
+  async toLibrary({ model = true } = {}) {
     let lastShown = "";
     const library = () => this.js(`return !!document.querySelector('input[placeholder="Search for a phrase…"]')`);
     const setup = () =>
@@ -675,18 +681,36 @@ export class App {
       const end = await until("setup to finish", async () => ((await library()) ? {} : failed()), 30 * MINUTE);
       if (typeof end === "string") throw new Error(`setup failed: ${end}`);
     }
-    // (And Deno, which may still be on its way behind the library: `running`.)
-    const model = await until(
-      "the speech model to be in",
-      async () => {
-        const status = await this.invoke("setup_status");
-        if (status.model) return !status.running && "in";
-        return (await this.invoke("list_jobs")).find((job) => job.kind === "model" && job.error);
-      },
+    // Deno may still be on its way behind the library.
+    const status = await until(
+      "the tools to be in",
+      () => this.invoke("setup_status").then((s) => !s.running && s),
       30 * MINUTE,
     );
-    if (model !== "in") throw new Error(`the speech model didn't download: ${model.error}`);
+    if (model) await this.#speechModel(status);
     return screen;
+  }
+
+  /** The speech model in, downloaded if it isn't here, with no question shown. */
+  async #speechModel(status) {
+    // An older version's setup downloaded it (fixtures/upgrade-matrix.mjs starts those too).
+    const older = "model" in status;
+    const isIn = () =>
+      older
+        ? this.invoke("setup_status").then((s) => s.model)
+        : this.invoke("processor_bytes").then((left) => left === 0);
+    if (!older && !(await isIn())) {
+      this.log("the speech model downloading");
+      await this.invoke("download_speech_model");
+    }
+    const end = await until(
+      "the speech model to be in",
+      async () =>
+        ((await isIn()) && "in") ||
+        (await this.invoke("list_jobs")).find((job) => job.kind === "model" && job.error)?.error,
+      30 * MINUTE,
+    );
+    if (end !== "in") throw new Error(`the speech model didn't download: ${end}`);
   }
 
   /** Opens VOD `id` from the library list and waits for its player's controls. */

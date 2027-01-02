@@ -87,14 +87,13 @@ const commands: Record<string, (args: Args) => unknown> = {
     yt_dlp_managed: true,
     ffmpeg: true,
     ffmpeg_managed: true,
-    model: true,
     js_runtime: true,
     js_runtime_managed: true,
     can_install_tools: true,
-    // model::CPU_MODEL.total_bytes() in crates/core; setup isn't shown in the demo.
-    model_bytes: 949_807_475,
     running: false,
   }),
+  carry_on_downloads: () => {},
+  transcription_needs: () => null,
   list_vods: () => backend.listVods(),
   library_order: async () => (await backend.listVods()).map((v) => ({ kind: "vod", id: v.id })),
   reorder_library: ({ items }) =>

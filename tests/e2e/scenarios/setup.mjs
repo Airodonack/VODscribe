@@ -1,5 +1,6 @@
 // First run: setup (if the tools aren't there yet), then the library, and the
-// speech model downloaded there (if it isn't in yet).
+// speech model, asked for there as the scenarios after it need it (if it isn't
+// in yet): the app asks for it at the first transcription (transcribe-asks).
 
 export default {
   name: "setup",

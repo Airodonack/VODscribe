@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-transcription-needs"
+description = "Enables the transcription_needs command without any pre-configured scope."
+commands.allow = ["transcription_needs"]
+
+[[permission]]
+identifier = "deny-transcription-needs"
+description = "Denies the transcription_needs command without any pre-configured scope."
+commands.deny = ["transcription_needs"]

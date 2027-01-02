@@ -20,7 +20,7 @@ fn has_its_own_tools(app: &TestApp) {
 
 /// The page opened, as it asks for what's still to come then.
 fn opened(app: &TestApp) {
-    app.invoke("download_speech_model", json!({ "asked": false })).unwrap();
+    app.invoke("carry_on_downloads", json!({})).unwrap();
 }
 
 /// The page opened on `app`, its tools there: Deno is asked for, the
@@ -83,16 +83,14 @@ fn deno_is_downloaded_again_after_a_repair_where_setup_never_shows() {
     deno_asked_for(&app);
 }
 
-/// Deno is asked for as the page opens though the speech model is here: one
-/// may have failed without the other, as at a start without a connection
-/// (setup.ts `moreToCome`: "either can be here without the other, as each
-/// may fail or be canceled alone").
+/// Deno is asked for as the page opens though the speech model is here
+/// (speech_model.rs `carry_on`: "Where setup never shows, Deno comes this
+/// way too").
 #[test]
 fn deno_is_downloaded_though_the_speech_model_is_here() {
     let _turn = turn();
     let app = TestApp::new();
     app.worker();
-    assert_eq!(ask(&app, "setup_status").unwrap()["model"], json!(true));
     deno_asked_for(&app);
 }
 
@@ -115,7 +113,7 @@ fn deno_downloading_is_a_job_with_how_far_it_is() {
         "label": "YouTube helper",
         "running": true,
         "progress": listed["progress"],
-        "error": null,
+        "error": null, "awaited": false,
     });
     assert_eq!(listed, expected);
     let told = || app.heard("jobs").pop();

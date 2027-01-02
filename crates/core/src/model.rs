@@ -133,8 +133,8 @@ pub fn speech_model(models_root: &Path) -> &'static ModelSpec {
     &CPU_MODEL
 }
 
-/// Whether the speech model is installed (`speech_model`), which every
-/// transcription needs: one on the GPU falls back to it.
+/// Whether the speech model is installed (`speech_model`): the processor's,
+/// which one on the GPU falls back to where it's here.
 pub fn is_here(models_root: &Path) -> bool {
     let spec = speech_model(models_root);
     is_installed(&model_dir(models_root, spec), spec)
@@ -168,10 +168,39 @@ pub fn turn_down(models_root: &Path, why: &str) -> std::io::Result<()> {
 /// Forgets that the speech model isn't to be downloaded unasked: it's asked
 /// for, or here.
 pub fn forget_turned_down(models_root: &Path) -> std::io::Result<()> {
-    match fs::remove_file(turned_down_mark(models_root)) {
+    remove_mark(&turned_down_mark(models_root))
+}
+
+fn remove_mark(mark: &Path) -> std::io::Result<()> {
+    match fs::remove_file(mark) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         r => r,
     }
+}
+
+/// The file that says the speech model's download was asked for and isn't
+/// over, so the next start after a quit carries it on (`keep_asked`). Repair
+/// deletes it with the folder.
+pub(crate) fn asked_mark(models_root: &Path) -> PathBuf {
+    models_root.join("speech-model-asked")
+}
+
+/// Whether the speech model's download was asked for and isn't over: it's
+/// under way, or a quit cut it short.
+pub fn was_asked(models_root: &Path) -> bool {
+    asked_mark(models_root).is_file()
+}
+
+/// Keeps that the speech model was asked for, till its download is over.
+pub fn keep_asked(models_root: &Path) -> std::io::Result<()> {
+    fs::create_dir_all(models_root)?;
+    fresh::write(&asked_mark(models_root), "")
+}
+
+/// Forgets that the speech model was asked for: it's in, or it failed or was
+/// canceled.
+pub fn forget_asked(models_root: &Path) -> std::io::Result<()> {
+    remove_mark(&asked_mark(models_root))
 }
 
 /// Present with the expected sizes. Hashes are checked when downloading.
@@ -263,6 +292,11 @@ pub fn downloaded(models_root: &Path, spec: &ModelSpec) -> u64 {
     spec.files.iter().map(|f| net::had_of(&staging.join(f.name), f.size)).sum()
 }
 
+/// Bytes `install` still downloads of `spec`.
+pub fn left(models_root: &Path, spec: &ModelSpec) -> u64 {
+    spec.total_bytes().saturating_sub(downloaded(models_root, spec))
+}
+
 /// Deletes what an install of `spec` had downloaded so far (Cancel's).
 pub fn discard(models_root: &Path, spec: &ModelSpec) -> std::io::Result<()> {
     crate::remove_folder(&staging_dir(models_root, spec))
@@ -278,6 +312,12 @@ pub fn uninstall(models_root: &Path, spec: &ModelSpec) -> std::io::Result<()> {
 /// longer used is added here, for `remove_others`. The sherpa-onnx int8
 /// release drops stretches of speech.
 const EARLIER: [&str; 1] = ["sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8"];
+
+/// Whether an earlier version's speech model is here (`EARLIER`): its user
+/// agreed to a download then, and this version's takes its place.
+pub fn had_earlier(models_root: &Path) -> bool {
+    EARLIER.iter().any(|id| models_root.join(id).is_dir())
+}
 
 /// Deletes the model dirs of earlier versions (`EARLIER`) that aren't in
 /// `keep`. Any other folder there is the user's own. None when `models_root`

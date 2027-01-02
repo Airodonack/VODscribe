@@ -49,8 +49,8 @@ fn size(file: &Path) -> u64 {
 /// The size Settings gives for Repair is of what Repair deletes, the
 /// speech model among it, and not the kept videos: after a repair it's
 /// none, the kept video still there (setup.rs `cache_size`: "Bytes of
-/// downloaded files that `clear_cache` would delete"; Settings.svelte:
-/// "Repair deletes the speech model, … tools and unfinished downloads").
+/// downloaded files that `clear_cache` would delete"; Settings.svelte names
+/// the speech model among them where it's here).
 #[test]
 fn the_size_repair_gives_is_what_it_deletes() {
     let app = TestApp::new();
@@ -93,17 +93,18 @@ fn repair_keeps_the_library_transcripts_settings_and_kept_videos() {
     assert_eq!(app.invoke("get_settings", json!({})).unwrap(), settings);
 }
 
-/// After a repair, setup has the tools to download again, and the speech
-/// model comes after them (setup.rs `clear_cache`: "setup runs again
-/// afterwards, and the model downloads after it"; Settings.svelte: "then
-/// sets VODscribe up again").
+/// After a repair, setup has the tools to download again, and the next
+/// transcription asks what to download for it (setup.rs `clear_cache`:
+/// "setup runs again afterwards, and the next transcription asks what to
+/// download for it"; Settings.svelte: "then sets VODscribe up again").
 #[test]
-fn after_a_repair_the_tools_and_model_are_to_be_downloaded_again() {
+fn after_a_repair_the_tools_download_again_and_the_model_when_asked() {
     let app = TestApp::new();
     app.worker();
     let has = |app: &TestApp| {
         let status = app.invoke("setup_status", json!({})).unwrap();
-        (status["yt_dlp"].clone(), status["ffmpeg"].clone(), status["model"].clone())
+        let asks = app.invoke("transcription_needs", json!({})).unwrap();
+        (status["yt_dlp"].clone(), status["ffmpeg"].clone(), json!(asks.is_null()))
     };
     assert_eq!(has(&app), (json!(true), json!(true), json!(true)));
     repair(&app).unwrap();

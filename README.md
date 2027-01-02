@@ -34,12 +34,12 @@ Download VODscribe from [vodscribe.com](https://vodscribe.com/#download). It run
 
 To open it the first time on Windows, choose More info, then Run anyway. On a Mac, drag VODscribe into Applications, open it, choose Done, then Open Anyway in System Settings › Privacy & Security and enter your password. On macOS 14 or earlier, Control-click it in Applications and choose Open.
 
-On first start it downloads what it needs to transcribe, about 1 GB, and checks each file.
+On first start it downloads the tools it needs and checks each file.
 
 ## Your first transcript
 
 1. Paste a VOD's link into "Paste a VOD link…" at the top of the library, or drop a video file on the window.
-2. Press Transcribe on its row; nothing is transcribed until you ask.
+2. Press Transcribe on its row; nothing is transcribed until you ask. The first time, VODscribe asks before it downloads what transcribing needs: about 950 MB, or about 3 GB to use an NVIDIA graphics card.
 3. Type a phrase into "Search for a phrase…" while it works, and click a result to play from there.
 
 ## Everyday use

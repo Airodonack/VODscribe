@@ -67,7 +67,8 @@ export interface Vod {
   status: Status;
   /** 0..1 within the status, within the stretch the row shows. */
   progress: number;
-  /** Why the request shown failed; for one waiting to download, that its site couldn't be reached (crates/core `Stretch::error`). */
+  /** Why the request shown failed; for one waiting to download, that its site couldn't be reached; for one
+   *  paused or ready, that the graphics card didn't take it (crates/core `Stretch::error`). */
   error: string | null;
   /** The stretch the row shows (a request); null when there's none. */
   stretch: number | null;
@@ -333,12 +334,16 @@ export interface SetupStatus {
   js_runtime_managed: boolean;
   /** Setup can download ffmpeg and Deno on this platform. */
   can_install_tools: boolean;
-  /** Bytes of the speech model. */
-  model_bytes: number;
-  /** The speech model is here. Setup doesn't wait for it: it downloads after, as a job (`downloadSpeechModel`). */
-  model: boolean;
   js_runtime: boolean;
   running: boolean;
+}
+
+/** What there is to download before a transcription can be asked for (desktop speech_model.rs `Needs`). */
+export interface TranscriptionNeeds {
+  /** Bytes the processor needs. */
+  processor_bytes: number;
+  /** The graphics card, if it can be used instead, and the bytes it needs. */
+  card: { name: string; bytes: number } | null;
 }
 
 /** Where a download is (crates/core `Progress`). Sizes are null while unknown. */
@@ -383,8 +388,11 @@ export interface Job {
   running: boolean;
   /** 0..1; null while it isn't known (waiting, or just begun). */
   progress: number | null;
-  /** Why it failed: the speech model's download, which stays in the list till it's tried again or canceled. */
+  /** Why it failed: the speech model's download or the GPU add-on's, which stays in the list till it's tried again or
+   *  canceled. */
   error: string | null;
+  /** Transcriptions wait for it: one of those two, with nothing here that can transcribe. */
+  awaited: boolean;
 }
 
 /** What the page hears of a file dropped with no path (receive.rs `Received`):
@@ -852,10 +860,16 @@ export const api = {
   runSetup: () => invoke<void>("run_setup"),
   /** Stops setup's downloads; tools that finished stay. `setupDone` then fires with null. */
   cancelSetup: () => invoke<void>("cancel_setup"),
-  /** Downloads the speech model in the background, if it isn't here: a job in the list. Not `asked` by the user (once
-   *  the rest is set up), it's left alone if they canceled it, and Deno is downloaded too, if there's no JavaScript
-   *  runtime. Transcribing asks for the model too. */
-  downloadSpeechModel: (asked: boolean) => invoke<void>("download_speech_model", { asked }),
+  /** Once set up, at each start: a download for transcribing that a quit cut short, or that a transcription waits for,
+   *  carries on, unless it was canceled, and Deno is downloaded, if there's no JavaScript runtime. Nothing else. */
+  carryOnDownloads: () => invoke<void>("carry_on_downloads"),
+  /** What the user has to choose to download before a transcription can be asked for; null for nothing. Looking for
+   *  the graphics card can take seconds. Asking for a transcription regardless is refused. */
+  transcriptionNeeds: () => invoke<TranscriptionNeeds | null>("transcription_needs"),
+  /** Bytes the processor still needs to transcribe; 0 with its speech model here. */
+  processorBytes: () => invoke<number>("processor_bytes"),
+  /** Downloads the speech model in the background, if it isn't here, as the user asked: a job in the list. */
+  downloadSpeechModel: () => invoke<void>("download_speech_model"),
   /** False for a copy with no update to fetch: not installed from a package, or updated from elsewhere (`updatesFrom`). */
   selfUpdatable: () => invoke<boolean>("self_updatable"),
   /** Where this copy's updates come from, such as "the AUR", if its package turned the app's own off; else null. */
@@ -1046,7 +1060,8 @@ export const api = {
   /** Puts the clips and edits waiting in the order of `ids`. */
   reorderJobs: (ids: number[]) => invoke<void>("reorder_jobs", { ids }),
   /** Takes a job out of the list, or stops it: a clip shows it was canceled, an edit is as it was before; an
-   *  erasure goes on at the next start, as Deno's download does; what waited for the speech model is paused. */
+   *  erasure goes on at the next start, as Deno's download does; what waited for the speech model or the GPU add-on is
+   *  paused. */
   cancelJob: (kind: Job["kind"], id: number) => invoke<void>("cancel_job", { kind, id }),
   showEdit: (id: number) => invoke<void>("show_edit", { id }),
   /** Starts dragging edit `id`'s video out of the window; false if the button came up before it could. */
@@ -1158,6 +1173,9 @@ export const api = {
   /** Transcribes a VOD again: all of it, or with `outdated`, the parts made by an older version. */
   retranscribeVod: (id: number, outdated = false) => invoke<void>("retranscribe_vod", { id, outdated }),
   pauseVod: (id: number) => invoke<void>("pause_vod", { id }),
+  /** Has the processor do the VOD's requests the graphics card didn't take (`refusedBy`), downloading the speech model
+   *  first if it isn't here. Only these: Settings' choice stays. */
+  useProcessor: (id: number) => invoke<void>("use_processor", { id }),
   resumeVod: (id: number) => invoke<void>("resume_vod", { id }),
   /** Searches the library; `typed` (the search box's) gives way to a newer one typed, failing with `OVERTAKEN`.
    *  `exact`: only the matches as typed, which come much sooner (results.ts `inTwo`). */

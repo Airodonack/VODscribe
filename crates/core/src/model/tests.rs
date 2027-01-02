@@ -270,20 +270,20 @@ fn a_model_install_stopped_partway_carries_on_from_the_bytes_it_had() {
 fn what_is_downloaded_is_the_files_it_has_and_the_bytes_of_the_next() {
     let root = TempDir::new("model-downloaded");
     let spec = model("downloaded", &[("a.onnx", &[1; 300]), ("b.weights", &[2; 500]), ("tokens.txt", &[3; 20])]);
-    assert_eq!(downloaded(&root, spec), 0);
+    assert_eq!((downloaded(&root, spec), left(&root, spec)), (0, 820));
     let staging = staging_dir(&root, spec);
     fs::create_dir_all(&staging).unwrap();
     fs::write(staging.join("a.onnx"), [1; 300]).unwrap();
     fs::write(crate::net::part_of(&staging.join("b.weights")), [2; 120]).unwrap();
     fs::write(crate::net::part_of(&staging.join("tokens.txt")), [3; 21]).unwrap();
-    assert_eq!(downloaded(&root, spec), 420);
+    assert_eq!((downloaded(&root, spec), left(&root, spec)), (420, 400));
     fs::remove_dir_all(&staging).unwrap();
     let dest = model_dir(&root, spec);
     fs::create_dir_all(&dest).unwrap();
     for file in spec.files {
         fs::write(dest.join(file.name), vec![0; file.size as usize]).unwrap();
     }
-    assert_eq!(downloaded(&root, spec), 820);
+    assert_eq!((downloaded(&root, spec), left(&root, spec)), (820, 0));
 }
 
 /// A part file a quit left in the staging folder that this install doesn't
@@ -369,6 +369,39 @@ fn a_speech_model_turned_down_stays_so_till_it_is_asked_for_again() {
     forget_turned_down(&root).unwrap();
     forget_turned_down(&root).unwrap();
     assert_eq!(turned_down(&root), None);
+}
+
+/// A speech model asked for is kept so till it's forgotten, a later start's
+/// look included, so one a quit cut short is carried on
+/// (`model.rs` `keep_asked`); nothing says so of one never asked for.
+#[test]
+fn a_speech_model_asked_for_is_kept_till_its_download_is_over() {
+    let root = TempDir::new("model-asked");
+    let models = root.join("models");
+    assert!(!was_asked(&models));
+    keep_asked(&models).unwrap();
+    keep_asked(&models).unwrap();
+    remove_others(&models, &[&CPU_MODEL, &GPU_MODEL]);
+    assert!(was_asked(&models));
+    assert_eq!(turned_down(&models), None, "one mark taken for the other");
+    forget_asked(&models).unwrap();
+    forget_asked(&models).unwrap();
+    assert!(!was_asked(&models));
+}
+
+/// An earlier version's speech model is told from this one's and from a
+/// folder of the user's (`model.rs` `had_earlier`), till it's deleted as
+/// this one's takes its place.
+#[test]
+fn an_earlier_versions_speech_model_is_known_till_this_ones_replaces_it() {
+    let root = TempDir::new("model-earlier");
+    fs::create_dir_all(model_dir(&root, &CPU_MODEL)).unwrap();
+    fs::create_dir_all(root.join("mine")).unwrap();
+    assert!(!had_earlier(&root));
+    fs::create_dir_all(root.join(EARLIER[0])).unwrap();
+    assert!(had_earlier(&root));
+    remove_others(&root, &[&CPU_MODEL, &GPU_MODEL]);
+    assert!(!had_earlier(&root));
 }
 
 /// A link where that's kept, in a library brought from elsewhere, is never

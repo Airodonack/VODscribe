@@ -59,7 +59,7 @@ test("each kind there is has a line with its size, and what there's none of has 
     "Videos VODscribe downloaded or received from other apps",
     "The video files of your clips and edits",
     "1 old library kept because it couldn't be opened, but not its videos and clips",
-    "The speech model, tools and GPU add-on",
+    "What VODscribe downloaded to run and to transcribe",
     "Your settings, and the cookies of the sites' players",
   ]);
   assert.equal(all[1].size, formatBytes(3 * GB));

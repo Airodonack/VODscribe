@@ -228,6 +228,12 @@ pub fn is_installed(pack_dir: &Path) -> bool {
     fs::read_to_string(marker(pack_dir)).is_ok_and(|v| v.trim() == PACK_VERSION)
 }
 
+/// Whether a pack was installed here, this version's or an earlier one's:
+/// its user agreed to the download then.
+pub fn was_installed(pack_dir: &Path) -> bool {
+    marker(pack_dir).is_file()
+}
+
 /// Bytes `install` downloads on this platform (0 where there's no pack).
 pub fn download_size(pack_dir: &Path) -> u64 {
     platform(pack_dir).map_or(0, |p| p.parts().map(|(_, w)| w.size).sum::<u64>())

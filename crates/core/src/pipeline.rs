@@ -46,7 +46,7 @@ pub const AUDIO_FAILED: i32 = 66;
 /// graphics card's, so another device is tried (`transcribe`), as it isn't
 /// for the audio's failure, the library's or a stop.
 #[derive(Debug)]
-struct WorkerFailed(String);
+pub struct WorkerFailed(String);
 
 impl std::fmt::Display for WorkerFailed {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
@@ -82,7 +82,8 @@ pub struct WorkerSpec {
 
 pub struct Transcription {
     pub worker: WorkerSpec,
-    /// Used if `worker` itself fails, e.g. the GPU runs out of memory.
+    /// Used if `worker` itself fails, e.g. the GPU runs out of memory; None
+    /// where there's no other, and the failure (`WorkerFailed`) is the job's.
     pub fallback: Option<WorkerSpec>,
 }
 

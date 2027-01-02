@@ -18,9 +18,9 @@ export const statusLabel: Record<Status, string> = {
   none: "",
 };
 
-/** How the speech model's download is, for the transcriptions that wait for
- *  it: on its way, failed, or null, it's here (speechModel.svelte.ts). */
-export type ModelWait = "coming" | "failed" | null;
+/** The download a request waits for, its audio here, and why it failed, if
+ *  it did; null with none to wait for (speechModel.svelte.ts). */
+export type Wait = { what: "speech model" | "GPU add-on"; failed: string | null } | null;
 
 /** `statusLabel` for a request of VOD `vod`: one whose file is on this
  *  computer, its own or its video kept, has nothing to wait to download. */
@@ -38,16 +38,22 @@ export const waitsForSite = (request: Pick<Vod, "status" | "error">) => request.
 /** What's said of one, pointed at. */
 export const KEEPS_TRYING = "The site can't be reached. VODscribe keeps trying.";
 
+/** Why the graphics card didn't take `request`, or didn't finish it, if so:
+ *  paused, it's the user's to try again or have the processor do it; ready,
+ *  it waits for the processor (apps/desktop worker.rs `Refused`). */
+export const refusedBy = (request: Pick<Vod, "status" | "error">): string | null =>
+  request.status === "paused" || request.status === "ready" ? request.error : null;
+
 /** The state of `request`, of VOD `vod`, in words: its status, or that it waits
- *  for its site, or, its audio here, for the speech model (`model`). */
+ *  for its site, or, its audio here, for a download (`wait`). */
 export function requestSays(
   request: Pick<Vod, "status" | "error">,
   vod: Pick<Vod, "platform" | "media"> | null,
-  model: ModelWait = null,
+  wait: Wait = null,
 ): string {
   if (waitsForSite(request)) return "Waiting for a connection";
-  if (request.status !== "ready" || model === null) return statusOf(request.status, vod);
-  return model === "coming" ? "Waiting for the speech model" : "The speech model didn't download";
+  if (request.status !== "ready" || wait === null) return statusOf(request.status, vod);
+  return wait.failed === null ? `Waiting for the ${wait.what}` : `The ${wait.what} didn't download`;
 }
 
 /** Whether `request`, as far as it's got (`live`), is a part of a VOD with

@@ -244,6 +244,7 @@ fn keep_video_while_transcribing_all_of_it_downloads_the_video_waits_for_that() 
     let whole = a_rumble_vod(&app, "r1");
     let begun = Gate::new();
     app.yt_dlp.holds(&begun);
+    app.awaits_model();
     app.invoke("transcribe_stretch", json!({ "vodId": whole.id, "start": 0.0, "end": null })).unwrap();
     begun.reached();
     assert_eq!(keep(&app, whole.id), Ok(Value::Null));
@@ -1039,6 +1040,7 @@ fn asking(app: &TestApp, command: &'static str, id: i64) -> mpsc::Receiver<CmdRe
 
 /// Transcribe pressed for all of VOD `id`, as the page asks.
 fn transcribe_all(app: &TestApp, id: i64) {
+    app.awaits_model();
     app.invoke("transcribe_stretch", json!({ "vodId": id, "start": 0.0, "end": null })).unwrap();
 }
 

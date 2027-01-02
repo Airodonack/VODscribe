@@ -8,7 +8,7 @@
   // being made; clicked, it opens the list above it: each job with its name,
   // what it's doing and how far, and Cancel; past three, "N more" shows the
   // rest. The clips and edits waiting can be dragged into another order. A
-  // speech model that didn't download stays, with why and Try again. Shown
+  // speech model or GPU add-on that didn't download stays, with why and Try again. Shown
   // only while there's something to show.
   import { onMount } from "svelte";
   import { api, events, type Job } from "./api";
@@ -19,6 +19,7 @@
   import Popover from "./Popover.svelte";
   import Progress from "./Progress.svelte";
   import { Reorder } from "./reorder.svelte";
+  import { speechModel } from "./speechModel.svelte";
   import Spinner from "./Spinner.svelte";
 
   let jobs = $state<Job[]>([]);
@@ -96,8 +97,8 @@
   // It leaves the list with the news that it's out of the queue (one being
   // made, once its ffmpeg has ended).
   const cancel = (job: Job) => void api.cancelJob(job.kind, job.id).catch((e) => console.error("cancel job", e));
-  // Only the speech model's download fails and stays; the news says how it goes.
-  const retry = () => void api.downloadSpeechModel(true).catch((e) => console.error("retry job", e));
+  // Only what transcribing downloads fails and stays; the news says how it goes.
+  const retry = (job: Job) => speechModel.again(job.kind);
 </script>
 
 {#snippet inner(job: Job)}
@@ -113,16 +114,11 @@
     {/if}
   </span>
   {#if job.error !== null}
-    <button class="row-act retry" onclick={retry} title="Try again" aria-label="Try again: {job.label}">
+    <button class="row-act retry" onclick={() => retry(job)} title="Try again" aria-label="Try again: {job.label}">
       <Icon name="redo" size={15} />
     </button>
   {/if}
-  <button
-    class="row-act cancel"
-    onclick={() => cancel(job)}
-    title={cancelHint(job.kind)}
-    aria-label="Cancel {job.label}"
-  >
+  <button class="row-act cancel" onclick={() => cancel(job)} title={cancelHint(job)} aria-label="Cancel {job.label}">
     <Icon name="x" size={15} />
   </button>
 {/snippet}

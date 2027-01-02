@@ -38,7 +38,7 @@ export function goes(l: EraseListing): Line[] {
       text: `${count(l.aside, "old library", "old libraries")} kept because ${l.aside === 1 ? "it" : "they"} couldn't be opened, but not ${l.aside === 1 ? "its" : "their"} videos and clips`,
       size: size(l.aside_bytes),
     });
-  if (l.tools) lines.push({ text: "The speech model, tools and GPU add-on", size: size(l.tools) });
+  if (l.tools) lines.push({ text: "What VODscribe downloaded to run and to transcribe", size: size(l.tools) });
   lines.push({ text: "Your settings, and the cookies of the sites' players" });
   return lines;
 }

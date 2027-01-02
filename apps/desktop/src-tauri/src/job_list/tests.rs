@@ -312,11 +312,11 @@ fn a_job_is_sent_as_the_page_reads_it() {
         listed(&app),
         [
             json!({
-                "kind": "clip", "id": making, "label": "Clip at 0:10", "running": true, "progress": null, "error": null,
+                "kind": "clip", "id": making, "label": "Clip at 0:10", "running": true, "progress": null, "error": null, "awaited": false,
             }),
             json!({
                 "kind": "clip", "id": waiting, "label": "Clip at 0:30", "running": false, "progress": null,
-                "error": null,
+                "error": null, "awaited": false,
             }),
         ]
     );
@@ -510,6 +510,7 @@ fn every_kind_of_job_is_answered_as_the_page_declares_it() {
         running: true,
         progress: Some(0.5),
         error: None,
+        awaited: false,
     });
     let waiting = Job { running: false, progress: None, ..jobs[0].clone() };
     let failed = Job { error: Some("http status: 503".into()), ..waiting.clone() };
@@ -555,6 +556,7 @@ fn canceling_an_edits_transcription_leaves_its_paused_part() {
     let edit = app.edit_of(&[(vod.id, 0.0, 60.0), (vod.id, 100.0, 160.0)]);
     let state = app.state();
     let (_held, _) = state.worker.hold_starts();
+    app.awaits_model();
     app.invoke("transcribe_edit", json!({ "id": edit })).unwrap();
     let requests = app.db().requests(vod.id).unwrap();
     app.db().set_stretch_status(requests[0].id, vodscribe_core::db::Status::Paused, 0.0, None).unwrap();

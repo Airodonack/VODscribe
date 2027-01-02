@@ -18,6 +18,7 @@ const job = (kind, id, running = false, progress = null) => ({
   running,
   progress,
   error: null,
+  awaited: false,
 });
 
 /** The speech model's download, failed for want of room. @type {import("./api").Job} */
@@ -140,13 +141,20 @@ test("the speech model says it's downloading and how far, or why it failed", () 
   assert.equal(jobLine(failedModel), "Failed · There's no room for it on your disk. It takes 950 MB.");
 });
 
+/** jobs.ts `summary`: "A speech model or GPU add-on that failed to download says so". */
+test("the line says the GPU add-on couldn't be downloaded", () => {
+  assert.equal(summary([{ ...job("addon", 0), error: "http status: 503" }]), "Couldn't download the GPU add-on");
+});
+
 /** jobs.ts `cancelHint`: "what comes of it, where that isn't plain". */
-test("Cancel says what comes of an erasure and of the speech model's and the YouTube helper's downloads", () => {
-  assert.equal(cancelHint("clip"), "Cancel");
-  assert.equal(cancelHint("addon"), "Cancel");
-  assert.equal(cancelHint("erase"), "Cancel: the rest is erased when VODscribe next starts");
-  assert.equal(cancelHint("model"), "Cancel: it downloads when you next transcribe");
-  assert.equal(cancelHint("deno"), "Cancel: it downloads when VODscribe next starts");
+test("Cancel says what comes of an erasure and of the downloads that something waits for", () => {
+  assert.equal(cancelHint(job("clip", 1)), "Cancel");
+  assert.equal(cancelHint(job("addon", 0)), "Cancel");
+  const paused = "Cancel: transcriptions waiting for it are paused";
+  assert.equal(cancelHint({ ...job("addon", 0), awaited: true }), paused);
+  assert.equal(cancelHint(job("model", 0)), paused);
+  assert.equal(cancelHint(job("erase", 1)), "Cancel: the rest is erased when VODscribe next starts");
+  assert.equal(cancelHint(job("deno", 0)), "Cancel: it downloads when VODscribe next starts");
 });
 
 /** jobs.ts `jobLine`: "that it waits, its turn or for ffmpeg"; `summary`: "`ffmpeg` ... comes first of all if one waits for it". */

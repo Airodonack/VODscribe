@@ -49,7 +49,7 @@ Svelte components (`.svelte`), modules (`.ts`) and stores (`.svelte.ts`). The we
 - `kept.ts`: what's been read of recent VODs, kept for the session.
 - `Jobs.svelte`: the jobs under way at the bottom of the library.
 - `jobs.ts`: what the jobs list says.
-- `speechModel.svelte.ts`: the speech model's download, for the transcriptions that wait for it.
+- `speechModel.svelte.ts`: the question before the first transcription's download, and that download, for the transcriptions that wait for it.
 - `videos.svelte.ts`: whole videos downloaded on request.
 - `playable.ts`: what this computer's web view plays, asked at each start.
 - `ResolveNote.svelte`, `resolveDrop.svelte.ts`: the note at a drop on DaVinci Resolve on Linux, which can't read MP4.

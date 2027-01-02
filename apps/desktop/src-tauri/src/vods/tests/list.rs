@@ -42,6 +42,7 @@ fn row(app: &TestApp, id: i64) -> Vod {
 
 /// Asks for `start`..`end` seconds of VOD `id` to be transcribed, as Transcribe does.
 fn ask(app: &TestApp, id: i64, start: f64, end: Option<f64>) -> Value {
+    app.awaits_model();
     app.invoke("transcribe_stretch", json!({ "vodId": id, "start": start, "end": end })).unwrap()
 }
 

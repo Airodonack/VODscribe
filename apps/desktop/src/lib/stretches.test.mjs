@@ -12,6 +12,7 @@ import {
   lineStep,
   noteOf,
   partToCome,
+  refusedBy,
   requestDetail,
   requestSays,
   showsProgress,
@@ -386,22 +387,43 @@ test("the first lines of a long VOD are read soon after they're written", () => 
 });
 
 /**
- * stretches.ts `requestSays`: "or, its audio here, for the speech model": it
- * says so, or that the model didn't download; a request at any other stage
- * says its own.
+ * stretches.ts `requestSays`: "or, its audio here, for a download": it says
+ * so, or that it didn't download; a request at any other stage says its own.
  */
-test("a request with its audio here says it waits for the speech model while that isn't", () => {
+test("a request with its audio here says which download it waits for", () => {
   const site = { platform: /** @type {const} */ ("twitch"), media: false };
-  const says = (/** @type {import("./api").Status} */ status, /** @type {import("./stretches").ModelWait} */ model) =>
-    requestSays({ status, error: null }, site, model);
-  assert.equal(says("ready", "coming"), "Waiting for the speech model");
-  assert.equal(says("ready", "failed"), "The speech model didn't download");
+  const says = (/** @type {import("./api").Status} */ status, /** @type {import("./stretches").Wait} */ wait) =>
+    requestSays({ status, error: null }, site, wait);
+  /** @type {import("./stretches").Wait} */
+  const model = { what: "speech model", failed: null };
+  /** @type {import("./stretches").Wait} */
+  const addon = { what: "GPU add-on", failed: null };
+  assert.equal(says("ready", model), "Waiting for the speech model");
+  assert.equal(says("ready", addon), "Waiting for the GPU add-on");
+  assert.equal(says("ready", { ...model, failed: "http status: 503" }), "The speech model didn't download");
+  assert.equal(says("ready", { ...addon, failed: "http status: 503" }), "The GPU add-on didn't download");
   assert.equal(says("ready", null), "Waiting to transcribe", "the model is here");
+  /** @type {import("./stretches").Wait[]} */
+  const waits = [model, { ...addon, failed: "http status: 503" }, null];
   for (const status of /** @type {const} */ (["queued", "downloading", "transcribing", "paused", "error", "none"])) {
-    for (const model of /** @type {const} */ (["coming", "failed", null])) {
-      assert.equal(says(status, model), statusLabel[status], `${status}, ${model}`);
-    }
+    for (const wait of waits) assert.equal(says(status, wait), statusLabel[status], `${status}, ${wait?.what}`);
   }
+});
+
+/**
+ * stretches.ts `refusedBy`: "Why the graphics card didn't take `request`, or
+ * didn't finish it": only of one paused or ready, as one waiting to download
+ * has why its site couldn't be reached there, and one that failed why.
+ */
+test("only a request paused or ready has why the graphics card didn't take it", () => {
+  const error = "Your graphics card has too little memory free.";
+  for (const status of /** @type {const} */ (["paused", "ready"])) {
+    assert.equal(refusedBy({ status, error }), error);
+    assert.equal(refusedBy({ status, error: null }), null);
+  }
+  for (const status of /** @type {const} */ (["queued", "downloading", "transcribing", "error", "none", "done"]))
+    assert.equal(refusedBy({ status, error }), null, status);
+  assert.equal(requestSays({ status: "paused", error }, null), "Paused");
 });
 
 /**

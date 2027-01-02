@@ -2,7 +2,6 @@
 //! cancel, and yt-dlp's update (`setup_status`, `run_setup`,
 //! `cancel_setup`, `update_yt_dlp`, `self_updatable`, `updates_from`).
 
-use vodscribe_core::model::CPU_MODEL;
 use vodscribe_core::testkit::Gate;
 use vodscribe_core::testkit::tools::{Fake, fake, path_for};
 
@@ -46,8 +45,8 @@ fn held_setup(app: &TestApp) -> (Gate, Heard<'_>) {
 }
 
 /// Setup says what the computer has and what it would download: VODscribe's
-/// own yt-dlp and ffmpeg, the speech model once it's there, and no
-/// JavaScript runtime on a computer without one (setup.rs `SetupStatus`).
+/// own yt-dlp and ffmpeg, and no JavaScript runtime on a computer without
+/// one (setup.rs `SetupStatus`); nothing of the speech model.
 #[test]
 fn setup_says_what_the_computer_has_and_lacks() {
     let app = TestApp::new();
@@ -57,21 +56,15 @@ fn setup_says_what_the_computer_has_and_lacks() {
         "yt_dlp_managed": true,
         "ffmpeg": true,
         "ffmpeg_managed": true,
-        "model": false,
         "js_runtime": false,
         "js_runtime_managed": false,
         "can_install_tools": true,
-        "model_bytes": CPU_MODEL.total_bytes(),
         "running": false,
     });
     assert_eq!(status, expected);
     app.lacks_yt_dlp();
-    app.worker();
     let status = ask(&app, "setup_status").unwrap();
-    assert_eq!(
-        (&status["yt_dlp"], &status["yt_dlp_managed"], &status["model"]),
-        (&json!(false), &json!(false), &json!(true))
-    );
+    assert_eq!((&status["yt_dlp"], &status["yt_dlp_managed"]), (&json!(false), &json!(false)));
 }
 
 /// A yt-dlp or JavaScript runtime the computer has counts, but not as
@@ -128,10 +121,10 @@ fn setup_downloads_deno_where_the_computers_node_is_too_old() {
     assert!(!asked.requests().is_empty(), "Deno wasn't asked for");
 }
 
-/// Setup is done once the tools are here: it leaves the speech model to a
-/// job of its own, and downloads nothing of it (setup.rs `run_setup`: "The
-/// speech model comes after, as a job, once the library shows"). It says the
-/// model isn't here, and its size, for the page to say so.
+/// Setup is done once the tools are here, and downloads nothing of the speech
+/// model, nor does the library that shows after it (setup.rs `run_setup`:
+/// "What transcribing needs isn't setup's: it's asked about at the first
+/// transcription").
 #[test]
 fn setup_ends_without_the_speech_model() {
     let app = TestApp::new();
@@ -141,9 +134,9 @@ fn setup_ends_without_the_speech_model() {
     let done = Heard::of(&app, "setup-done");
     ask(&app, "run_setup").unwrap();
     assert_eq!(done.first(), Value::Null);
-    let status = ask(&app, "setup_status").unwrap();
-    assert_eq!((&status["model"], &status["model_bytes"]), (&json!(false), &json!(model.total_bytes())));
-    assert!(recorded.requests().is_empty(), "setup asked for the speech model");
+    std::fs::write(deps::managed_path(&app.paths().bin(), "deno"), b"").unwrap();
+    app.invoke("carry_on_downloads", json!({})).unwrap();
+    assert!(recorded.requests().is_empty(), "the speech model was asked for");
     assert_eq!(app.invoke("list_jobs", json!({})), Ok(json!([])));
 }
 
@@ -185,10 +178,10 @@ fn setup_in_a_test_that_names_no_host_reaches_nothing_real() {
     let app = TestApp::new();
     // Deno is optional: without it, setup ends well.
     asks(&app, "run_setup", "setup-done", deps::deno().unwrap().url, Value::is_null);
-    // The speech model, which comes after setup, as a job that failed says.
+    // The speech model, as a job that failed says.
     let models = "https://dl.vodscribe.com/models/";
     assert!(app.net.fakes(models), "{models} would be asked for real");
-    app.invoke("download_speech_model", json!({ "asked": false })).unwrap();
+    app.invoke("download_speech_model", json!({})).unwrap();
     let failed = |jobs: Value| jobs[0]["error"].as_str().is_some_and(|e| e.contains("404"));
     eventually("the model refused", || failed(app.invoke("list_jobs", json!({})).unwrap()));
     // Not on a Mac, which has no GPU add-on.

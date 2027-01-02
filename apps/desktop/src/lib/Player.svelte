@@ -48,6 +48,7 @@
   import { videoDownloads } from "./videos.svelte";
   import { carryChosen, chosenClips, chosenSegments, clipSegments, removeChosenClips } from "./bulk";
   import { snippets } from "./selection.svelte";
+  import { speechModel } from "./speechModel.svelte";
   import { gaps, transcribeChoices, transcribeRest, transcribeStretchOf } from "./stretches";
   import { shortMode } from "./shortMode.svelte";
   import { toast } from "./toasts.svelte";
@@ -615,13 +616,18 @@
   );
   async function transcribe() {
     transcribeError = null;
-    // As it is now: picking may change while the requests go.
+    // As it is now: picking may change while the requests go, or while it's asked what to download.
     const ranges = chosenRanges;
+    const { id } = vod;
+    const now = vod;
     try {
-      if (ranges.length) for (const r of ranges) await api.transcribeStretch(vod.id, r.start, r.end);
+      if (ranges.length)
+        await speechModel.whenReady(async () => {
+          for (const r of ranges) await api.transcribeStretch(id, r.start, r.end);
+        });
       // The rest: of a VOD with none transcribed, all of it, unless that's
       // asked for already (pressed again while it waits).
-      else if (vod.transcribed !== "all") await transcribeRest(vod, api);
+      else if (now.transcribed !== "all") await speechModel.whenReady(() => transcribeRest(now, api));
       else if (!again) transcribeError = "Only finished VODs can be transcribed again.";
       else if (
         await ask(
@@ -629,7 +635,7 @@
           "Transcribe again",
         )
       )
-        await api.retranscribeVod(vod.id);
+        await speechModel.whenReady(() => api.retranscribeVod(id));
     } catch (e) {
       transcribeError = String(e);
     }

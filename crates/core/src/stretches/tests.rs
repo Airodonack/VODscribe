@@ -398,6 +398,34 @@ fn forgetting_the_downloads_has_requests_waiting_to_transcribe_download_again() 
     assert_eq!((paused.status, paused.audio_here), (Status::Paused, false), "paused stays, its audio gone");
 }
 
+/// A request the graphics card didn't take says why while it's paused, in
+/// the VOD's row too, and, asked of the processor, while it waits for its
+/// model (stretches.rs `Stretch::refused`, `Db::for_processor`). Resumed
+/// without that, it's the card's again; its audio forgotten, it downloads
+/// as any other.
+#[test]
+fn a_request_the_card_didnt_take_says_why_till_its_asked_again() {
+    let (db, vod) = vod_of(600.0);
+    let why = "Your graphics card has too little memory free.";
+    let id = db.request(vod, 0.0, None).unwrap().id;
+    let now = || db.stretch(id).unwrap().unwrap();
+    let waiting = || db.for_processor().unwrap().iter().map(|s| s.id).collect::<Vec<_>>();
+    db.set_stretch_status(id, Status::Paused, 0.4, Some(why)).unwrap();
+    assert_eq!((now().refused(), waiting()), (Some(why), vec![]));
+    let row = db.vod(vod).unwrap().unwrap();
+    assert_eq!((row.status, row.error.as_deref()), (Status::Paused, Some(why)));
+    db.requeue_request(id, Status::Ready, 0.4, Some(why)).unwrap();
+    assert_eq!((now().refused(), waiting()), (Some(why), vec![id]));
+    db.requeue_request(id, Status::Ready, 0.4, None).unwrap();
+    assert_eq!((now().refused(), waiting()), (None, vec![]));
+    db.requeue_request(id, Status::Ready, 0.4, Some(why)).unwrap();
+    db.forget_downloads().unwrap();
+    assert_eq!((now().status, now().error, waiting()), (Status::Queued, None, vec![]));
+    // A failure is another thing.
+    db.set_stretch_status(id, Status::Error, 0.0, Some("It broke.")).unwrap();
+    assert_eq!(now().refused(), None);
+}
+
 /// stretches.rs `Db::end_request`: "keeping what it transcribed: done from
 /// its start to where it reached, or gone if it reached nothing" (the VOD
 /// that reached nothing is `a_request_stopped_before_any_line_leaves_the_vod_

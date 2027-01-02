@@ -269,6 +269,7 @@ fn a_removed_vods_download_or_transcription_stops_where_it_is() {
     let vod = a_site_vod(&app);
     let begun = Gate::new();
     app.yt_dlp.holds(&begun);
+    app.awaits_model();
     app.invoke("transcribe_stretch", json!({ "vodId": vod.id, "start": 0.0, "end": null })).unwrap();
     begun.reached();
     remove(&app, vod.id);
@@ -289,6 +290,7 @@ fn a_removed_vods_partial_download_leaves_no_files() {
     let vod = a_site_vod(&app);
     let halfway = Gate::new();
     app.yt_dlp.holds_at(0.5, &halfway);
+    app.awaits_model();
     app.invoke("transcribe_stretch", json!({ "vodId": vod.id, "start": 0.0, "end": null })).unwrap();
     halfway.reached();
     let audio = app.paths().source_audio(vod.id, "m4a");
@@ -2110,6 +2112,7 @@ fn removing_a_vod_with_its_video_carries_the_edits_transcription_to_the_stretch_
     let vod = a_site_vod(&app);
     let (edit, _) = an_edit(&app, vod.id, 20.0, 30.0);
     // No test installs the transcriber: the request waits.
+    app.awaits_model();
     app.invoke("transcribe_edit", json!({ "id": edit })).unwrap();
     assert_eq!(remove_with_video(&app, vod.id), Value::Null);
     let kept = pieces(&app, edit)[0]["vod_id"].as_i64().unwrap();
@@ -2130,6 +2133,7 @@ fn a_kept_stretchs_transcription_starts_though_another_couldnt_be_kept() {
     let vod = a_site_vod(&app);
     let edit = app.edit_of(&[(vod.id, 5.0, 10.0), (vod.id, 45.0, 55.0)]);
     // The first piece's, waiting for the transcriber, which no test installs.
+    app.awaits_model();
     app.invoke("transcribe_edit", json!({ "id": edit, "vodId": vod.id, "start": 5.0, "end": 10.0 })).unwrap();
     let [asked] = app.requests(vod.id).try_into().unwrap();
     app.ready(asked.id);
@@ -2163,6 +2167,7 @@ fn a_removed_vods_partial_video_goes_though_an_edits_transcription_waits() {
         // The edit's asked first, then the VOD's, ahead of it.
         let state = app.state();
         let (_held, _) = state.worker.hold_starts();
+        app.awaits_model();
         app.invoke("transcribe_edit", json!({ "id": edit })).unwrap();
         let whole = app.asked(vod.id, 0.0, None);
         app.db().keep_place_first(Queue::Transcribe, whole);
@@ -2187,6 +2192,7 @@ fn an_edits_transcription_of_a_removed_vod_carries_on_after_a_quit() {
     let edit = app.edit_of(&[(vod, 300.0, 360.0)]);
     let deleted = app.edit_of(&[(vod, 100.0, 160.0)]);
     for id in [edit, deleted] {
+        app.awaits_model();
         app.invoke("transcribe_edit", json!({ "id": id })).unwrap();
     }
     remove(&app, vod);

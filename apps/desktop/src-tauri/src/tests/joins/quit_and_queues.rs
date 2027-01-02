@@ -44,6 +44,7 @@ struct Work {
 
 /// Transcribe asked for all of VOD `vod`: the request's id.
 fn transcribe(app: &TestApp, vod: i64) -> i64 {
+    app.awaits_model();
     let asked = app.invoke("transcribe_stretch", json!({ "vodId": vod, "start": 0.0, "end": null })).unwrap();
     asked["id"].as_i64().unwrap()
 }

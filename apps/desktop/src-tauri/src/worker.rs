@@ -656,11 +656,15 @@ fn next_job(stage: Stage, ctx: &Ctx, away: &[Away]) -> Result<Picked> {
             Ok(Picked { job: found.map(|(vod, stretch)| (vod, stretch, turn)), passed })
         }
         Stage::Transcribe => {
-            // On its way (speech_model.rs), or canceled: those downloaded wait for it.
-            if !model::is_here(&ctx.paths.models()) {
+            // What transcribes is on its way (speech_model.rs), or canceled:
+            // those downloaded wait for it. One the card didn't take waits
+            // for the processor's model.
+            if !crate::speech_model::can_transcribe(&ctx.paths) {
                 return Ok(Picked::default());
             }
-            Ok(Picked { job: ctx.db.next_stretch(Status::Ready, false)?.map(|(v, s)| (v, s, None)), passed: false })
+            let processor = model::is_here(&ctx.paths.models());
+            let found = ctx.db.next_stretch_where(Status::Ready, false, |_, s| processor || s.refused().is_none())?;
+            Ok(Picked { job: found.map(|(v, s)| (v, s, None)), passed: false })
         }
     }
 }
@@ -698,6 +702,14 @@ fn finish(
                 Stage::Transcribe => Status::Ready,
             };
             db.set_stretch_status(stretch_id, queued, 0.0, None)?
+        }
+        // The card didn't take it, and the processor's model isn't here: the
+        // user says what next. Asked for meanwhile, it waits for that.
+        (Err(e), None) if let Some(why) = e.downcast_ref::<Refused>() => {
+            let models = paths.models();
+            let asked = model::is_here(&models) || model::was_asked(&models);
+            let status = if asked { Status::Ready } else { Status::Paused };
+            db.set_stretch_status(stretch_id, status, progress, Some(&why.to_string()))?
         }
         // The VOD may have been deleted while running; ignore that case. (No
         // row to change is no error.)
@@ -922,7 +934,7 @@ fn transcribe(ctx: &mut Ctx, vod: &Vod, stretch: &Stretch, flag: &AtomicBool, pr
         return Ok(());
     };
     let ffmpeg = tools::find_ffmpeg(&ctx.paths.bin()).context(NO_FFMPEG)?;
-    let (transcription, note) = plan_transcription(&ctx.paths, bundled_lib_dir(&ctx.app))?;
+    let (transcription, note) = plan_transcription(&ctx.paths, bundled_lib_dir(&ctx.app), stretch.refused().is_some())?;
     ctx.db.set_note(vod.id, note.as_deref())?;
     ctx.emit_vod(vod.id);
 
@@ -950,15 +962,24 @@ fn transcribe(ctx: &mut Ctx, vod: &Vod, stretch: &Stretch, flag: &AtomicBool, pr
         &mut notice,
     );
     ctx.on_card.store(false, Ordering::Relaxed);
-    transcribed.inspect_err(|e| {
-        // A download damaged on the disk since it came goes: Retry reads
-        // the one that's there, and would fail the same way each time,
-        // where with none it downloads it again (`vods::requeue`). A file
-        // from anywhere else is the user's, or their kept video.
-        if e.is::<pipeline::Unreadable>() && audio.path.parent() == Some(ctx.paths.work().as_path()) {
-            let _ = std::fs::remove_file(&audio.path);
-        }
-    })?;
+    let card_alone = transcription.worker.provider == "cuda" && transcription.fallback.is_none();
+    transcribed
+        .map_err(|e| {
+            if card_alone && e.is::<pipeline::WorkerFailed>() && !flag.load(Ordering::Relaxed) {
+                eprintln!("GPU transcription failed: {e:#}");
+                return Refused::Failed.into();
+            }
+            e
+        })
+        .inspect_err(|e| {
+            // A download damaged on the disk since it came goes: Retry reads
+            // the one that's there, and would fail the same way each time,
+            // where with none it downloads it again (`vods::requeue`). A file
+            // from anywhere else is the user's, or their kept video.
+            if e.is::<pipeline::Unreadable>() && audio.path.parent() == Some(ctx.paths.work().as_path()) {
+                let _ = std::fs::remove_file(&audio.path);
+            }
+        })?;
     pipeline::remove_section(&ctx.paths, vod.id, stretch.id);
     // The whole audio stays while another request of the VOD may use it.
     if ctx.db.requests(vod.id)?.is_empty() {
@@ -980,13 +1001,60 @@ fn bundled_lib_dir(app: &AppHandle) -> Option<std::path::PathBuf> {
     Some(dir)
 }
 
+/// Why the graphics card didn't take a job, or didn't finish it: what the
+/// job says, paused, where the processor's model isn't here to do it instead
+/// (`Stretch::refused`); where it is, the VOD's note says it (`note`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Refused {
+    NotInstalled,
+    NoCard,
+    SmallCard,
+    LittleFree,
+    NoWorker,
+    Failed,
+}
+
+impl Refused {
+    /// The VOD's note, the processor doing it.
+    fn note(self) -> &'static str {
+        match self {
+            Refused::NotInstalled => "Transcribed with the processor: the GPU add-on isn't installed.",
+            Refused::NoCard => "Transcribed with the processor: no NVIDIA graphics card was found.",
+            Refused::SmallCard => "Transcribed with the processor: the graphics card has too little memory.",
+            Refused::LittleFree => "Transcribed with the processor: the graphics card had too little memory free.",
+            Refused::NoWorker => "Transcribed with the processor: this version of VODscribe can't use graphics cards.",
+            // (`pipeline::transcribe` says so itself.)
+            Refused::Failed => "Transcribed with the processor: the graphics card ran into a problem.",
+        }
+    }
+}
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(match self {
+            Refused::NotInstalled => "The GPU add-on isn't installed.",
+            Refused::NoCard => "No NVIDIA graphics card was found.",
+            Refused::SmallCard => "Your graphics card has too little memory.",
+            Refused::LittleFree => "Your graphics card has too little memory free.",
+            Refused::NoWorker => "This version of VODscribe can't use graphics cards.",
+            Refused::Failed => "Your graphics card ran into a problem.",
+        })
+    }
+}
+
+impl std::error::Error for Refused {}
+
 /// Picks the worker for the next job. GPU is used only when selected, installed
-/// and free enough; otherwise the CPU runs it and the note says why. The GPU
-/// worker searches `bundled_libs` before the add-on's folder.
+/// and free enough; otherwise the CPU runs it and the note says why, or, its
+/// model not here, the job isn't taken (`Refused`). One the card `refused`
+/// before is the processor's. The GPU worker searches `bundled_libs` before
+/// the add-on's folder.
 fn plan_transcription(
     paths: &Paths,
     bundled_libs: Option<std::path::PathBuf>,
+    refused: bool,
 ) -> Result<(Transcription, Option<String>)> {
+    let processor = model::is_here(&paths.models());
     let cpu = WorkerSpec {
         program: tools::sidecar("vodscribe-worker").context("transcription worker")?,
         model_id: model::CPU_MODEL.id,
@@ -996,25 +1064,33 @@ fn plan_transcription(
         lib_dirs: Vec::new(),
     };
     let cpu_only = |note: Option<String>| (Transcription { worker: cpu.clone(), fallback: None }, note);
-    if Settings::load(&paths.settings()).device != Device::Gpu {
+    if processor && refused {
+        return Ok(cpu_only(Some("Transcribed with the processor.".into())));
+    }
+    // (Without the processor's model only the card was there to begin this,
+    // whatever was chosen since.)
+    if processor && Settings::load(&paths.settings()).device != Device::Gpu {
         return Ok(cpu_only(None));
     }
     let pack = paths.gpu_pack();
-    let skip = |why: &str| Ok(cpu_only(Some(format!("Transcribed with the processor: {why}."))));
-    if !gpu::is_installed(&pack) || !model::is_installed(&paths.gpu_model_dir(), &model::GPU_MODEL) {
-        return skip("the GPU add-on isn't installed");
+    let skip = |why: Refused| match processor {
+        true => Ok(cpu_only(Some(why.note().into()))),
+        false => Err(why.into()),
+    };
+    if !crate::setup::addon_installed(paths) {
+        return skip(Refused::NotInstalled);
     }
     let Some(info) = gpu::detect(&paths.bin()) else {
-        return skip("no NVIDIA graphics card was found");
+        return skip(Refused::NoCard);
     };
     if info.total_mb < gpu::MIN_FREE_MB {
-        return skip("the graphics card has too little memory");
+        return skip(Refused::SmallCard);
     }
     let Some(batch) = gpu::batch_for_free_vram(info.free_mb) else {
-        return skip("the graphics card had too little memory free");
+        return skip(Refused::LittleFree);
     };
     let Ok(program) = tools::sidecar("vodscribe-worker-cuda") else {
-        return skip("this version of VODscribe can't use graphics cards");
+        return skip(Refused::NoWorker);
     };
     let cuda = WorkerSpec {
         program,
@@ -1024,7 +1100,8 @@ fn plan_transcription(
         batch,
         lib_dirs: bundled_libs.into_iter().chain([gpu::lib_dir(&pack)]).collect(),
     };
-    Ok((Transcription { worker: cuda, fallback: Some(cpu) }, Some("Transcribed with the graphics card.".into())))
+    let fallback = processor.then(|| cpu.clone());
+    Ok((Transcription { worker: cuda, fallback }, Some("Transcribed with the graphics card.".into())))
 }
 
 #[cfg(test)]

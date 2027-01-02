@@ -183,6 +183,8 @@ const status = () => {
 };
 /** @type {Record<string, (args: any) => unknown>} */
 const commands = {
+  // What transcribing needs is here.
+  transcription_needs: () => null,
   player_available: () => true,
   player_open: ({ id, at, play }) => {
     own.opened.push([id, at, play]);
@@ -772,6 +774,38 @@ test("Transcribe again isn't offered, nor asked about, while part of the VOD is 
     await player.key("t");
     assert.equal(player.lead(), "Transcribe again…");
     assert.deepEqual([asked.length, asked.at(-1), player.refused()], [2, "retranscribe_vod", null]);
+  } finally {
+    page.shell.invoke = invoke;
+  }
+});
+
+// Source: speechModel.svelte.ts `whenReady`: "there's one question, however many times T is pressed". T is one of the
+// ways to ask for a transcription; the others go through it too (the rows', the transcript's, the menus').
+test("T pressed again and again with nothing to transcribe with asks once, and canceled asks for nothing", async () => {
+  /** @type {string[]} */
+  const asked = [];
+  /** @type {(button: string) => void} */
+  let click = () => {};
+  const { invoke } = page.shell;
+  page.shell.invoke = async (/** @type {string} */ name, /** @type {unknown} */ args) => {
+    if (/dialog|download_|transcribe_|retry/.test(name)) asked.push(name);
+    if (name === "transcription_needs") return { processor_bytes: 949_807_475, card: null };
+    return name.includes("dialog") ? new Promise((resolve) => (click = resolve)) : invoke(name, args);
+  };
+  try {
+    const player = await open(vod({ ...file, status: "none", transcribed: "none" }));
+    for (let i = 0; i < 3; i++) void player.key("t");
+    await settle();
+    assert.deepEqual(asked, ["plugin:dialog|message"]);
+    click("Cancel");
+    await settle();
+    assert.deepEqual([asked, player.refused()], [["plugin:dialog|message"], null]);
+    void player.key("t");
+    await settle();
+    click("Download");
+    await settle();
+    assert.deepEqual(asked.slice(1, 3), ["plugin:dialog|message", "download_speech_model"]);
+    assert.ok(asked.includes("transcribe_stretch"), "the transcription asked for after it");
   } finally {
     page.shell.invoke = invoke;
   }

@@ -140,6 +140,6 @@ test("a newer version is offered on the screens shown instead of the library", a
   };
   assert.ok(await offered("LibraryProblem", { error: "file is not a database", wrong: "library" }));
   assert.ok(await offered("NewerLibrary", { copy: null, from: null }));
-  const status = { yt_dlp: false, ffmpeg: false, model: false, js_runtime: false, model_bytes: 1, running: false };
+  const status = { yt_dlp: false, ffmpeg: false, js_runtime: false, running: false };
   assert.ok(await offered("Setup", { status, onchange: () => {} }));
 });

@@ -191,7 +191,8 @@
     {/if}
     <p class="muted small">
       For 64-bit Windows 10 and 11, macOS 12.3 and later (Apple Silicon and Intel) and x86-64 Linux. On first run it
-      downloads what it needs to transcribe (about 1 GB) and checks each file.
+      downloads the tools it needs. The first transcription asks before it downloads the rest (about 950 MB). Each file
+      is checked.
     </p>
   </section>
 

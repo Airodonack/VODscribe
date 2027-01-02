@@ -6,7 +6,6 @@
 //! settings.rs's, specified in its tests.
 
 use serde_json::{Value, json};
-use tauri::Manager;
 use vodscribe_core::settings::Settings;
 use vodscribe_core::testkit::tools as fakes;
 use vodscribe_core::testkit::{Ffmpeg, Gate};
@@ -111,7 +110,7 @@ fn two_saves_at_once_leave_a_whole_file_of_the_last() {
     let handle = app.handle().clone();
     let first = std::thread::spawn(move || {
         let settings = serde_json::from_value(light).unwrap();
-        tauri::async_runtime::block_on(crate::setup::set_settings(handle.state(), settings))
+        tauri::async_runtime::block_on(crate::setup::set_settings(handle.clone(), settings))
     });
     held.reached();
     app.holds_settings_saves(&Gate::opened());
@@ -138,7 +137,7 @@ fn a_quit_waits_for_the_disk_to_have_a_change_being_saved() {
     let handle = app.handle().clone();
     let saving = std::thread::spawn(move || {
         let settings = serde_json::from_value(light).unwrap();
-        tauri::async_runtime::block_on(crate::setup::set_settings(handle.state(), settings))
+        tauri::async_runtime::block_on(crate::setup::set_settings(handle.clone(), settings))
     });
     disk.reached();
     let going_on = std::thread::spawn(move || {

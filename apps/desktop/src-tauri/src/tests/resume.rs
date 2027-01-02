@@ -200,6 +200,7 @@ fn a_transcription_resumed_or_retried_goes_to_the_back() {
     let vods: Vec<i64> = sites.iter().map(|&(site, id)| app.add_site_vod(site, id, "Day 3", 600.0).id).collect();
     let mut requests = Vec::new();
     for &vod in &vods {
+        app.awaits_model();
         let asked = app.invoke("transcribe_stretch", json!({ "vodId": vod, "start": 0.0, "end": null })).unwrap();
         requests.push(asked["id"].as_i64().unwrap());
     }

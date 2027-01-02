@@ -68,9 +68,12 @@ pub(crate) struct Job {
     running: bool,
     /// How far it is, 0..1; None while that isn't known (waiting, or just begun).
     progress: Option<f64>,
-    /// Why it failed: the speech model's download, which stays in the list
-    /// till it's begun again or canceled.
+    /// Why it failed: a download transcriptions wait for, which stays in the
+    /// list till it's begun again or canceled.
     error: Option<String>,
+    /// Transcriptions wait for it: the speech model's download or the GPU
+    /// add-on's, with nothing here that can transcribe.
+    awaited: bool,
 }
 
 pub(crate) struct JobList {
@@ -249,6 +252,7 @@ fn edits_transcribed(state: &AppState, db: &Db) -> Vec<Job> {
         running,
         progress: progress(id, running),
         error: None,
+        awaited: false,
     };
     clips.into_iter().map(job).collect()
 }
@@ -260,7 +264,8 @@ fn speech_model(state: &AppState) -> Option<Job> {
         Shown::Downloading(progress) => (true, progress, None),
         Shown::Failed(why) => (false, None, Some(why)),
     };
-    Some(Job { kind: Kind::Model, id: 0, label: "Speech model".into(), running, progress, error })
+    let awaited = !crate::speech_model::can_transcribe(&state.paths);
+    Some(Job { kind: Kind::Model, id: 0, label: "Speech model".into(), running, progress, error, awaited })
 }
 
 /// Deno's download, as a job, while setup is at it behind the library
@@ -271,17 +276,22 @@ fn deno(state: &AppState) -> Option<Job> {
     }
     // Not what setup last said of ffmpeg, before Deno's first bytes.
     let progress = state.setup.progress().filter(|p| p["item"] == "deno").and_then(|p| along(&p));
-    Some(Job { kind: Kind::Deno, id: 0, label: "YouTube helper".into(), running: true, progress, error: None })
+    let label = "YouTube helper".into();
+    Some(Job { kind: Kind::Deno, id: 0, label, running: true, progress, error: None, awaited: false })
 }
 
-/// The GPU add-on's download, as a job, while it's under way: how far it
-/// is by bytes across its files.
+/// The GPU add-on's download, as a job, while it's under way, how far it is
+/// by bytes across its files; and once it has failed, where transcriptions
+/// wait for it (`setup::settle_addon`).
 fn addon(state: &AppState) -> Option<Job> {
-    if !state.gpu.installing() {
+    let error = state.gpu.failed();
+    let running = error.is_none();
+    if running && !state.gpu.installing() {
         return None;
     }
-    let progress = state.gpu.progress().and_then(|p| along(&p));
-    Some(Job { kind: Kind::Addon, id: 0, label: "GPU add-on".into(), running: true, progress, error: None })
+    let progress = state.gpu.progress().filter(|_| running).and_then(|p| along(&p));
+    let awaited = crate::setup::addon_awaited(&state.paths);
+    Some(Job { kind: Kind::Addon, id: 0, label: "GPU add-on".into(), running, progress, error, awaited })
 }
 
 /// How far an install is, 0..1, by the bytes its progress `p` gives
@@ -294,7 +304,15 @@ fn along(p: &serde_json::Value) -> Option<f64> {
 /// The files being received, as jobs: each running.
 fn receiving(state: &AppState) -> Vec<Job> {
     let listed = state.receives.listed().into_iter();
-    let job = |(id, label, progress)| Job { kind: Kind::Receive, id, label, running: true, progress, error: None };
+    let job = |(id, label, progress)| Job {
+        kind: Kind::Receive,
+        id,
+        label,
+        running: true,
+        progress,
+        error: None,
+        awaited: false,
+    };
     listed.map(job).collect()
 }
 
@@ -342,7 +360,7 @@ fn arrange(
             let Some((kind, label)) = describe(queue, id) else { continue };
             let progress =
                 progress.filter(|&(of, p)| running && of == id && p.is_finite()).map(|(_, p)| p.clamp(0.0, 1.0));
-            jobs.push(Job { kind, id, label, running, progress, error: None });
+            jobs.push(Job { kind, id, label, running, progress, error: None, awaited: false });
         }
     }
     jobs
@@ -399,7 +417,11 @@ pub(crate) async fn cancel_job(app: AppHandle, kind: Kind, id: i64) -> CmdResult
             tauri::async_runtime::spawn_blocking(cancel).await.map_err(crate::err)?;
         }
         Kind::Deno => state.setup.cancel(),
-        Kind::Addon => crate::setup::cancel_addon(&state),
+        Kind::Addon => {
+            let app = app.clone();
+            let cancel = move || crate::setup::cancel_addon(&app);
+            tauri::async_runtime::spawn_blocking(cancel).await.map_err(crate::err)?;
+        }
     }
     Ok(())
 }

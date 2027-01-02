@@ -564,7 +564,7 @@ fn a_made_clip_is_shown_with_its_own_file_s_extension() {
     let mut settings = vodscribe_core::settings::Settings::load(&app.paths().settings());
     settings.clip_format = vodscribe_core::settings::ClipFormat::Mov;
     settings.clip_codec = None;
-    app.run(crate::setup::set_settings(app.state(), settings)).unwrap();
+    app.run(crate::setup::set_settings(app.handle().clone(), settings)).unwrap();
     let shown = show(&app, clip.id);
     assert_eq!(shown.extension().unwrap(), "mp4", "{shown:?}");
 }

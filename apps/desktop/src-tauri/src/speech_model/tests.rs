@@ -1,9 +1,9 @@
-//! The speech model's download as a job (CHANGELOG.md: "Speech recognition
-//! downloads in the background."): listed with the jobs, with Cancel and
-//! Try again; carried on from the bytes it has; and the transcriptions asked
-//! meanwhile, which wait for it. The model is the kit's small one
-//! (`TestApp::speech_model`), served by the app's fake network; the page
-//! asks for it as it opens (`download_speech_model`, not asked by the user).
+//! The speech model's download as a job (speech_model.rs): it begins once a
+//! transcription is asked for and the user has said so, never by itself;
+//! it's listed with the jobs, with Cancel and Try again, carried on from the
+//! bytes it has, and the transcriptions asked meanwhile wait for it. The
+//! model is the kit's small one (`TestApp::speech_model`), served by the
+//! app's fake network. The graphics card's side is in tests/card.rs.
 
 use std::io::ErrorKind;
 use std::path::PathBuf;
@@ -37,9 +37,19 @@ fn without_answers() -> (TestApp, SpeechModel) {
     (app, model)
 }
 
-/// The page opened, as it asks for the model then.
+/// The page opened, as it carries on what was cut short then.
 fn opened(app: &TestApp) {
-    app.invoke("download_speech_model", json!({ "asked": false })).unwrap();
+    app.invoke("carry_on_downloads", json!({})).unwrap();
+}
+
+/// Download clicked in the dialog, or Try again in the list.
+fn chosen(app: &TestApp) {
+    app.invoke("download_speech_model", json!({})).unwrap();
+}
+
+/// What the page asks the user before a transcription; null for nothing.
+fn needs(app: &TestApp) -> Value {
+    app.invoke("transcription_needs", json!({})).unwrap()
 }
 
 /// The model's line in the list of jobs, if it has one.
@@ -52,9 +62,9 @@ fn cancel_job(app: &TestApp) {
     app.invoke("cancel_job", json!({ "kind": "model", "id": 0 })).unwrap();
 }
 
-/// Whether setup says the model is here.
+/// Whether the model is here, with nothing left of it to download.
 fn here(app: &TestApp) -> bool {
-    app.invoke("setup_status", json!({})).unwrap()["model"] == true
+    app.invoke("processor_bytes", json!({})).unwrap() == 0
 }
 
 /// Transcribe asked for all of VOD `vod`: the request's id.
@@ -84,13 +94,13 @@ fn staging(app: &TestApp) -> PathBuf {
     app.paths().models().join(format!(".{}.partial", model::CPU_MODEL.id))
 }
 
-/// The model's second file held after its first thousand bytes, the page
-/// opened, and those bytes written: the gate.
+/// The model's second file held after its first thousand bytes, its
+/// download chosen, and those bytes written: the gate.
 fn held_partway(app: &TestApp, model: &SpeechModel) -> Gate {
     let gate = Gate::new();
     let (second, _) = &model.files()[1];
     app.net.holds_partway(second, 1_000, &gate);
-    opened(app);
+    chosen(app);
     gate.reached();
     let part = part_of(&staging(app).join(second.rsplit('/').next().unwrap()));
     eventually("the bytes before the gate written", || part.metadata().is_ok_and(|m| m.len() == 1_000));
@@ -115,9 +125,8 @@ fn failed(app: &TestApp) -> String {
     why().unwrap()
 }
 
-/// Once the tools are there and the library shows, the model downloads by
-/// itself, a job in the list with how far it is; once it's in, the job is
-/// gone and setup says the model is here.
+/// Once chosen, the model downloads as a job in the list with how far it
+/// is; once it's in, the job is gone and nothing of it is left to download.
 #[test]
 fn the_speech_model_downloads_as_a_job_with_how_far_it_is() {
     let (app, model) = set_up();
@@ -134,6 +143,7 @@ fn the_speech_model_downloads_as_a_job_with_how_far_it_is() {
         "running": true,
         "progress": listed["progress"],
         "error": null,
+        "awaited": true,
     });
     assert_eq!(listed, expected);
     assert!(!here(&app));
@@ -144,7 +154,7 @@ fn the_speech_model_downloads_as_a_job_with_how_far_it_is() {
     eventually("the model in", || here(&app));
     eventually("its line gone", || job(&app).is_none());
     assert_eq!(asked(&model, &recorded), [(2, None)], "the rest, once");
-    opened(&app);
+    chosen(&app);
     assert_eq!(job(&app), None, "downloaded again");
 }
 
@@ -203,7 +213,7 @@ fn a_quit_partway_carries_on_from_the_bytes_it_had() {
 
 /// Cancel stops the download and what it had goes. The transcriptions that
 /// waited for it are paused, and it isn't begun again unasked, at the next
-/// start either; resuming one downloads it, from the start.
+/// start either; resuming one asks again, and then downloads it from the start.
 #[test]
 fn cancel_pauses_what_waited_and_the_model_comes_only_once_asked() {
     let (app, model) = set_up();
@@ -226,31 +236,11 @@ fn cancel_pauses_what_waited_and_the_model_comes_only_once_asked() {
     app.worker().hears(said(10.0, "The Eagle has landed."));
     let recorded = app.net.records(model.host());
     model.served_by(&app.net);
+    assert_ne!(needs(&app), Value::Null);
+    chosen(&app);
     app.invoke("resume_vod", json!({ "id": vod })).unwrap();
     eventually("transcribed", || app.db().vod(vod).unwrap().unwrap().status == Status::Done);
     assert_eq!(asked(&model, &recorded), [(0, None), (1, None), (2, None)]);
-}
-
-/// Transcribe in an edit, for what it plays, is an ask for the model too:
-/// canceled before, it downloads again (vods.rs `transcription_asked`: "the
-/// speech model it needs downloads if it isn't here, though it was canceled
-/// or failed before"), and the edit's transcription runs.
-#[test]
-fn an_edits_transcription_downloads_the_model_canceled_before() {
-    let (app, model) = set_up();
-    let gate = held_partway(&app, &model);
-    cancel_job(&app);
-    eventually("what it had gone", || !staging(&app).exists());
-    gate.open();
-    let vod = app.add_video_file("Day 3.mp4", 60.0).id;
-    let edit = app.db().add_edit("Best of").unwrap().id;
-    app.db().add_piece(edit, vod, (10.0, 30.0), "p", None).unwrap();
-    app.worker().hears(said(10.0, "The Eagle has landed."));
-    model.served_by(&app.net);
-    app.invoke("transcribe_edit", json!({ "id": edit })).unwrap();
-    eventually("transcribed", || app.db().requests_asked_by(edit).unwrap().is_empty());
-    assert_eq!(lines(&app, vod).len(), 1);
-    assert!(here(&app));
 }
 
 /// Asked for again before a canceled download has stopped, it begins once
@@ -263,10 +253,11 @@ fn a_transcription_asked_just_after_cancel_still_gets_its_model() {
     let gate = Gate::new();
     // The request itself held, which a cancel doesn't reach.
     app.net.holds(&model.files()[1].0, &gate);
-    opened(&app);
+    chosen(&app);
     gate.reached();
     cancel_job(&app);
     assert_eq!(job(&app), None);
+    chosen(&app);
     transcribe(&app, vod);
     assert!(job(&app).is_some_and(|j| j["running"] == true && j["progress"].is_null()), "{:?}", job(&app));
     gate.open();
@@ -282,7 +273,13 @@ fn a_failed_download_stays_listed_and_retry_carries_on() {
     let (app, model) = without_answers();
     refuses_second(&app, &model, 1);
     let vod = app.add_video_file("Day 3.mp4", 60.0).id;
+    // Held till the transcription waits for it: one asked for once it has
+    // failed tries it again.
+    let gate = Gate::new();
+    app.net.holds(&model.files()[0].0, &gate);
+    chosen(&app);
     let request = transcribe(&app, vod);
+    gate.open();
     eventually("its failure listed", || job(&app).is_some_and(|j| j["error"].is_string()));
     let failed = job(&app).unwrap();
     assert_eq!((&failed["running"], &failed["progress"]), (&json!(false), &Value::Null));
@@ -290,32 +287,44 @@ fn a_failed_download_stays_listed_and_retry_carries_on() {
     eventually("the page told", || app.heard("jobs").last() == Some(&json!([failed])));
     eventually("its audio ready", || status(&app, request) == Some(Status::Ready));
     let recorded = app.net.records(model.host());
-    app.invoke("download_speech_model", json!({ "asked": true })).unwrap();
+    chosen(&app);
     eventually("transcribed", || app.db().vod(vod).unwrap().unwrap().status == Status::Done);
     assert_eq!(asked(&model, &recorded), [(1, None), (2, None)]);
     eventually("its line gone", || job(&app).is_none());
 }
 
-/// A transcription asked for after the download failed tries it again.
+/// A transcription asked for after the download failed tries it again, with
+/// nothing to choose: that was chosen already.
 #[test]
 fn a_transcription_asked_after_a_failure_tries_the_download_again() {
     let (app, model) = without_answers();
     refuses_second(&app, &model, 1);
-    opened(&app);
+    chosen(&app);
     eventually("its failure listed", || job(&app).is_some_and(|j| j["error"].is_string()));
     let vod = app.add_video_file("Day 3.mp4", 60.0).id;
+    assert_eq!(needs(&app), Value::Null);
     transcribe(&app, vod);
     eventually("transcribed", || app.db().vod(vod).unwrap().unwrap().status == Status::Done);
 }
 
 /// A download that failed is tried again by itself at the next start, from
-/// what it had.
+/// what it had, while a transcription waits for it; and not otherwise
+/// (`carry_on`: "one that failed while a transcription waits for it").
 #[test]
-fn a_failed_download_is_tried_again_at_the_next_start() {
+fn a_failed_download_is_tried_at_the_next_start_only_if_one_waits() {
     let (app, model) = without_answers();
-    refuses_second(&app, &model, 1);
+    refuses_second(&app, &model, usize::MAX);
+    chosen(&app);
+    failed(&app);
+    let app = TestApp::on(app.quit());
     opened(&app);
-    eventually("its failure listed", || job(&app).is_some_and(|j| j["error"].is_string()));
+    assert_eq!(job(&app), None, "begun with nothing waiting for it");
+
+    refuses_second(&app, &model, usize::MAX);
+    chosen(&app);
+    failed(&app);
+    let vod = app.add_video_file("Day 3.mp4", 60.0).id;
+    app.db().request(vod, 0.0, None).unwrap();
     let app = TestApp::on(app.quit());
     let recorded = app.net.records(model.host());
     model.served_by(&app.net);
@@ -331,6 +340,7 @@ fn cancel_gives_up_a_failed_download() {
     let (app, model) = without_answers();
     refuses_second(&app, &model, usize::MAX);
     let vod = app.add_video_file("Day 3.mp4", 60.0).id;
+    chosen(&app);
     let request = transcribe(&app, vod);
     eventually("its failure listed", || job(&app).is_some_and(|j| j["error"].is_string()));
     assert!(staging(&app).exists(), "what it had is kept for Try again");
@@ -370,7 +380,7 @@ fn a_cancel_cut_short_is_finished_at_the_next_start() {
 fn a_full_disk_gets_its_room_back_and_isnt_filled_again_unasked() {
     let (app, model) = set_up();
     app.net.breaks_partway(&model.files()[1].0, 1_000, ErrorKind::StorageFull, 1);
-    opened(&app);
+    chosen(&app);
     let full = "There's no room for it on your disk. It takes 1 MB.";
     assert_eq!(failed(&app), full);
     assert!(!staging(&app).exists(), "what it had is still there");
@@ -381,7 +391,7 @@ fn a_full_disk_gets_its_room_back_and_isnt_filled_again_unasked() {
     opened(&app);
     assert_eq!(failed(&app), full);
     assert_eq!(asked(&model, &recorded), [], "begun again unasked");
-    app.invoke("download_speech_model", json!({ "asked": true })).unwrap();
+    chosen(&app);
     eventually("the model in", || here(&app));
     assert_eq!(asked(&model, &recorded), [(0, None), (1, None), (2, None)]);
     eventually("the failure forgotten", || model::turned_down(&app.paths().models()).is_none());
@@ -396,7 +406,7 @@ fn a_file_that_doesnt_match_isnt_downloaded_again_unasked() {
     app.net.serves(&second, vec![0; bytes.len()]);
     model.served_by(&app.net);
     let recorded = app.net.records(model.host());
-    opened(&app);
+    chosen(&app);
     let why = failed(&app);
     assert!(why.starts_with("A download was damaged or changed on the way"), "{why}");
     assert_eq!(asked(&model, &recorded), [(0, None), (1, None)]);
@@ -416,20 +426,27 @@ fn a_lost_connection_is_tried_again_by_itself() {
     let (app, model) = set_up();
     app.net.breaks_partway(&model.files()[1].0, 1_000, ErrorKind::ConnectionReset, 2);
     let recorded = app.net.records(model.host());
-    opened(&app);
+    chosen(&app);
     eventually("the model in", || here(&app));
     let rest = || Some("bytes=1000-".to_string());
     assert_eq!(asked(&model, &recorded), [(0, None), (1, None), (1, rest()), (1, rest()), (2, None)]);
 }
 
 /// A connection that stays lost fails after a few tries, in plain words,
-/// with what came kept; the next start tries again by itself, from there.
+/// with what came kept; the next start tries again by itself, from there,
+/// for the transcription that waits for it.
 #[test]
 fn a_connection_that_stays_lost_says_so_and_is_tried_at_the_next_start() {
     let (app, model) = set_up();
     app.net.breaks_partway(&model.files()[1].0, 1_000, ErrorKind::ConnectionReset, usize::MAX);
     let recorded = app.net.records(model.host());
-    opened(&app);
+    // Held, as above.
+    let gate = Gate::new();
+    app.net.holds(&model.files()[0].0, &gate);
+    chosen(&app);
+    let vod = app.add_video_file("Day 3.mp4", 60.0).id;
+    transcribe(&app, vod);
+    gate.open();
     assert_eq!(failed(&app), "Couldn't connect. Check your internet connection and try again.");
     let tries = asked(&model, &recorded).iter().filter(|(file, _)| *file == 1).count();
     assert_eq!(tries, 1 + PAUSES.len());
@@ -464,7 +481,7 @@ fn a_repair_that_cant_lets_the_download_carry_on() {
     let gate = held_partway(&app, &model);
     let held = hold(app.handle(), Duration::from_secs(5)).unwrap();
     assert_eq!(job(&app), None);
-    app.invoke("download_speech_model", json!({ "asked": true })).unwrap();
+    chosen(&app);
     assert!(app.state().speech_model.now().under_way.is_none(), "begun while Repair has the folder");
     let recorded = app.net.records(model.host());
     gate.open();
@@ -473,11 +490,141 @@ fn a_repair_that_cant_lets_the_download_carry_on() {
     assert_eq!(asked(&model, &recorded), [(1, Some("bytes=1000-".into())), (2, None)]);
 }
 
-/// Before the tools are there the model isn't begun unasked: setup is still
-/// to be done, and says the model comes after it.
+/// Nothing of it downloads by itself: not as the page opens, nor after
+/// setup, nor at a start, with nothing that waits for it (decided for 0.7.5:
+/// setup and the library neither mention nor download the model).
 #[test]
-fn the_model_waits_for_setup() {
+fn nothing_downloads_till_a_transcription_is_asked_for() {
     let (app, model) = set_up();
+    let recorded = app.net.records(model.host());
+    opened(&app);
+    assert_eq!(job(&app), None);
+    app.add_video_file("Day 3.mp4", 60.0);
+    let app = TestApp::on(app.quit());
+    model.served_by(&app.net);
+    let again = app.net.records(model.host());
+    opened(&app);
+    assert_eq!(job(&app), None);
+    assert_eq!((asked(&model, &recorded), asked(&model, &again)), (vec![], vec![]));
+}
+
+/// The first transcription asks: with no graphics card that can be used,
+/// what the processor needs; and without an answer, each way of asking for
+/// one is refused with nothing queued and nothing downloaded. Chosen, it's
+/// asked for, and while it downloads, here or not, nobody is asked again.
+#[test]
+fn the_first_transcription_asks_what_to_download_and_no_other() {
+    let (app, model) = set_up();
+    app.worker().hears(said(10.0, "The Eagle has landed."));
+    let recorded = app.net.records(model.host());
+    let vod = app.add_video_file("Day 3.mp4", 60.0).id;
+    let edit = app.db().add_edit("Best of").unwrap().id;
+    app.db().add_piece(edit, vod, (10.0, 30.0), "p", None).unwrap();
+    assert_eq!(needs(&app), json!({ "processor_bytes": model.total_bytes(), "card": null }));
+    let whole = json!({ "vodId": vod, "start": 0.0, "end": null });
+    for (command, args) in [
+        ("transcribe_stretch", whole.clone()),
+        ("transcribe_edit", json!({ "id": edit })),
+        ("retranscribe_vod", json!({ "id": vod })),
+        ("retry_vod", json!({ "id": vod })),
+    ] {
+        let refused = app.invoke(command, args).unwrap_err();
+        assert_eq!(refused, json!("Transcribing needs a one-time download first."), "{command}");
+        assert_eq!((app.db().requests(vod).unwrap().len(), job(&app)), (0, None), "{command}");
+    }
+    let paused = app.db().request(vod, 0.0, None).unwrap();
+    app.db().set_stretch_status(paused.id, Status::Paused, 0.0, None).unwrap();
+    app.invoke("resume_vod", json!({ "id": vod })).unwrap_err();
+    assert_eq!((status(&app, paused.id), job(&app)), (Some(Status::Paused), None));
+    assert_eq!(asked(&model, &recorded), []);
+
+    let gate = held_partway(&app, &model);
+    assert_eq!(needs(&app), Value::Null, "asked again while it downloads");
+    app.invoke("resume_vod", json!({ "id": vod })).unwrap();
+    gate.open();
+    eventually("transcribed", || app.db().vod(vod).unwrap().unwrap().status == Status::Done);
+    assert_eq!(needs(&app), Value::Null, "asked again with the model here");
+}
+
+/// The dialog's size is what's left to download (`Needs`): not the files a
+/// download that Repair stopped, say, already has.
+#[test]
+fn the_size_asked_about_is_whats_left() {
+    let (app, model) = set_up();
+    let (first, bytes) = &model.files()[0];
+    std::fs::create_dir_all(staging(&app)).unwrap();
+    std::fs::write(staging(&app).join(first.rsplit('/').next().unwrap()), bytes).unwrap();
+    let left = model.total_bytes() - bytes.len() as u64;
+    assert_eq!(needs(&app)["processor_bytes"], json!(left));
+}
+
+/// A transcription that waits, with what transcribes it gone, gets it at the
+/// next start with nothing asked (`carry_on`: "one a transcription waits
+/// for").
+#[test]
+fn a_transcription_waiting_at_the_start_gets_its_model() {
+    let (app, model) = set_up();
+    let vod = app.add_video_file("Day 3.mp4", 60.0).id;
+    app.db().request(vod, 0.0, None).unwrap();
+    opened(&app);
+    eventually("transcribed", || app.db().vod(vod).unwrap().unwrap().status == Status::Done);
+    assert!(model.total_bytes() > 0 && here(&app));
+}
+
+/// A download asked for that a quit cut short carries on with no
+/// transcription waiting for it too: it was canceled, say, while it came.
+/// Canceled itself, it doesn't.
+#[test]
+fn a_download_cut_short_by_a_quit_carries_on_with_nothing_waiting() {
+    let (app, model) = set_up();
+    let _gate = held_partway(&app, &model);
+    let app = TestApp::on(app.quit());
+    model.served_by(&app.net);
+    opened(&app);
+    eventually("the model in, its download over", || here(&app) && job(&app).is_none());
+    let app = TestApp::on(app.quit());
+    assert!(!model::was_asked(&app.paths().models()), "still to carry on");
+}
+
+/// Nor does one a quit cut short with the model just in: the next start finds
+/// it here, and nothing of it is to carry on, such as after a Repair
+/// (`carry_on`: "its download is over").
+#[test]
+fn a_quit_just_as_the_model_is_in_leaves_nothing_to_carry_on() {
+    let (app, model) = set_up();
+    chosen(&app);
+    eventually("the model in, its download over", || here(&app) && job(&app).is_none());
+    let models = app.paths().models();
+    model::keep_asked(&models).unwrap();
+    let app = TestApp::on(app.quit());
+    assert!(model.total_bytes() > 0 && here(&app));
+    opened(&app);
+    eventually("nothing to carry on", || !model::was_asked(&models));
+}
+
+/// An update that changes the model: the user agreed to one once, so the
+/// next transcription downloads the new one with nothing asked
+/// (`model::had_earlier`), and nothing does before that.
+#[test]
+fn a_changed_model_downloads_at_the_next_transcription_unasked() {
+    let (app, model) = set_up();
+    app.worker().hears(said(10.0, "The Eagle has landed."));
+    let earlier = app.paths().models().join("sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8");
+    std::fs::create_dir_all(&earlier).unwrap();
+    let recorded = app.net.records(model.host());
+    opened(&app);
+    assert_eq!((job(&app), needs(&app)), (None, Value::Null));
+    assert_eq!(asked(&model, &recorded), []);
+    let vod = app.add_video_file("Day 3.mp4", 60.0).id;
+    transcribe(&app, vod);
+    eventually("transcribed", || app.db().vod(vod).unwrap().unwrap().status == Status::Done);
+}
+
+/// Before the tools are there nothing carries on: setup is still to be done.
+#[test]
+fn a_download_cut_short_waits_for_setup() {
+    let (app, model) = set_up();
+    model::keep_asked(&app.paths().models()).unwrap();
     let recorded = app.net.records(model.host());
     app.lacks_yt_dlp();
     opened(&app);
@@ -517,3 +664,5 @@ fn a_full_disk_says_the_room_the_model_takes() {
     let other = why(&failed(ErrorKind::PermissionDenied), 949_807_475);
     assert!(other.starts_with("download encoder.int8.weights: "), "{other}");
 }
+
+mod card;

@@ -788,6 +788,7 @@ fn what_waits_for_vodscribes_own_ffmpeg_hears_how_far_it_is_and_goes_on_once_it_
     app.invoke("keep_video", json!({ "id": film.id })).unwrap();
     eventually("the VOD's video kept, downloaded whole", || app.db().vod(film.id).unwrap().unwrap().media);
     told("a VOD played as it comes in");
+    app.awaits_model();
     app.invoke("transcribe_stretch", json!({ "vodId": vod.id, "start": 100.0, "end": 130.0 })).unwrap();
     told("a stretch to transcribe");
     assert_eq!(asked.requests().len(), 5);

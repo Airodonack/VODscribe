@@ -821,6 +821,7 @@ fn a_quit_with_a_transcriptions_download_held_ends_at_once() {
     let begun = Gate::new();
     app.yt_dlp.holds(&begun);
     let asked = json!({ "vodId": vod.id, "start": 60.0, "end": 120.0 });
+    app.awaits_model();
     app.invoke("transcribe_stretch", asked).unwrap();
     begun.reached();
     let quitting = std::time::Instant::now();

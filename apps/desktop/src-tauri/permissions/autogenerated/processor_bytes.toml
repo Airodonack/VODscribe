@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-processor-bytes"
+description = "Enables the processor_bytes command without any pre-configured scope."
+commands.allow = ["processor_bytes"]
+
+[[permission]]
+identifier = "deny-processor-bytes"
+description = "Denies the processor_bytes command without any pre-configured scope."
+commands.deny = ["processor_bytes"]

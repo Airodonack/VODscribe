@@ -11,6 +11,7 @@
   import Icon from "./Icon.svelte";
   import { formatSpan, formatTime } from "./platform";
   import Popover from "./Popover.svelte";
+  import { speechModel } from "./speechModel.svelte";
   import { load, save } from "./stored";
   import { transcribeChoices, transcribeStretchOf, type TranscribeChoice as Choice } from "./stretches";
 
@@ -61,7 +62,8 @@
     save(LAST, choice.key);
     open = false;
     const { start, end } = stretchOf(choice);
-    api.transcribeStretch(vod.id, start, end).catch((e) => onerror?.(String(e)));
+    const { id } = vod;
+    speechModel.whenReady(() => api.transcribeStretch(id, start, end)).catch((e) => onerror?.(String(e)));
   }
 </script>
 

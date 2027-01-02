@@ -36,7 +36,8 @@ pub struct Stretch {
     /// How far a request has written lines; None until it starts.
     pub reached: Option<f64>,
     /// Why it failed; or, waiting to download, that its site couldn't be
-    /// reached, and is tried again by itself.
+    /// reached, and is tried again by itself; or why the graphics card
+    /// didn't take it (`refused`).
     pub error: Option<String>,
     /// The model that made its lines (`model::is_current`).
     pub model: Option<String>,
@@ -65,6 +66,12 @@ impl Stretch {
 
     fn is_request(&self) -> bool {
         self.status != Status::Done
+    }
+
+    /// A request the graphics card didn't take, or failed at, and why: paused
+    /// with that, or, with its audio here, waiting for the processor's model.
+    pub fn refused(&self) -> Option<&str> {
+        self.error.as_deref().filter(|_| matches!(self.status, Status::Paused | Status::Ready))
     }
 
     /// A request paused or failed: nothing takes it up till it's asked again.
@@ -176,7 +183,7 @@ pub(crate) fn summarize(stretches: &[Stretch], duration: Option<f64>, has_segmen
         Some(s) => Shown {
             status: s.status,
             progress: s.progress,
-            error: s.error.clone().filter(|_| matches!(s.status, Status::Error | Status::Queued)),
+            error: s.error.clone().filter(|_| !matches!(s.status, Status::Downloading | Status::Transcribing)),
             stretch: Some(s.id),
             transcribed,
             waiting,
@@ -576,6 +583,12 @@ impl Db {
         Ok(stmt.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// The requests the graphics card didn't take, waiting for the
+    /// processor's model (`Stretch::refused`), in the order made.
+    pub fn for_processor(&self) -> Result<Vec<Stretch>> {
+        self.requests_where("status = 'ready' AND error IS NOT NULL", [])
+    }
+
     /// Returns requests left mid-stage by a crash or quit to that stage's
     /// queue. Transcription resumes from where it reached, in the order the
     /// requests were asked (`Db::ordered_as_asked`: those an older version
@@ -600,7 +613,7 @@ impl Db {
         self.conn.execute_batch(
             "UPDATE vods SET audio_ext = NULL, audio_path = NULL;
              UPDATE stretches SET audio_ext = NULL, audio = NULL;
-             UPDATE stretches SET status = 'queued', progress = 0 WHERE status = 'ready';",
+             UPDATE stretches SET status = 'queued', progress = 0, error = NULL WHERE status = 'ready';",
         )?;
         Ok(())
     }
@@ -608,10 +621,11 @@ impl Db {
     /// Puts request `id` (paused or failed) back in its stage's queue at
     /// `status`, `progress` along: at the back of the line, as anything
     /// asked for now (decided for 0.7.4: Resume and Retry go to the back),
-    /// its place kept with it (`Db::keep_place`).
-    pub fn requeue_request(&self, id: i64, status: Status, progress: f64) -> Result<()> {
+    /// its place kept with it (`Db::keep_place`). `refused` keeps why the
+    /// graphics card didn't take it (`Stretch::refused`): the processor does.
+    pub fn requeue_request(&self, id: i64, status: Status, progress: f64, refused: Option<&str>) -> Result<()> {
         self.atomically(|db| {
-            db.set_stretch_status(id, status, progress, None)?;
+            db.set_stretch_status(id, status, progress, refused)?;
             db.keep_place(Queue::Transcribe, id);
             Ok(())
         })

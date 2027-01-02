@@ -24,7 +24,7 @@ use crate::AppHandle;
 use crate::clips::{Made, Outgoing};
 use crate::videos::GivenVideos;
 use crate::worker::{self, Stop};
-use crate::{AppState, CmdResult, emit_vod, err, thumbnails};
+use crate::{AppState, CmdResult, emit_vod, err, speech_model, thumbnails};
 
 #[derive(Serialize)]
 pub(crate) struct Added {
@@ -1536,32 +1536,52 @@ pub(crate) fn requeue(db: &Db, id: i64, which: &[Status]) -> anyhow::Result<()> 
     Ok(())
 }
 
-/// A transcription was asked for, new or again: the queue looks for it, and
-/// the speech model it needs downloads if it isn't here, though it was
-/// canceled or failed before (`speech_model::ask`). The library may be held.
-fn transcription_asked(app: &AppHandle) {
-    crate::speech_model::ask(app);
-    app.state::<AppState>().worker.asked();
+/// The VOD's requests the graphics card didn't take (`Stretch::refused`) go
+/// on with the processor, whose model downloads if it isn't here. These
+/// alone: what Settings has stays, so the next begins on the card again.
+#[tauri::command]
+pub(crate) async fn use_processor(app: AppHandle, state: State<'_, AppState>, id: i64) -> CmdResult<()> {
+    let db = state.db.lock().unwrap();
+    let refused: Vec<Stretch> = db.requests(id).map_err(err)?.into_iter().filter(|s| s.refused().is_some()).collect();
+    if refused.is_empty() {
+        return Ok(());
+    }
+    // Before they wait for it.
+    speech_model::download_asked(&app);
+    for request in refused.iter().filter(|s| s.status == Status::Paused) {
+        requeue_as(&db, request, request.refused()).map_err(err)?;
+    }
+    emit_vod(&app, &db, id)?;
+    state.worker.asked();
+    Ok(())
 }
 
 /// Puts request `stretch`, paused or failed, back in the queue of the stage
 /// it needs next (`requeue`): the transcriber's if its audio is here, so it
-/// goes on with no site to ask.
+/// goes on with no site to ask. The graphics card, if it's chosen, is tried
+/// again.
 fn requeue_request(db: &Db, stretch: &Stretch) -> anyhow::Result<()> {
+    requeue_as(db, stretch, None)
+}
+
+/// `requeue_request`, for the processor to do if the card `refused` it. Its
+/// audio gone, it's downloaded first, and the card is asked again.
+fn requeue_as(db: &Db, stretch: &Stretch, refused: Option<&str>) -> anyhow::Result<()> {
     // The VOD's whole audio serves any request of it.
     let whole = db.audio_path(stretch.vod_id)?.is_some_and(|p| Path::new(&p).is_file());
     let downloaded = whole || stretch.audio.as_ref().is_some_and(|p| Path::new(p).is_file());
     let progress = if stretch.status == Status::Paused { stretch.progress } else { 0.0 };
     let status = if downloaded { Status::Ready } else { Status::Queued };
-    db.requeue_request(stretch.id, status, progress)
+    db.requeue_request(stretch.id, status, progress, refused.filter(|_| downloaded))
 }
 
 #[tauri::command]
 pub(crate) async fn retry_vod(app: AppHandle, state: State<'_, AppState>, id: i64) -> CmdResult<()> {
     let db = state.db.lock().unwrap();
+    speech_model::ask(&app)?;
     requeue(&db, id, &[Status::Paused, Status::Error]).map_err(err)?;
     emit_vod(&app, &db, id)?;
-    transcription_asked(&app);
+    state.worker.asked();
     Ok(())
 }
 
@@ -1582,6 +1602,7 @@ pub(crate) async fn retranscribe_vod(
         Some(vod) if matches!(vod.status, Status::Done | Status::Error | Status::None) => {}
         _ => return Err("Only finished VODs can be transcribed again.".into()),
     }
+    speech_model::ask(&app)?;
     db.atomically(|db| {
         let again = if outdated == Some(true) { db.outdated_ranges(id)? } else { vec![(0.0, None)] };
         let replaces = |s: &Stretch| {
@@ -1600,7 +1621,7 @@ pub(crate) async fn retranscribe_vod(
     })
     .map_err(err)?;
     emit_vod(&app, &db, id)?;
-    transcription_asked(&app);
+    state.worker.asked();
     Ok(())
 }
 
@@ -1619,7 +1640,7 @@ pub(crate) fn pause_requests(app: &AppHandle, db: &Db, id: i64) -> CmdResult<()>
         .control_vod(id, Stop::Pause, |running| {
             for stretch in db.requests(id)? {
                 if !running.contains(&stretch.id) && matches!(stretch.status, Status::Queued | Status::Ready) {
-                    db.set_stretch_status(stretch.id, Status::Paused, stretch.progress, None)?;
+                    db.set_stretch_status(stretch.id, Status::Paused, stretch.progress, stretch.refused())?;
                 }
             }
             Ok(())
@@ -1632,9 +1653,10 @@ pub(crate) fn pause_requests(app: &AppHandle, db: &Db, id: i64) -> CmdResult<()>
 pub(crate) async fn resume_vod(app: AppHandle, state: State<'_, AppState>, id: i64) -> CmdResult<()> {
     let db = state.db.lock().unwrap();
     if db.requests(id).map_err(err)?.iter().any(|s| s.status == Status::Paused) {
+        speech_model::ask(&app)?;
         requeue(&db, id, &[Status::Paused]).map_err(err)?;
         emit_vod(&app, &db, id)?;
-        transcription_asked(&app);
+        state.worker.asked();
     }
     Ok(())
 }
@@ -1749,9 +1771,10 @@ pub(crate) async fn transcribe_stretch(
     let db = state.db.lock().unwrap();
     let vod = db.vod(vod_id).map_err(err)?.filter(|v| v.listed).ok_or("That VOD is gone.")?;
     check_stretch(vod.info.duration, start, end)?;
+    speech_model::ask(&app)?;
     let stretch = db.request(vod_id, start, end).map_err(err)?;
     emit_vod(&app, &db, vod_id)?;
-    transcription_asked(&app);
+    state.worker.asked();
     Ok(stretch)
 }
 
@@ -1788,6 +1811,7 @@ pub(crate) async fn transcribe_edit(
         }
         None => plays.collect(),
     };
+    speech_model::ask(&app)?;
     let asked = db.request_for_clip(id, &ranges).map_err(err)?;
     for request in &asked.stopped {
         requeue_request(&db, request).map_err(err)?;
@@ -1796,7 +1820,7 @@ pub(crate) async fn transcribe_edit(
     for vod in vods {
         emit_vod(&app, &db, vod)?;
     }
-    transcription_asked(&app);
+    state.worker.asked();
     Ok(())
 }
 

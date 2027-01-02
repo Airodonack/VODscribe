@@ -67,7 +67,7 @@
   import { isShort, shortMode } from "./shortMode.svelte";
   import { canEmbed } from "./embed";
   import { povLibrary } from "./castLink.svelte";
-  import { isSetUp, moreToCome } from "./setup";
+  import { isSetUp } from "./setup";
   import StreamerCard from "./StreamerCard.svelte";
   import type { PaneRow } from "./annotationRows";
   import { NO_PANE, paneNow, paneSet } from "./pane";
@@ -408,11 +408,8 @@
 
   async function refreshSetup() {
     setup = await api.setupStatus();
-    // At each start too: the speech model carries on from what it has, unless it was canceled, which the app
-    // knows; Deno is tried again.
-    if (moreToCome(setup)) {
-      void api.downloadSpeechModel(false).catch((e) => console.error("speech model", e));
-    }
+    // At each start: a download a quit cut short, and Deno, if it's missing. Nothing else.
+    if (isSetUp(setup)) void api.carryOnDownloads().catch((e) => console.error("carry on downloads", e));
   }
 
   // News of a VOD taken out of the list (kept for edits) doesn't put it back.

@@ -30,6 +30,7 @@ import { edits } from "./edits.svelte";
 import { is } from "./keys.svelte";
 import { inEdit } from "./media";
 import { isEscape } from "./playerKeys";
+import { speechModel } from "./speechModel.svelte";
 import { count, library, snippets, type Entry, type Snippet } from "./selection.svelte";
 import { toast } from "./toasts.svelte";
 import { undoOf } from "./undo";
@@ -258,7 +259,9 @@ export async function addTo(editId: number, title: string, bar: boolean, items: 
 export const transcribable = (vod: Vod) => vod.status === "none" && vod.transcribed !== "all";
 
 /** Transcribes VOD `vod` from its row: the rest of it, if some is done; else all of it. */
-export const transcribe = (vod: Vod) =>
+export const transcribe = (vod: Vod) => speechModel.whenReady(() => request(vod));
+
+const request = (vod: Vod): Promise<unknown> =>
   vod.transcribed === "some" ? api.retryVod(vod.id) : api.transcribeStretch(vod.id, 0, null);
 
 /** The VODs picked in the library (of `rows`) that can be transcribed, in the order picked. */
@@ -271,16 +274,21 @@ export function chosenToTranscribe(rows: Row[]): Vod[] {
 }
 
 /** Asks for each of `vods` to be transcribed, in order: they queue (one
- *  download and one transcription run at a time). The set then goes, so
- *  `onerror` is told of all that couldn't be asked for so far, a line each. */
+ *  download and one transcription run at a time). What to download, if
+ *  something is needed, is asked once for them all; canceled, the set stays.
+ *  Then it goes, so `onerror` is told of all that couldn't be asked for so
+ *  far, a line each. */
 export async function transcribeChosen(vods: Vod[], onerror: (message: string) => void) {
-  library.clear();
-  const failed: string[] = [];
-  for (const vod of vods)
-    await transcribe(vod).catch((e) => {
-      failed.push(`Couldn't transcribe “${vod.title}”: ${e}`);
-      onerror(failed.join("\n"));
-    });
+  const all = async () => {
+    library.clear();
+    const failed: string[] = [];
+    for (const vod of vods)
+      await request(vod).catch((e) => {
+        failed.push(`Couldn't transcribe “${vod.title}”: ${e}`);
+        onerror(failed.join("\n"));
+      });
+  };
+  await speechModel.whenReady(all).catch((e) => onerror(`Couldn't transcribe: ${e}`));
 }
 
 /** A row of the library's list, as Library.svelte has them. */

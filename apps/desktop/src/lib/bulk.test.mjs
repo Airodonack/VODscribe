@@ -23,6 +23,7 @@ const fakes = {
       void (c.shown || globalThis.fake.inUse.includes(c.id) || globalThis.fake.forgotten.push(c.id));
     export const exportStretches = async (ranges) => void globalThis.fake.exported.push(ranges);
     export const stretchSaid = (start, end) => "stretch " + start + "-" + end;`,
+  "./speechModel.svelte": `export const speechModel = { whenReady: async (run) => globalThis.fake.ready() && run() };`,
   "./media": `export const inEdit = (pieces, start, end) => ({ inEdit: true, start, end });`,
 };
 const hooks = `
@@ -49,6 +50,8 @@ register("data:text/javascript," + encodeURIComponent(hooks), import.meta.url);
 const fake = {
   /** What the backend was asked to do to a VOD: [what, id]. @type {unknown[][]} */
   asked: [],
+  /** Whether what transcribing needs is here, or was chosen; each time it's asked. */
+  ready: () => true,
   /** Ids the backend refuses to transcribe. @type {number[]} */
   refuses: /** @type {number[]} */ ([]),
   /** @type {number[][]} */
@@ -437,6 +440,21 @@ test("those that can't be asked for are all said, each by its title, and the res
     fake.asked.map((a) => a[1]),
     [1, 3],
   );
+});
+
+// bulk.ts `transcribeChosen`: "What to download, if something is needed, is asked once for them all; canceled, the set stays."
+test("several picked are asked about once, and canceled, none is asked for and the set stays", async (t) => {
+  fresh();
+  t.after(() => void (fake.ready = () => true));
+  library.set([vod(1), vod(2)]);
+  const vods = /** @type {any} */ ([row(1).vod, row(2).vod]);
+  let questions = 0;
+  fake.ready = () => (questions++, false);
+  await bulk.transcribeChosen(vods, () => assert.fail("no error"));
+  assert.deepEqual([questions, fake.asked, library.size], [1, [], 2]);
+  fake.ready = () => (questions++, true);
+  await bulk.transcribeChosen(vods, () => assert.fail("no error"));
+  assert.deepEqual([questions, fake.asked.length, library.size], [2, 2, 0]);
 });
 
 // bulk.ts `clipSegments`: "A clip in the clip bar of each stretch selected, in the order they were, as one change; the set then goes."

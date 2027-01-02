@@ -5,13 +5,15 @@ import type { Job } from "./api";
 
 const counted = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
+const coming = (job: Job) => (job.error === null ? "Downloading" : "Couldn't download");
+
 /** The button's line: the clips being made, the edits being rendered, then
  *  what's being erased, then the edits being transcribed, then what's being
  *  received, then the speech model, then Deno, then the GPU add-on ("Making 2
  *  clips · Rendering 1 edit · Erasing 1 removed VOD · Transcribing 1 edit ·
  *  Receiving 1 file · Downloading the speech model · Downloading the YouTube
  *  helper · Downloading the GPU add-on"); empty with no jobs. A speech model
- *  that failed to download says so. `ffmpeg` (what's said while that
+ *  or GPU add-on that failed to download says so. `ffmpeg` (what's said while that
  *  downloads: ffmpeg.svelte.ts) comes first of all if one waits for it: a long
  *  line is cut at its end, and its percent would be. */
 export function summary(jobs: Job[], ffmpeg: string | null = null): string {
@@ -25,9 +27,10 @@ export function summary(jobs: Job[], ffmpeg: string | null = null): string {
   if (of("transcribe")) parts.push(`Transcribing ${counted(of("transcribe"), "edit", "edits")}`);
   if (receiving) parts.push(`Receiving ${counted(receiving, "file", "files")}`);
   const model = jobs.find((j) => j.kind === "model");
-  if (model) parts.push(`${model.error === null ? "Downloading" : "Couldn't download"} the speech model`);
+  if (model) parts.push(`${coming(model)} the speech model`);
   if (of("deno")) parts.push("Downloading the YouTube helper");
-  if (of("addon")) parts.push("Downloading the GPU add-on");
+  const addon = jobs.find((j) => j.kind === "addon");
+  if (addon) parts.push(`${coming(addon)} the GPU add-on`);
   return parts.join(" · ");
 }
 
@@ -55,9 +58,9 @@ export function jobLine(job: Job, ffmpeg: string | null = null): string {
 }
 
 /** What pointing at a job's Cancel says: what comes of it, where that isn't plain. */
-export function cancelHint(kind: Job["kind"]): string {
+export function cancelHint({ kind, awaited }: Pick<Job, "kind" | "awaited">): string {
   if (kind === "erase") return "Cancel: the rest is erased when VODscribe next starts";
-  if (kind === "model") return "Cancel: it downloads when you next transcribe";
+  if (kind === "model" || awaited) return "Cancel: transcriptions waiting for it are paused";
   if (kind === "deno") return "Cancel: it downloads when VODscribe next starts";
   return "Cancel";
 }

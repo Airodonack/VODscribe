@@ -47,6 +47,7 @@
     editWithoutLines,
     lineStep,
     partToCome,
+    refusedBy,
     requestSays,
     shownGaps,
     waitsForSite,
@@ -259,14 +260,16 @@
   /** Asks for `start` to `end` (null: the end) to be transcribed. */
   function transcribe(start: number, end: number | null) {
     if (!vod) return;
-    api.transcribeStretch(vod.id, start, end).catch((e) => toast.error(String(e)));
+    const { id } = vod;
+    speechModel.whenReady(() => api.transcribeStretch(id, start, end)).catch((e) => toast.error(String(e)));
   }
 
   /** Asks, from the edit, for what it plays to be transcribed: all of it, or gap `gap`'s part; a request of
    *  its own there that was paused or failed goes on. */
   function transcribeEdit(gap?: Gap) {
     if (edit === null) return;
-    api.transcribeEdit(edit, gap?.of).catch((e) => (error = String(e)));
+    const id = edit;
+    speechModel.whenReady(() => api.transcribeEdit(id, gap?.of)).catch((e) => (error = String(e)));
   }
 
   // "Transcribe from here": how much from the playhead, from the player
@@ -296,7 +299,7 @@
   function requestLabel(request: Stretch): string {
     const now = latest(request);
     if (partToCome(request, now) && ffmpeg.said) return ffmpeg.said;
-    const label = requestSays(now, vod, speechModel.wait);
+    const label = requestSays(now, vod, speechModel.wait(now));
     const busy = now.status === "downloading" || now.status === "transcribing";
     return busy ? `${label} ${Math.round(now.progress * 100)}%` : label;
   }
@@ -308,8 +311,20 @@
   /** Goes on with the requests that failed or are paused, as the VOD's row does. */
   function goOn(status: "error" | "paused") {
     if (!vod) return;
-    (status === "error" ? api.retryVod(vod.id) : api.resumeVod(vod.id)).catch((e) => toast.error(String(e)));
+    const { id } = vod;
+    speechModel
+      .whenReady(() => (status === "error" ? api.retryVod(id) : api.resumeVod(id)))
+      .catch((e) => toast.error(String(e)));
   }
+  /** Has the processor do what the graphics card didn't take of `request`'s VOD. */
+  function useProcessor(request: Stretch) {
+    api.useProcessor(request.vod_id).catch((e) => toast.error(String(e)));
+  }
+  // What it would download first, for the button to say.
+  const anyRefused = $derived(gaps.some((g) => g.request?.status === "paused" && refusedBy(g.request) !== null));
+  $effect(() => {
+    if (anyRefused) speechModel.readLeft();
+  });
   // The stretch being transcribed, for the header.
   let runningStretch = $derived(stretches.find((s) => s.id === running) ?? null);
 
@@ -1411,8 +1426,10 @@
      of its own: one asked elsewhere (from its VOD, say) only says how far it is. -->
 {#snippet gapRow(gap: Gap)}
   {@const request = gap.request}
-  <!-- Its audio is here, and the speech model it needs didn't download. -->
-  {@const noModel = request !== null && latest(request).status === "ready" && speechModel.wait === "failed"}
+  <!-- Its audio is here, and what it needs to be transcribed didn't download: why. -->
+  {@const failed = request && speechModel.wait(latest(request))?.failed}
+  <!-- Why the graphics card didn't take it, paused. -->
+  {@const refused = request?.status === "paused" ? refusedBy(request) : null}
   <!-- Whether its request is this page's to stop and go on with. -->
   {@const ours = request !== null && (!gap.of || !!gap.mine)}
   <div class="row gap" data-time={gap.start}>
@@ -1420,16 +1437,21 @@
     <span class="muted" title={request ? requestWhy(request) : undefined}>
       {gap.end || duration
         ? `${formatTime(gap.start)} – ${formatTime(gap.end ?? duration)}`
-        : `from ${formatTime(gap.start)}`} · {request ? requestLabel(request) : "not transcribed"}{noModel
-        ? `: ${speechModel.error}`
-        : ""}{#if !request || ours || noModel}&nbsp;·{/if}
-      {#if noModel}
-        <button class="link accent" onclick={() => speechModel.retry()}>Try again</button>{#if ours}&nbsp;·{/if}
+        : `from ${formatTime(gap.start)}`} · {request ? requestLabel(request) : "not transcribed"}{failed || refused
+        ? `: ${failed || refused}`
+        : ""}{#if !request || ours || failed}&nbsp;·{/if}
+      {#if failed && request}
+        <button class="link accent" onclick={() => speechModel.retry(latest(request))}>Try again</button
+        >{#if ours}&nbsp;·{/if}
       {:else if ours && request && (request.status === "error" || request.status === "paused")}
         {@const status = request.status}
         <button class="link accent" onclick={() => (gap.of ? transcribeEdit(gap) : goOn(status))}
-          >{status === "error" ? "Try again" : "Resume"}</button
-        > ·
+          >{status === "error" || refused ? "Try again" : "Resume"}</button
+        >
+        ·
+        {#if refused}
+          <button class="link accent" onclick={() => useProcessor(request)}>{speechModel.useProcessor}</button> ·
+        {/if}
       {/if}
       {#if request}
         {#if ours}

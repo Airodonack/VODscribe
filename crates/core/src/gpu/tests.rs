@@ -126,12 +126,14 @@ fn a_driver_that_hangs_is_no_card_and_is_not_asked_again_till_it_answers() {
 fn a_pack_of_another_version_is_not_installed() {
     let dir = crate::TempDir::new("gpu-version");
     let pack = dir.join("gpu");
-    assert!(!is_installed(&pack));
+    assert!(!is_installed(&pack) && !was_installed(&pack));
     fs::create_dir_all(&pack).unwrap();
     fs::write(marker(&pack), "1").unwrap();
     assert!(!is_installed(&pack), "the pack before 0.1.3");
+    // Its user agreed to a pack's download, though this one isn't here.
+    assert!(was_installed(&pack));
     fs::write(marker(&pack), PACK_VERSION).unwrap();
-    assert!(is_installed(&pack));
+    assert!(is_installed(&pack) && was_installed(&pack));
 }
 
 /// A GPU pack exists for Linux and Windows on x86-64 (gpu.rs `supported`,

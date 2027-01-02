@@ -167,6 +167,8 @@
     if (ok) await deleteCopy.run();
   }
   let gpu = $state<GpuStatus | null>(null);
+  // Bytes the processor still needs to transcribe: 0 with its speech model here.
+  let processorNeeds = $state(0);
   let step = $state<DownloadProgress | null>(null);
   // The GPU add-on's, in Transcription; what else can fail says why beside its own button (`Attempt`).
   let error = $state<string | null>(null);
@@ -179,8 +181,9 @@
   let asked = 0;
   async function refresh() {
     const n = ++asked;
-    const [status, cache, media, footage, held, oldLibrary] = await Promise.all([
+    const [status, processor, cache, media, footage, held, oldLibrary] = await Promise.all([
       api.gpuStatus(),
+      api.processorBytes(),
       api.cacheSize(),
       api.mediaSize(),
       api.footageBytes().catch(() => null),
@@ -189,6 +192,7 @@
     ]);
     if (n !== asked) return;
     gpu = status;
+    processorNeeds = processor;
     // Opened partway through a download: start from where it is, not a blank
     // bar until the next progress event (which can be a while between files).
     if (gpu.installing && !step && gpu.progress) step = gpu.progress;
@@ -254,7 +258,7 @@
     const ok = await ask(
       `Repair VODscribe? This deletes the parts it downloaded to run${amount ? ` (${amount.trim()})` : ""}, and any ` +
         "unfinished downloads, then sets it up again. Transcriptions in progress are paused. Your library, transcripts, " +
-        "chats and kept videos stay. The GPU add-on, if you have it, is added again here.",
+        "chats and kept videos stay. What transcribing needs downloads again when you next transcribe.",
       "Repair",
     );
     if (!ok) return;
@@ -324,6 +328,8 @@
 
   async function install() {
     error = null;
+    // With nothing here to transcribe with, it's what's chosen to: as the first transcription's question has it.
+    if (processorNeeds) await choose("gpu");
     await api.installGpuPack().catch((e) => (error = String(e)));
     await refresh();
   }
@@ -333,9 +339,12 @@
   let partial = $derived(gpu && !gpu.installed ? gpu.downloaded_bytes : 0);
 
   async function remove() {
+    const then = processorNeeds
+      ? `The next VOD you transcribe then needs a download of about ${formatBytes(processorNeeds)}.`
+      : "VODs will be transcribed with the processor.";
     const question = partial
-      ? `Remove the ${formatBytes(partial)} of the GPU add-on downloaded so far? VODs will be transcribed with the processor.`
-      : "Remove the GPU add-on? VODs will be transcribed with the processor.";
+      ? `Remove the ${formatBytes(partial)} of the GPU add-on downloaded so far? ${then}`
+      : `Remove the GPU add-on? ${then}`;
     if (!(await ask(question, "Remove", "Keep"))) return;
     error = null;
     try {
@@ -399,7 +408,10 @@
             <input type="radio" name="device" checked={device === "cpu"} onchange={() => choose("cpu")} />
             <span class="option-text">
               <span class="option-title">Processor <span class="muted">(CPU)</span></span>
-              <span class="muted">Works on any computer.</span>
+              <span class="muted"
+                >Works on any computer.{#if processorNeeds}
+                  Downloads about {formatBytes(processorNeeds)} when you next transcribe with it.{/if}</span
+              >
             </span>
           </label>
           <label class="option" class:checked={device === "gpu"} class:disabled={blocker !== null}>
@@ -423,8 +435,9 @@
         </div>
         {#if full && gpu}
           <p class="hint warn-text">
-            <Icon name="warning" size={13} /> Your graphics card has too little memory free, so VODs use the processor for
-            now. They need {formatBytes(gpu.min_free_mb * 1e6)} of it.
+            <Icon name="warning" size={13} /> Your graphics card has too little memory free{processorNeeds
+              ? " to transcribe"
+              : ", so VODs use the processor for now"}. They need {formatBytes(gpu.min_free_mb * 1e6)} of it.
           </p>
         {/if}
 
@@ -784,10 +797,9 @@
         </button>
         {@render failure(repair)}
         <p class="muted hint">
-          Repair deletes the speech model,{gpu?.downloaded_bytes ? " the GPU add-on," : ""} tools and unfinished downloads{cacheBytes !==
-          null
-            ? ` (${formatBytes(cacheBytes)} in all)`
-            : ""}, then sets VODscribe up again. Your library, transcripts, chats and videos stay.
+          Repair deletes{processorNeeds ? "" : " the speech model,"}{gpu?.downloaded_bytes ? " the GPU add-on," : ""} tools
+          and unfinished downloads{cacheBytes !== null ? ` (${formatBytes(cacheBytes)} in all)` : ""}, then sets
+          VODscribe up again. Your library, transcripts, chats and videos stay.
         </p>
         <DeleteAll />
       </section>

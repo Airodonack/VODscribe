@@ -25,6 +25,7 @@
     noteOf,
     onDisk,
     partToCome,
+    refusedBy,
     requestDetail,
     requestSays,
     waitsForSite,
@@ -91,8 +92,14 @@
   const getting = $derived(partToCome(request, vod) ? ffmpeg.said : null);
   const active = $derived(vod.status === "downloading" || vod.status === "transcribing");
   speechModel.start();
-  // Its audio is here, and the speech model it needs didn't download.
-  const noModel = $derived(vod.status === "ready" && speechModel.wait === "failed");
+  // Its audio is here, and what it needs to be transcribed, if that's to download first.
+  const wait = $derived(speechModel.wait(vod));
+  const noModel = $derived(!!wait?.failed);
+  // Why the graphics card didn't take it: paused, for the user to say what next.
+  const refused = $derived(vod.status === "paused" ? refusedBy(vod) : null);
+  $effect(() => {
+    if (refused !== null) speechModel.readLeft();
+  });
   const showBar = $derived(active || (vod.status === "paused" && vod.progress > 0));
   const platform = $derived(siteName(vod));
   const note = $derived(noteOf(vod));
@@ -159,6 +166,12 @@
     onerror(null);
     action.catch((e) => onerror(String(e)));
   }
+  /** `act` for one that asks for a transcription: what it needs is downloaded first, asked about if need be. */
+  const actReady = (action: () => Promise<unknown>) => act(speechModel.whenReady(action));
+  // (Of the VOD as it was clicked: another may be in its place by the answer.)
+  const resume = (id = vod.id) => actReady(() => api.resumeVod(id));
+  const retry = (id = vod.id) => actReady(() => api.retryVod(id));
+  const again = (outdated?: boolean, id = vod.id) => actReady(() => api.retranscribeVod(id, outdated));
 
   const mayDownload = $derived(onDisk(vod) ? "" : ", and the audio may need to download again");
 
@@ -171,7 +184,7 @@
         "Transcribe again",
       )
     ) {
-      act(api.retranscribeVod(vod.id, true));
+      again(true);
     }
   }
 
@@ -183,7 +196,7 @@
         "Transcribe again",
       )
     ) {
-      act(api.retranscribeVod(vod.id));
+      again();
     }
   }
 
@@ -270,7 +283,7 @@
       >
         {#if active}<span class="pulse" aria-hidden="true"></span>{/if}
         {#if vod.status === "error" || noModel}<Icon name="error" size={13} />{/if}
-        {#if getting}{getting}{:else}{requestSays(vod, vod, speechModel.wait)}{#if showBar}<span class="pct"
+        {#if getting}{getting}{:else}{requestSays(vod, vod, wait)}{#if showBar}<span class="pct"
               >{Math.round(vod.progress * 100)}%</span
             >{/if}{/if}{detail}
       </span>
@@ -279,7 +292,13 @@
       <Progress value={getting ? (ffmpeg.progress ?? 0) : vod.progress} paused={vod.status === "paused"} thin />
     {/if}
     {#if noModel}
-      <span class="note error-text why">{speechModel.error}</span>
+      <span class="note error-text why">{wait?.failed}</span>
+    {:else if refused}
+      <span class="note why">{refused}</span>
+      <span class="note">
+        <button class="link accent" onclick={() => resume()}>Try again</button> ·
+        <button class="link accent" onclick={() => act(api.useProcessor(vod.id))}>{speechModel.useProcessor}</button>
+      </span>
     {:else if vod.status === "error" && vod.error}
       <span class="note error-text" title={vod.error}>{vod.error}</span>
     {:else if vod.outdated}
@@ -365,20 +384,22 @@
       </button>
     {/if}
   {:else if vod.status === "error"}
-    <button class="row-act" onclick={() => act(api.retryVod(vod.id))} title="Try again" aria-label="Try again">
+    <button class="row-act" onclick={() => retry()} title="Try again" aria-label="Try again">
       <Icon name="redo" size={15} />
     </button>
   {:else if vod.status === "paused"}
     <!-- Resuming an outdated transcript starts over, like transcribing again. -->
-    <button
-      class="row-act"
-      class:warn={vod.outdated}
-      onclick={() => act(api.resumeVod(vod.id))}
-      title={vod.outdated ? "Resume (starts over with the newer version)" : "Resume"}
-      aria-label="Resume"
-    >
-      <Icon name="play" size={15} />
-    </button>
+    {#if !refused}
+      <button
+        class="row-act"
+        class:warn={vod.outdated}
+        onclick={() => resume()}
+        title={vod.outdated ? "Resume (starts over with the newer version)" : "Resume"}
+        aria-label="Resume"
+      >
+        <Icon name="play" size={15} />
+      </button>
+    {/if}
     <button class="row-act" onclick={cancel} title="Cancel" aria-label="Cancel">
       <Icon name="x" size={15} />
     </button>
@@ -386,9 +407,9 @@
     {#if noModel}
       <button
         class="row-act"
-        onclick={() => speechModel.retry()}
-        title="Download the speech model again"
-        aria-label="Download the speech model again"
+        onclick={() => speechModel.retry(vod)}
+        title="Download the {wait?.what} again"
+        aria-label="Download the {wait?.what} again"
       >
         <Icon name="redo" size={15} />
       </button>

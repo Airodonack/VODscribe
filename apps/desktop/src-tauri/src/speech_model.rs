@@ -1,25 +1,38 @@
-//! The speech model's download, which setup leaves for later: a job listed
-//! with the others (`job_list`), with its progress, Cancel and Try again, while
-//! the library is used. Transcriptions asked meanwhile wait for it, their
-//! audio downloading (worker.rs `next_job`), and begin once it's in.
+//! What transcribing downloads, once it's asked for: the speech model, for
+//! the processor, or the GPU add-on with a model of its own (`setup`),
+//! whichever the user picks the first time (`transcription_needs`, which the
+//! page asks before each transcription, and shows the dialog). Nothing of
+//! either downloads unasked: setup and the library don't mention them.
 //!
-//! It begins by itself once the tools it's set up with are here (`wanted`,
-//! which the page asks as it opens): after setup, at a start after a quit or
-//! a failure, and after an update that uses another model, each carrying on
-//! from the bytes it has (core model.rs `install`). Canceled, or failed in a
-//! way that trying again wouldn't mend (a full disk, a file that doesn't
-//! match), it isn't started unasked again (`model::turn_down`) till it's
-//! asked for (`ask`): by Try again, or by a transcription.
+//! This is the speech model's download, a job listed with the others
+//! (`job_list`), with its progress, Cancel and Try again, while the library
+//! is used; the add-on's is setup.rs's, listed the same way. Transcriptions
+//! asked meanwhile wait for the one they need, their audio downloading
+//! (worker.rs `next_job`), and begin once it's in.
 //!
-//! That it's unfinished needs no record: the model isn't here.
+//! A download a quit cut short carries on at the next start, from the bytes
+//! it has (core model.rs `install`), and so does one that failed while a
+//! transcription waits for it (`carry_on`). Canceled, or failed in a way
+//! that trying again wouldn't mend (a full disk, a file that doesn't match),
+//! it isn't begun again (`model::turn_down`) till it's asked for: by Try
+//! again, or by a transcription, which after a Cancel asks which to download
+//! again.
+//!
+//! Who agreed once isn't asked again: a model or an add-on this version
+//! replaced downloads anew at the next transcription (`model::had_earlier`,
+//! `gpu::was_installed`).
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+use serde::Serialize;
 use tauri::Manager;
-use vodscribe_core::{Progress, model, net};
+use vodscribe_core::db::Status;
+use vodscribe_core::settings::{Device, Settings};
+use vodscribe_core::{Paths, Progress, gpu, model, net};
 
+use crate::worker::Stop;
 use crate::{AppHandle, AppState, CmdResult, err};
 
 /// How often the jobs list is told of its progress: every chunk read says
@@ -100,6 +113,12 @@ impl Now {
     fn coming(&self) -> bool {
         self.again || self.under_way.as_ref().is_some_and(|stop| !stop.load(Ordering::Relaxed))
     }
+
+    /// Whether what waits for it goes on waiting: it's coming, or it failed
+    /// and is listed, with Try again.
+    fn expected(&self) -> bool {
+        self.coming() || self.failed.is_some()
+    }
 }
 
 /// The download as the jobs list shows it (`SpeechModel::listed`).
@@ -145,56 +164,204 @@ impl SpeechModel {
     }
 }
 
-/// Downloads the speech model in the background, if it isn't here: `asked`
-/// by the user (Try again in the jobs list), or as the page opens, once the
-/// rest is set up. How it goes is the jobs list's to say.
-#[tauri::command]
-pub(crate) async fn download_speech_model(app: AppHandle, asked: bool) -> CmdResult<()> {
-    let begin = if asked { ask } else { wanted };
-    tauri::async_runtime::spawn_blocking(move || begin(&app)).await.map_err(err)
+/// Whether what the library at `paths` has can transcribe: the speech model,
+/// or the graphics card where it's chosen (`on_card`).
+pub(crate) fn can_transcribe(paths: &Paths) -> bool {
+    model::is_here(&paths.models()) || on_card(paths)
 }
 
-/// The user asked for the model, or for a transcription, which needs it: it
-/// downloads, if it isn't here, though it was canceled or failed before.
-/// The library may be held.
-pub(crate) fn ask(app: &AppHandle) {
+/// Whether the graphics card is chosen and its add-on is here. Whether the
+/// card takes a job is known only as it begins (worker.rs
+/// `plan_transcription`).
+pub(crate) fn on_card(paths: &Paths) -> bool {
+    card_chosen(paths) && crate::setup::addon_installed(paths)
+}
+
+/// Whether transcribing is set to the graphics card (Settings › Transcription).
+pub(crate) fn card_chosen(paths: &Paths) -> bool {
+    Settings::load(&paths.settings()).device == Device::Gpu
+}
+
+/// What a transcription asked for now would have to run on.
+enum Means {
+    /// It's here, or on its way.
+    Has,
+    /// Its download was agreed to before, and begins again: it failed, or an
+    /// earlier version's is here.
+    Agreed,
+    /// Nothing, and which to download is for the user to say.
+    Asks,
+}
+
+fn means(state: &AppState) -> Means {
+    let (paths, models) = (&state.paths, state.paths.models());
+    if can_transcribe(paths) {
+        return Means::Has;
+    }
+    let card = card_chosen(paths);
+    let (model_coming, model_failed) = {
+        let now = state.speech_model.now();
+        (now.coming(), now.failed.is_some())
+    };
+    // The speech model, once here, does for the card too (worker.rs).
+    if model_coming || (card && state.gpu.coming()) {
+        return Means::Has;
+    }
+    let failed = if card { state.gpu.failed().is_some() } else { model_failed };
+    let agreed = match model::turned_down(&models) {
+        Some(why) => !why.is_empty(),
+        None if card => gpu::was_installed(&paths.gpu_pack()),
+        None => model::was_asked(&models) || model::had_earlier(&models),
+    };
+    if failed || agreed { Means::Agreed } else { Means::Asks }
+}
+
+/// What there is to download for a transcription, for the page to ask.
+#[derive(Serialize, Debug, PartialEq)]
+pub(crate) struct Needs {
+    /// Bytes the processor needs: the speech model's.
+    processor_bytes: u64,
+    /// The graphics card, where it can be used instead.
+    card: Option<Card>,
+}
+
+#[derive(Serialize, Debug, PartialEq)]
+pub(crate) struct Card {
+    name: String,
+    /// Bytes it needs: the GPU add-on's, its own model among them.
+    bytes: u64,
+}
+
+/// What the user has to choose between before a transcription can be asked
+/// for; None if it can be: what it needs is here, on its way, or was agreed
+/// to before. The card is looked for off the window's thread, as it may take
+/// seconds to answer.
+#[tauri::command]
+pub(crate) async fn transcription_needs(app: AppHandle) -> CmdResult<Option<Needs>> {
+    let needs = move || {
+        let state = app.state::<AppState>();
+        let card = || {
+            let bytes = crate::setup::addon_left(&state.paths);
+            // Here already, it's the processor that was chosen instead (Settings).
+            (bytes > 0).then(|| crate::setup::usable_card(&state.paths)).flatten().map(|name| Card { name, bytes })
+        };
+        let card = match means(&state) {
+            Means::Has => return None,
+            Means::Agreed if !card_chosen(&state.paths) => return None,
+            // Agreed to for a card that may be gone since.
+            Means::Agreed if crate::setup::usable_card(&state.paths).is_some() => return None,
+            Means::Agreed => None,
+            Means::Asks => card(),
+        };
+        Some(Needs { processor_bytes: processor_left(&state.paths), card })
+    };
+    tauri::async_runtime::spawn_blocking(needs).await.map_err(err)
+}
+
+/// Bytes the speech model still downloads.
+fn processor_left(paths: &Paths) -> u64 {
+    let models = paths.models();
+    model::left(&models, model::speech_model(&models))
+}
+
+/// Bytes the processor still needs to transcribe, for the page's offers to
+/// use it; 0 once its model is here.
+#[tauri::command]
+pub(crate) async fn processor_bytes(app: AppHandle) -> CmdResult<u64> {
+    Ok(processor_left(&app.state::<AppState>().paths))
+}
+
+/// Downloads the speech model in the background, if it isn't here, as the
+/// user asked: in the dialog, or by Try again in the jobs list. How it goes
+/// is the jobs list's to say.
+#[tauri::command]
+pub(crate) async fn download_speech_model(app: AppHandle) -> CmdResult<()> {
+    tauri::async_runtime::spawn_blocking(move || download_asked(&app)).await.map_err(err)
+}
+
+/// `download_speech_model`'s work; the library may be held.
+pub(crate) fn download_asked(app: &AppHandle) {
     let state = app.state::<AppState>();
     let models = state.paths.models();
     if model::is_here(&models) {
         return;
     }
-    let begun = {
-        let mut now = state.speech_model.now();
-        // With the lock taken: a Cancel comes before this, or its mark stays.
-        if let Err(e) = model::forget_turned_down(&models) {
-            eprintln!("the speech model is still marked as canceled: {e}");
-        }
-        now.begin()
-    };
+    let begun = begin(&models, &mut state.speech_model.now());
     go(app, begun);
 }
 
-/// The model is needed, though nobody asked just now: it downloads, if it
-/// isn't here, unless it was canceled, or failed in a way that would only
-/// happen again: that is said as it was. Not before yt-dlp and ffmpeg are
-/// here: setup, which says it comes after them, is still to be done. Where
-/// setup never shows, Deno comes this way too (`setup::begin_deno`).
-fn wanted(app: &AppHandle) {
+/// `Now::begin`, kept for a start after a quit to carry on
+/// (`model::keep_asked`), though it was canceled or failed before.
+fn begin(models: &std::path::Path, now: &mut Now) -> Option<Arc<AtomicBool>> {
+    // With the lock taken: a Cancel comes before this, or its mark stays.
+    if let Err(e) = model::forget_turned_down(models) {
+        eprintln!("the speech model is still marked as canceled: {e}");
+    }
+    if let Err(e) = model::keep_asked(models) {
+        eprintln!("the speech model's download isn't kept for the next start: {e}");
+    }
+    now.begin()
+}
+
+/// A transcription is asked for, new or again: what it needs downloads, if
+/// that was agreed to before. An error if nothing here can transcribe and
+/// nothing was: the page asks which to download first
+/// (`transcription_needs`). Before the request is made, so that it has
+/// something to wait for. The library may be held.
+pub(crate) fn ask(app: &AppHandle) -> CmdResult<()> {
     let state = app.state::<AppState>();
-    let (bin, models) = (state.paths.bin(), state.paths.models());
-    if !crate::setup::tools_here(&bin) {
+    match means(&state) {
+        Means::Has => {}
+        Means::Agreed if card_chosen(&state.paths) => crate::setup::start_addon(app)?,
+        Means::Agreed => download_asked(app),
+        Means::Asks => return Err("Transcribing needs a one-time download first.".into()),
+    }
+    Ok(())
+}
+
+/// As the page opens, once the tools are here (not before: setup is still to
+/// be done): what was cut short goes on. Where setup never shows, Deno comes
+/// this way too (`setup::begin_deno`).
+#[tauri::command]
+pub(crate) async fn carry_on_downloads(app: AppHandle) -> CmdResult<()> {
+    let carried = move || {
+        if crate::setup::tools_here(&app.state::<AppState>().paths.bin()) {
+            crate::setup::begin_deno(&app);
+        }
+        carry_on(&app);
+    };
+    tauri::async_runtime::spawn_blocking(carried).await.map_err(err)
+}
+
+/// `carry_on_downloads`'s work, and Repair's as it ends: a download asked
+/// for that a quit cut short, and one a transcription waits for, unless it
+/// was canceled, or failed in a way that would only happen again, which is
+/// said as it was. Nothing else downloads.
+pub(crate) fn carry_on(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    let (paths, models) = (&state.paths, state.paths.models());
+    if !crate::setup::tools_here(&paths.bin()) {
         return;
     }
-    crate::setup::begin_deno(app);
     if model::is_here(&models) {
+        // Its download is over, though a quit may have come before that was
+        // noted: kept, a Repair would have it download again unasked.
+        over(&models);
         return;
     }
+    let (card, addon) = (card_chosen(paths), crate::setup::addon_installed(paths));
+    // Before the download's lock (`SpeechModel::now`).
+    let (waits, for_processor) = {
+        let db = state.db.lock().unwrap();
+        let some = |found: anyhow::Result<bool>| found.unwrap_or(false);
+        (some(db.vods_asked_for().map(|v| !v.is_empty())), some(db.for_processor().map(|s| !s.is_empty())))
+    };
+    let mut addon_waited = false;
     let begun = {
         let mut now = state.speech_model.now();
         match model::turned_down(&models) {
-            None => now.begin(),
             // Asked for since, or being dealt with.
-            Some(_) if now.held || now.under_way.is_some() => return,
+            Some(_) if now.held || now.under_way.is_some() || state.gpu.installing() => return,
             // Canceled: the app may have ended before what it had was gone
             // and what waited for it paused, and nothing else would say why
             // that waits.
@@ -203,13 +370,30 @@ fn wanted(app: &AppHandle) {
                 drop(now);
                 stopped(app)
             }
+            Some(why) if card && !addon => {
+                state.gpu.set_failed(Some(why));
+                None
+            }
             Some(why) => {
                 now.failed = Some(why);
+                None
+            }
+            None if model::was_asked(&models) || for_processor || (waits && !card) => begin(&models, &mut now),
+            None => {
+                addon_waited = waits && !addon;
                 None
             }
         }
     };
     go(app, begun);
+    if addon_waited && !state.gpu.coming() {
+        if crate::setup::usable_card(paths).is_none() {
+            // Its card is gone: resuming asks what to download instead.
+            pause_waiting(app);
+        } else if let Err(e) = crate::setup::start_addon(app) {
+            eprintln!("the GPU add-on isn't downloaded now: {e}");
+        }
+    }
 }
 
 /// Runs the download just begun (`Now::begin`), if one was, and has the jobs
@@ -268,6 +452,7 @@ fn download(app: &AppHandle, stop: &AtomicBool) -> Option<Arc<AtomicBool>> {
                 {
                     eprintln!("the speech model, failed, isn't marked so: {e}");
                 }
+                over(&models);
                 (now.under_way, now.progress, now.failed) = (None, None, Some(why));
                 drop(now);
                 crate::job_list::changed(app);
@@ -282,6 +467,7 @@ fn download(app: &AppHandle, stop: &AtomicBool) -> Option<Arc<AtomicBool>> {
         let mut now = state.speech_model.now();
         (now.under_way, now.progress) = (None, None);
         (now.canceled, now.again) = (false, false);
+        over(&models);
     }
     // After that: a Cancel as it came in has marked it, and none does now.
     if let Err(e) = model::forget_turned_down(&models) {
@@ -291,6 +477,14 @@ fn download(app: &AppHandle, stop: &AtomicBool) -> Option<Arc<AtomicBool>> {
     // The transcriptions that waited for it.
     state.worker.wake();
     None
+}
+
+/// The speech model's download is over, for good or till it's asked for
+/// again: the next start doesn't carry it on.
+fn over(models: &std::path::Path) {
+    if let Err(e) = model::forget_asked(models) {
+        eprintln!("the speech model's download, over, is still kept for the next start: {e}");
+    }
 }
 
 /// Installs the model, till `stop` is set. A connection lost (a laptop
@@ -358,23 +552,79 @@ fn stopped(app: &AppHandle) -> Option<Arc<AtomicBool>> {
     next
 }
 
-/// Pauses the transcriptions waiting for the model, as Pause does, now that
-/// it isn't coming: resuming one asks for it again. None, if one has
-/// meanwhile, or the model came in as it was canceled.
-fn pause_waiting(app: &AppHandle) {
+/// Keeps that what transcribing downloads was canceled: none of it begins
+/// unasked.
+pub(crate) fn turn_down(paths: &Paths) {
+    if let Err(e) = model::turn_down(&paths.models(), "") {
+        eprintln!("the download for transcribing, canceled, isn't marked so: {e}");
+    }
+}
+
+/// What transcribes was changed in Settings, or the GPU add-on removed.
+/// Nothing downloads for it: what was agreed to before was for the other,
+/// so with nothing here that can transcribe, nor on its way, what waits
+/// pauses, and the next transcription asks.
+pub(crate) fn device_changed(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    let (paths, models) = (&state.paths, state.paths.models());
+    if can_transcribe(paths) {
+        state.worker.wake();
+        return;
+    }
+    if state.speech_model.now().coming() || (card_chosen(paths) && state.gpu.coming()) {
+        return;
+    }
+    state.gpu.set_failed(None);
+    let failed = state.speech_model.now().failed.take().is_some();
+    if failed || model::turned_down(&models).is_some_and(|why| !why.is_empty()) {
+        turn_down(paths);
+    }
+    crate::job_list::changed(app);
+    pause_waiting(app);
+}
+
+/// Pauses the transcriptions that wait for a download that isn't coming, as
+/// Pause does: resuming one asks for it again. None where what they wait for
+/// is here or on its way after all, or failed and is listed, with Try again.
+/// Those only the processor is to do (`Stretch::refused`) wait for the
+/// speech model, and keep why; the rest for either. One being transcribed
+/// goes on.
+pub(crate) fn pause_waiting(app: &AppHandle) {
     let state = app.state::<AppState>();
     // The library's lock before the download's (`SpeechModel::now`), and
     // kept: a transcription is asked for with it held.
     let db = state.db.lock().unwrap();
-    if db.writes_stopped() || state.speech_model.now().coming() || model::is_here(&state.paths.models()) {
+    let paths = &state.paths;
+    if db.writes_stopped() || model::is_here(&paths.models()) {
         return;
     }
-    let paused = db
-        .vods_asked_for()
-        .map_err(err)
-        .and_then(|vods| vods.into_iter().try_for_each(|id| crate::vods::pause_requests(app, &db, id)));
-    if let Err(e) = paused {
-        eprintln!("what waits for the speech model isn't paused: {e}");
+    let card = card_chosen(paths);
+    let model_expected = state.speech_model.now().expected();
+    // The speech model coming for those the card refused does for all.
+    if model_expected {
+        return;
+    }
+    let all = !on_card(paths) && !(card && state.gpu.expected());
+    let paused = (|| -> anyhow::Result<Vec<i64>> {
+        let mut vods = Vec::new();
+        for vod in db.vods_asked_for()? {
+            for request in db.requests(vod)?.into_iter().filter(|s| !s.is_stopped()) {
+                let refused = request.refused();
+                if (refused.is_none() && !all) || request.status == Status::Transcribing {
+                    continue;
+                }
+                state.worker.control(request.id, Stop::Pause, || {
+                    db.set_stretch_status(request.id, Status::Paused, request.progress, refused)
+                })?;
+                vods.push(vod);
+            }
+        }
+        vods.dedup();
+        Ok(vods)
+    })();
+    match paused {
+        Ok(vods) => vods.into_iter().for_each(|id| drop(crate::emit_vod(app, &db, id))),
+        Err(e) => eprintln!("what waits for a download isn't paused: {e:#}"),
     }
 }
 
@@ -399,16 +649,16 @@ fn progressed(app: &AppHandle, p: &Progress) {
 }
 
 /// Whether `e` is a disk without room.
-fn is_full(e: &anyhow::Error) -> bool {
+pub(crate) fn is_full(e: &anyhow::Error) -> bool {
     use std::io::ErrorKind;
     let full = |e: &std::io::Error| matches!(e.kind(), ErrorKind::StorageFull | ErrorKind::QuotaExceeded);
     e.chain().filter_map(|e| e.downcast_ref::<std::io::Error>()).any(full)
 }
 
-/// Why the download failed (`e`), for the jobs list, in plain words where it
+/// Why a download failed (`e`), for the jobs list, in plain words where it
 /// can: a disk without room for its `size` bytes, no connection, a file that
 /// didn't match.
-fn why(e: &anyhow::Error, size: u64) -> String {
+pub(crate) fn why(e: &anyhow::Error, size: u64) -> String {
     if is_full(e) {
         return format!("There's no room for it on your disk. It takes {} MB.", size.div_ceil(1_000_000));
     }
@@ -434,9 +684,8 @@ pub(crate) fn cancel(app: &AppHandle) {
             return;
         }
         // Not kept, it begins by itself at the next start: no reason not to stop it now.
-        if let Err(e) = model::turn_down(&state.paths.models(), "") {
-            eprintln!("the speech model, canceled, isn't marked so: {e}");
-        }
+        turn_down(&state.paths);
+        over(&state.paths.models());
         now.give_up()
     };
     if idle {
@@ -485,11 +734,11 @@ impl Drop for Held {
             let state = self.0.state::<AppState>();
             let mut now = state.speech_model.now();
             now.held = false;
-            std::mem::take(&mut now.again).then(|| now.begin())
+            std::mem::take(&mut now.again).then(|| begin(&state.paths.models(), &mut now))
         };
         match asked {
             Some(begun) => go(&self.0, begun),
-            None => wanted(&self.0),
+            None => carry_on(&self.0),
         }
     }
 }

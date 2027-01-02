@@ -40,7 +40,7 @@ fn everything_deleted_the_app_starts_as_new() {
     assert_eq!(app.invoke("erase_outcome", json!({})).unwrap(), json!(null), "told twice");
     assert_eq!(app.invoke("list_vods", json!({})).unwrap(), json!([]));
     assert_eq!(app.invoke("get_settings", json!({})).unwrap(), as_new);
-    assert_eq!(app.invoke("setup_status", json!({})).unwrap()["model"], json!(false));
+    assert!(app.invoke("transcription_needs", json!({})).unwrap().is_object(), "the speech model stayed");
     assert!(!file.exists(), "the clip's file stayed");
     assert!(own.is_file(), "the user's own video went");
 

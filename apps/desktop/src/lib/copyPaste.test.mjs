@@ -37,6 +37,7 @@ const fakes = {
     "./dragout": `export const carrySet = () => {}, forgetHidden = () => {}; export const pullStretch = async () => null;
       export const exportStretches = async () => {}; export const stretchSaid = () => "";`,
     "./media": `export const inEdit = () => undefined;`,
+    "./speechModel.svelte": `export const speechModel = {};`,
     "./playerKeys": `export const isEscape = () => false;`,
     "./where": `export const where = () => globalThis.fake.where;`,
   },

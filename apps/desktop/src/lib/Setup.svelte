@@ -5,7 +5,7 @@
   import Logo from "./Logo.svelte";
   import DownloadStep from "./DownloadStep.svelte";
   import { openLink } from "./openLink";
-  import { formatBytes, os } from "./platform";
+  import { os } from "./platform";
   import Tip from "./Tip.svelte";
   import UpdateBanner from "./UpdateBanner.svelte";
 
@@ -34,9 +34,6 @@
     );
   });
   onDestroy(() => unlisten.forEach((u) => u()));
-
-  // Not one of setup's: it downloads once the library shows, as a job (App.svelte `refreshSetup`).
-  const MODEL_PAGE = "https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3";
 
   const CHECKED =
     "VODscribe checked that this is exactly the file that was published, so it wasn't damaged or tampered with.";
@@ -144,17 +141,6 @@
     {/each}
   </ul>
 
-  {#if !status.model}
-    <p class="muted after">
-      <a
-        class="name-link"
-        href={MODEL_PAGE}
-        title={MODEL_PAGE}
-        onclick={(e) => (e.preventDefault(), openLink(MODEL_PAGE))}>Speech recognition</a
-      >, about {formatBytes(status.model_bytes)}, downloads next, while you add and watch VODs.
-    </p>
-  {/if}
-
   {#if error}
     <p class="error-text" role="alert"><Icon name="error" size={14} /> {error}</p>
   {/if}
@@ -206,11 +192,6 @@
     border: 1px solid var(--border);
     border-radius: 10px;
     background: var(--surface);
-  }
-
-  .after {
-    margin: 0 0 20px;
-    font-size: 13px;
   }
 
   li {

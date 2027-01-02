@@ -86,6 +86,7 @@ One file per scenario, each on an empty library. A scenario's `expects` says wha
 - `speed-menu.mjs`: the speed button clicked, and held for its menu; the captions button right-clicked and held for the Transcribe menu.
 - `store-errors.mjs`: errors show as toasts wherever the user is.
 - `streamer-card.mjs`: a person's card from their name or picture, showing only what it has; an older VOD's channel linked after Refresh details.
+- `transcribe-asks.mjs`: without the speech model, Transcribe asks before downloading it; Cancel leaves nothing waiting.
 - `transcribe-search-play.mjs`: adding, transcribing, searching and playing a file.
 - `transcribe-stretch.mjs`: transcribing only a stretch of a file.
 - `upgrade-0.4.0.mjs`: opening 0.4.0's library and settings.

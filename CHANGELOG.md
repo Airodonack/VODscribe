@@ -16,7 +16,7 @@ Clips now resize by dragging their edges, whole VODs and edits drag out of the l
 - The library scrolls while you drag. Hold clips, stretches or VODs near its top or bottom to reach another edit.
 - Search finds words said apart. Typing `eagle landed` finds "the eagle has landed" too, below the exact matches, and quotes still find only the phrase.
 - Everyday phrases are found faster. This is for a big library, and words as common as "you know what".
-- Speech recognition downloads in the background. Add, play and clip VODs meanwhile; transcriptions start once it's in.
+- Speech recognition downloads only when needed. Your first transcription asks, and can use your processor or your graphics card.
 - Edits can transcribe what they use. Press Transcribe in the edit's transcript, even for a VOD you've removed.
 - Transcribing uses footage already downloaded. A stretch whose video is here for an edit or a clip downloads nothing.
 - Removed chapters stay out of edits. A chapter or highlight taken out of an edit doesn't return with more of its video, and Put back, under the list, returns it.

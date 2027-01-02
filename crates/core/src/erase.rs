@@ -785,7 +785,8 @@ impl Finder<'_> {
                 self.found.folders.push(dir);
             }
         }
-        // Left, the new library would never download its model unasked.
+        // Left, the new library would take the download as asked for, or as canceled.
+        self.file(&crate::model::asked_mark(&models), Part::Tools);
         self.file(&crate::model::turned_down_mark(&models), Part::Tools);
         let bin = paths.bin();
         for program in ["yt-dlp", "ffmpeg", "deno"] {

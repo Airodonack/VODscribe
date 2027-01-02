@@ -406,6 +406,7 @@ fn one_asked() -> (TestApp, i64, i64) {
     let request = {
         let state = app.state();
         let (_held, _) = state.worker.hold_starts();
+        app.awaits_model();
         let asked = app.invoke("transcribe_stretch", json!({ "vodId": vod, "start": 0.0, "end": null }));
         asked.unwrap()["id"].as_i64().unwrap()
     };
@@ -677,6 +678,7 @@ fn a_cancel_keeps_a_video_downloaded_on_request() {
 /// Transcribe pressed in edit `edit`'s transcript, for all it plays
 /// (`transcribe_edit`).
 fn transcribe_edit(app: &TestApp, edit: i64) {
+    app.awaits_model();
     app.invoke("transcribe_edit", json!({ "id": edit })).unwrap();
 }
 

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-carry-on-downloads"
+description = "Enables the carry_on_downloads command without any pre-configured scope."
+commands.allow = ["carry_on_downloads"]
+
+[[permission]]
+identifier = "deny-carry-on-downloads"
+description = "Denies the carry_on_downloads command without any pre-configured scope."
+commands.deny = ["carry_on_downloads"]

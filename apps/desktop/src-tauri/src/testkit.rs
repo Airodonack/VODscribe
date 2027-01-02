@@ -147,6 +147,8 @@ pub(crate) struct TestApp {
     pub(crate) net: Net,
     /// The transcription worker the app runs, faked once asked for (`worker`).
     worker: OnceLock<Worker>,
+    /// Set once its speech model is on its way (`awaits_model`).
+    model_awaited: OnceLock<()>,
     /// The graphics card's driver tool on the app's PATH, faked once asked
     /// for (`nvidia_smi`).
     nvidia_smi: OnceLock<NvidiaSmi>,
@@ -419,6 +421,7 @@ impl TestApp {
             yt_dlp,
             net,
             worker,
+            model_awaited: OnceLock::new(),
             nvidia_smi: OnceLock::new(),
             files,
             dragged: AtomicU64::new(0),
@@ -739,6 +742,19 @@ impl TestApp {
         model
     }
 
+    /// Its speech model was agreed to and is on its way, not in while the
+    /// test runs: what's asked to be transcribed waits for it, as it isn't
+    /// asked about (speech_model.rs `ask`). Nothing where there's a `worker`.
+    pub(crate) fn awaits_model(&self) {
+        if self.worker.get().is_some() {
+            return;
+        }
+        self.model_awaited.get_or_init(|| {
+            self.net.holds("https://dl.vodscribe.com/models/", &Gate::new());
+            self.invoke("download_speech_model", serde_json::json!({})).unwrap();
+        });
+    }
+
     /// The GPU add-on's pack for this library, faked (`Addon`), for the
     /// test to serve (`Addon::served_by(&app.net)`), and the GPU speech
     /// model it downloads after it installed, so an install of the add-on
@@ -756,8 +772,6 @@ impl TestApp {
     /// the graphics card chosen and room on it (`nvidia_smi`). The test's,
     /// which ends it as it's dropped, before the app.
     pub(crate) fn card_worker(&self) -> Worker {
-        static SIDECAR: OnceLock<Fake> = OnceLock::new();
-        SIDECAR.get_or_init(|| fake_sidecar("vodscribe-worker-cuda"));
         let addon = self.addon();
         addon.served_by(&self.net);
         self.invoke("install_gpu_pack", serde_json::json!({})).unwrap();
@@ -767,6 +781,14 @@ impl TestApp {
             assert!(!ends.iter().any(Value::is_string), "the GPU add-on's install failed: {ends:?}");
             self.invoke("gpu_status", serde_json::json!({})).unwrap()["installed"] == true
         });
+        self.card_program()
+    }
+
+    /// `card_worker`'s worker alone, its add-on not installed: a build that
+    /// can use graphics cards, on a computer that could.
+    pub(crate) fn card_program(&self) -> Worker {
+        static SIDECAR: OnceLock<Fake> = OnceLock::new();
+        SIDECAR.get_or_init(|| fake_sidecar("vodscribe-worker-cuda"));
         routed_worker(&self.paths(), "vodscribe-worker-cuda", self.paths().gpu_model_dir())
     }
 
