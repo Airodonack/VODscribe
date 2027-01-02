@@ -675,6 +675,16 @@
     }
   }
 
+  /* With reduced motion, as Progress.svelte's. */
+  @keyframes fade {
+    from {
+      opacity: 0.6;
+    }
+    to {
+      opacity: 0.2;
+    }
+  }
+
   @media (prefers-reduced-motion: reduce) {
     .progress {
       transition: none;
@@ -682,8 +692,7 @@
 
     .progress.busy {
       width: 100%;
-      opacity: 0.5;
-      animation: none;
+      animation: fade 1.5s ease-in-out infinite alternate;
     }
   }
 </style>

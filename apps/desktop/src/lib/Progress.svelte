@@ -1,6 +1,7 @@
 <script lang="ts">
   // A progress bar. `value` is 0..1; `paused` greys the fill; `thin` is for
-  // dense lists such as the library; `indeterminate` slides while the total is unknown.
+  // dense lists such as the library; `indeterminate` slides while the total is unknown,
+  // or with reduced motion set on the system, slowly fades in and out.
   let {
     value,
     paused = false,
@@ -60,6 +61,16 @@
     }
   }
 
+  /* With reduced motion: never as solid as a full bar, which is one that's done, nor gone. */
+  @keyframes fade {
+    from {
+      opacity: 0.6;
+    }
+    to {
+      opacity: 0.2;
+    }
+  }
+
   .fill.paused {
     background: var(--muted);
   }
@@ -69,11 +80,10 @@
       transition: none;
     }
 
-    /* How far isn't known: the whole bar, fainter, rather than a part of it going across. */
+    /* How far isn't known: the whole bar, fading slowly, rather than a part of it going across. */
     .fill.indeterminate {
       width: 100%;
-      opacity: 0.5;
-      animation: none;
+      animation: fade 1.5s ease-in-out infinite alternate;
     }
   }
 </style>
