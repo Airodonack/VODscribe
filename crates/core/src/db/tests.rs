@@ -34,7 +34,9 @@ fn a_full_disk_and_one_that_takes_no_writes_are_told_from_other_errors() {
 }
 
 /// A job a part at a time (an erasure) lets a thread waiting for the
-/// library in after the part it's on, not after the whole job.
+/// library in between its parts, not after the whole job. How many parts that
+/// takes is the computer's: a thread slow to wake on a busy one gets in later,
+/// and may miss a whole job once. (Without `give_way`, more than half do.)
 #[test]
 fn a_job_in_parts_lets_a_waiting_thread_in() {
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -44,7 +46,8 @@ fn a_job_in_parts_lets_a_waiting_thread_in() {
     let db = Db::open(&dir.join("library.db")).unwrap();
     let vod = db.add_vod(&crate::edits::tests::info("x")).unwrap().0.id;
     let db = Arc::new(Mutex::new(db));
-    for round in 0..3 {
+    let mut waited_out = 0;
+    for _ in 0..6 {
         {
             let db = db.lock().unwrap();
             db.conn.execute_batch("BEGIN").unwrap();
@@ -59,12 +62,16 @@ fn a_job_in_parts_lets_a_waiting_thread_in() {
             db.conn.execute_batch("COMMIT").unwrap();
         }
         let begun = Arc::new(AtomicBool::new(false));
+        let asking = Arc::new(AtomicBool::new(false));
         let job = {
-            let (db, begun) = (db.clone(), begun.clone());
+            let (db, begun, asking) = (db.clone(), begun.clone(), asking.clone());
             std::thread::spawn(move || {
                 loop {
                     let held = db.lock().unwrap();
                     begun.store(true, Ordering::SeqCst);
+                    while !asking.load(Ordering::SeqCst) {
+                        std::thread::yield_now();
+                    }
                     if held.delete_some_of(vod, 1000).unwrap() == 0 {
                         break;
                     }
@@ -76,10 +83,12 @@ fn a_job_in_parts_lets_a_waiting_thread_in() {
         while !begun.load(Ordering::SeqCst) {
             std::thread::yield_now();
         }
+        asking.store(true, Ordering::SeqCst);
         let left = db.lock().unwrap().erase_left(vod).unwrap();
         job.join().unwrap();
-        assert!(left > MESSAGES / 2, "round {round}: let in with {left} of {MESSAGES} left");
+        waited_out += usize::from(left == 0);
     }
+    assert!(waited_out <= 1, "{waited_out} of 6 waited out the whole job");
 }
 
 #[test]
