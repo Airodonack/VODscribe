@@ -266,11 +266,13 @@ impl Drop for TestApp {
         if started {
             crate::player::close(self.handle());
             // The GPU add-on's download, setup's (Deno's, behind the
-            // library) and the speech model's end too, their threads joined.
+            // library), the speech model's and the newer tools' end too, their
+            // threads joined.
             lets_addon_end(&self.paths().local);
             self.state().gpu.end();
             self.state().setup.end();
             self.state().speech_model.end();
+            self.state().newer_tools.end();
         }
         self.ffmpeg.end();
         self.yt_dlp.end();
@@ -1254,8 +1256,8 @@ pub(crate) fn ends(app: &AppHandle) -> bool {
 /// run beside it (`tools::stop_tracked_in`).
 pub(crate) fn stop_tracked(app: &AppHandle) {
     fakes::stop_tracked_in(&app.state::<Ending>().folder);
-    // The GPU add-on's download, setup's and the speech model's run on
-    // threads of the app's own, which the process's end would end: stopped
+    // The GPU add-on's download, setup's, the speech model's and the newer
+    // tools' run on threads of the app's own, which the process's end would end: stopped
     // here, the library's writes stopped already, as they are when the
     // process ends.
     if let Some(state) = app.try_state::<AppState>() {
@@ -1263,6 +1265,7 @@ pub(crate) fn stop_tracked(app: &AppHandle) {
         state.gpu.end();
         state.setup.end();
         state.speech_model.end();
+        state.newer_tools.end();
     }
 }
 

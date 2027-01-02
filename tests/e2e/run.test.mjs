@@ -12,6 +12,7 @@ import { after, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { loadBudgets } from "./lib/budgets.mjs";
+import { pinned } from "./lib/ownTools.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const work = mkdtempSync(path.join(tmpdir(), "vodscribe-run-test-"));
@@ -61,7 +62,8 @@ function run(scenarios, { args = [], ledger = {}, env = {}, out = mkdtempSync(pa
   cpSync(path.join(here, "run.mjs"), path.join(e2e, "run.mjs"));
   cpSync(path.join(here, "budgets.json"), path.join(e2e, "budgets.json"));
   const media = path.join("apps", "desktop", "src", "lib", "media.ts");
-  cpSync(path.join(here, "..", "..", media), path.join(root, media));
+  const deps = path.join("crates", "core", "src", "deps.rs");
+  for (const file of [media, deps]) cpSync(path.join(here, "..", "..", file), path.join(root, file));
   writeFileSync(path.join(e2e, "lib", "drivers.mjs"), DRIVER);
   writeFileSync(path.join(e2e, "flaky.json"), JSON.stringify(ledger));
   for (const [name, body] of Object.entries(scenarios))
@@ -255,9 +257,47 @@ describe("the runner", { skip: process.platform !== "linux" }, () => {
     mkdirSync(bin, { recursive: true });
     writeFileSync(path.join(bin, "ffmpeg"), "#!/bin/sh\nexit 1\n");
     writeFileSync(path.join(bin, "ffmpeg.e2e-real"), "the real one");
+    // (The one pinned: another build would go too, lib/ownTools.mjs.)
+    writeFileSync(path.join(bin, "ffmpeg.json"), JSON.stringify({ sha256: pinned("ffmpeg"), size: 12 }));
     const { said } = run({ a: "" });
     assert.match(said, /preflight: put the real ffmpeg back over a test's stand-in/);
     assert.equal(readFileSync(path.join(bin, "ffmpeg"), "utf8"), "the real one");
+    rmSync(bin, { recursive: true });
+  });
+
+  test("an ffmpeg kept from before its pin moved is gone before anything runs, and a run without the one pinned fails where that's asked", () => {
+    const bin = path.join(work, "data", "app.vodscribe", "bin");
+    const older = () => {
+      mkdirSync(bin, { recursive: true });
+      writeFileSync(path.join(bin, "ffmpeg"), "x".repeat(2 << 20));
+      writeFileSync(
+        path.join(bin, "ffmpeg.json"),
+        JSON.stringify({ sha256: "0".repeat(64), size: 2 << 20, version: "0.7.5" }),
+      );
+    };
+    older();
+    const env = { E2E_PINNED_FFMPEG: "1" };
+    const gone = `if (process.getBuiltinModule("node:fs").existsSync(${JSON.stringify(path.join(bin, "ffmpeg"))})) throw new Error("kept");`;
+    const noTool = run({ a: gone }, { env });
+    assert.match(noTool.said, /preflight: deleted the ffmpeg in/);
+    assert.deepEqual([noTool.code, noTool.results[0].ok], [1, true], noTool.said);
+    assert.match(noTool.said, /didn't run with the ffmpeg pinned in deps\.rs/);
+    // The app's setup downloads the one pinned, in the run.
+    const setsUp = `const fs = process.getBuiltinModule("node:fs");
+      const { pinned } = await import("../lib/ownTools.mjs");
+      fs.writeFileSync(${JSON.stringify(path.join(bin, "ffmpeg"))}, "new");
+      fs.writeFileSync(${JSON.stringify(path.join(bin, "ffmpeg.json"))}, JSON.stringify({ sha256: pinned("ffmpeg"), size: 3 }));`;
+    const had = run({ a: setsUp }, { env });
+    assert.equal(had.code, 0, had.said);
+    assert.match(had.said, /^ {2}ffmpeg: the one pinned$/m);
+    // One of another build in any scenario is what the run says.
+    older();
+    const other = run(
+      { a: setsUp, b: `process.getBuiltinModule("node:fs").rmSync(${JSON.stringify(path.join(bin, "ffmpeg.json"))});` },
+      { env },
+    );
+    assert.match(other.said, /^ {2}ffmpeg: another build than the one pinned$/m);
+    assert.equal(other.code, 1);
     rmSync(bin, { recursive: true });
   });
 

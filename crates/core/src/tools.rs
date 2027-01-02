@@ -789,6 +789,17 @@ pub fn stop_tracked() {
     stop_in(&TRACKED, |_| true, true)
 }
 
+/// Whether the app is quitting, and stops all it runs (`stop_tracked`): that
+/// `program` failed then says nothing of it.
+pub(crate) fn is_quitting(program: &Path) -> bool {
+    #[cfg(any(test, feature = "testkit"))]
+    if crate::testkit::tools::has_quit(program) {
+        return true;
+    }
+    let _ = program;
+    TRACKED.lock().unwrap().stopping
+}
+
 /// `stop_tracked` for the tracked processes `which` picks (a test stops only
 /// its own, as others run beside it); `for_good`: and every one tracked after.
 fn stop_in(registry: &std::sync::Mutex<Registry>, which: impl Fn(u32) -> bool, for_good: bool) {

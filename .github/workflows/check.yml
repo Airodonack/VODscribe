@@ -63,6 +63,7 @@ jobs:
       - run: python3 -I scripts/citations-check.py
       - run: python3 -I scripts/test_citations_check.py
       - run: python3 -I scripts/test_sidecars.py
+      - run: python3 -I scripts/test_pins_moved.py
       # The demo's tokenizer table is the app's: scripts/unicode61.py writes both.
       - run: python3 -I scripts/unicode61.py --check
 
@@ -232,6 +233,24 @@ jobs:
         run: |
           python3 -I scripts/fetch-ffmpeg.py ~/ffmpeg
           PATH="$HOME/ffmpeg:$PATH" cargo test --locked -p vodscribe-core
+      # The pinned ffmpeg and Deno, downloaded, unpacked and run by the app's own
+      # code on each system. Over 150 MB: once for each time deps.rs changes, as
+      # the cache keeps that it was done.
+      - id: pins
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/pinned-programs
+          key: pinned-programs-${{ runner.os }}-${{ hashFiles('crates/core/src/deps.rs', 'crates/core/src/deps/**') }}
+      - name: The pinned programs run here
+        if: steps.pins.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          export VODSCRIBE_TEST_BIN_DIR="$RUNNER_TEMP/pinned-programs"
+          mkdir -p ~/pinned-programs
+          cargo test --locked -p vodscribe-core --lib -- --ignored --exact deps::tests::installs_the_pinned_programs |
+            tee ~/pinned-programs/said.txt
+          # (A name no test has any more would pass.)
+          grep "^test result: ok. 1 passed" ~/pinned-programs/said.txt
       - run: cargo test --locked -p vodscribe
       # The tests' build also takes a site's player over (embed.rs's specs).
       - run: cargo test --locked -p vodscribe --features e2e,embed-takeover

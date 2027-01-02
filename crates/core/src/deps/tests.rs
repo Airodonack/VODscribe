@@ -1,5 +1,7 @@
 use super::*;
 
+mod renew;
+
 /// The program is the archive's entry ending in its path, and no other
 /// (deps.rs `is_member`: "`member` exactly, or a path ending in it";
 /// `Dep::member`).
@@ -37,7 +39,10 @@ fn installs_the_pinned_programs() {
             .output()
             .unwrap();
         assert!(out.status.success(), "{} doesn't run", dep.name);
-        assert!(fs::read_dir(&dir).unwrap().count() <= 2, "only the programs are left behind");
+        assert!(!is_behind(&dep, &dir), "{} isn't known as the one pinned", dep.name);
+        let of_it = |file: &String| file.starts_with(dep.name);
+        let left: Vec<String> = files_in(&dir).into_iter().filter(of_it).collect();
+        assert_eq!(left, [format!("{}{EXE}", dep.name), format!("{}.json", dep.name)], "nothing else is left behind");
     }
 }
 
@@ -144,6 +149,12 @@ fn runs(bin: &Path) -> Fake {
     })
 }
 
+/// What's in `bin` once ffmpeg is installed: it, and which build it is
+/// (renew.rs `Record`).
+fn installed() -> [String; 2] {
+    [format!("ffmpeg{EXE}"), "ffmpeg.json".into()]
+}
+
 /// What's in `bin`, by name.
 fn files_in(bin: &Path) -> Vec<String> {
     let mut names: Vec<String> =
@@ -167,7 +178,7 @@ fn a_download_matching_its_pin_leaves_only_its_program() {
         let path = install(&dep, &bin, &AtomicBool::new(false), |_| {}).unwrap();
         assert_eq!(path, managed_path(&bin, "ffmpeg"));
         assert_eq!(fs::read(&path).unwrap(), b"the program", "{archive:?}");
-        assert_eq!(files_in(&bin), [format!("ffmpeg{EXE}")], "{archive:?}");
+        assert_eq!(files_in(&bin), installed(), "{archive:?}");
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -210,7 +221,7 @@ fn a_new_download_replaces_the_copy_before() {
     let _runs = runs(&bin);
     install(&dep, &bin, &AtomicBool::new(false), |_| {}).unwrap();
     assert_eq!(fs::read(managed_path(&bin, "ffmpeg")).unwrap(), b"the program");
-    assert_eq!(files_in(&bin), [format!("ffmpeg{EXE}")]);
+    assert_eq!(files_in(&bin), installed());
 }
 
 /// A power cut just after a program was downloaded leaves it whole (deps.rs
@@ -302,7 +313,7 @@ fn a_canceled_install_leaves_only_what_it_downloaded() {
         assert_eq!(files_in(&bin), [left], "{when}");
         let _runs = runs(&bin);
         install(&dep, &bin, &AtomicBool::new(false), |_| {}).unwrap();
-        assert_eq!(files_in(&bin), [format!("ffmpeg{EXE}")], "{when}");
+        assert_eq!(files_in(&bin), installed(), "{when}");
         assert_eq!(asked.requests().len(), 1, "{when}");
     }
 }
@@ -638,7 +649,7 @@ fn a_download_stopped_halfway_goes_on_for_the_next_that_needs_it() {
     let heard = stretch_hears.into_inner().unwrap();
     assert_eq!((heard[0], heard[heard.len() - 1]), (Some(halfway), None), "{heard:?}");
     assert!(heard.iter().flatten().is_sorted(), "{heard:?}");
-    assert_eq!(files_in(&bin), [format!("ffmpeg{EXE}")]);
+    assert_eq!(files_in(&bin), installed());
 }
 
 /// A program needed by several at once (setup, a transcription and a clip) is

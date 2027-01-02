@@ -408,7 +408,8 @@
 
   async function refreshSetup() {
     setup = await api.setupStatus();
-    // At each start: a download a quit cut short, and Deno, if it's missing. Nothing else.
+    // At each start: a download a quit cut short, Deno, if it's missing, and a newer ffmpeg or Deno than the one here.
+    // Nothing else.
     if (isSetUp(setup)) void api.carryOnDownloads().catch((e) => console.error("carry on downloads", e));
   }
 

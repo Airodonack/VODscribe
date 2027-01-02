@@ -274,6 +274,8 @@ fn encode_pieces(
     let mut on_the_way = OnTheWay::default();
     // How much of the work is done by when the video itself is made.
     let mut done = 0.0;
+    // Made in parts, one ffmpeg makes them all: their picture is joined as it is.
+    let _same = (inputs.len() > AT_ONCE).then(|| crate::deps::keep(ffmpeg));
     let (mut cmd, sources, streams) = if inputs.len() <= AT_ONCE {
         reading(ffmpeg, &inputs, picture, 0.0)
     } else {
@@ -567,6 +569,7 @@ mod tests {
         let make = |stop_at: f64| {
             let (stop, mut seen) = (AtomicBool::new(false), Vec::new());
             let made = render(ffmpeg.path(), &pieces, None, &[], ClipEncoding::default(), &out, &stop, |p| {
+                assert!(crate::deps::is_kept(ffmpeg.path()), "a newer ffmpeg could make the next part");
                 seen.push(p);
                 stop.store(p > stop_at, std::sync::atomic::Ordering::Relaxed);
             });
@@ -581,6 +584,7 @@ mod tests {
         std::fs::remove_file(&out).unwrap();
         assert!(crate::is_canceled(&make(0.4).unwrap_err()));
         assert!(left().is_empty(), "{:?}", left());
+        assert!(!crate::deps::is_kept(ffmpeg.path()));
     }
 
     /// A link where ffmpeg writes a render, or where its chapters are

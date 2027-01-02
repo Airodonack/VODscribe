@@ -40,7 +40,7 @@ One module per subject.
 - `gpu.rs`: the optional NVIDIA GPU add-on.
 - [`gpu`](gpu): its tests.
 - `deps.rs`: the pinned ffmpeg and Deno downloads.
-- [`deps`](deps): its tests.
+- [`deps`](deps): `renew.rs`, which build of them is here and its newer one, and the tests.
 - `tools.rs`: finds and updates yt-dlp and ffmpeg, asks ffmpeg which encoders it has, and starts programs.
 - [`tools`](tools): its tests.
 - `yt-dlp-signing-key.asc`: the key yt-dlp's releases are checked against.

@@ -96,6 +96,7 @@ import { pageDump } from "./lib/dump.mjs";
 import { readLedger, secondTry } from "./lib/ledger.mjs";
 import { memoryOf } from "./lib/memory.mjs";
 import * as os from "./lib/os.mjs";
+import { dropOtherBuilds, isPinned, saysOf } from "./lib/ownTools.mjs";
 import { preflight } from "./lib/preflight.mjs";
 import * as profile from "./lib/profile.mjs";
 import * as screen from "./lib/screen.mjs";
@@ -180,6 +181,8 @@ if (!worker) for (const warning of preflight()) console.log(`preflight: ${warnin
 // A stand-in a killed run left in the tools (lib/data.mjs) would answer every
 // site's lookup, or make every clip, in this one. Each worker has its own.
 for (const putBack of [putBackYtDlp(), putBackFfmpeg()]) if (putBack) console.log(`preflight: ${putBack}`);
+// And an ffmpeg or a Deno of another build than the one pinned (lib/ownTools.mjs).
+for (const dropped of dropOtherBuilds()) console.log(`preflight: ${dropped}`);
 
 const started = Date.now();
 const results = [];
@@ -188,6 +191,8 @@ let workers = 1;
 // Where each scenario's measures go (<scenario>/page.json): with the profile, if there's one.
 const perfOut = profileDir ?? path.join(out, "perf");
 if (!profileDir) rmSync(perfOut, { recursive: true, force: true });
+// Whether the app's own ffmpeg and Deno were the builds pinned, as each scenario left them.
+const ownTools = { ffmpeg: [], deno: [] };
 // Each profiled scenario's summary, for perf.json.
 const profiles = {};
 // How many checkpoints taken, numbering their files in order.
@@ -237,7 +242,17 @@ if (parallel === 1) writeFileSync(path.join(out, "perf.json"), JSON.stringify(pe
 const failed = results.filter((r) => !r.ok);
 // A worker's summary is the whole run's, printed by the run.
 if (!worker) summarize();
-process.exit(failed.length ? 1 : 0);
+// (A --parallel run's workers each say their own.)
+if (parallel === 1) for (const [tool, seen] of Object.entries(ownTools)) console.log(`  ${saysOf(tool, seen)}`);
+// Where it's asked for, as on CI, a run that passed without the ffmpeg pinned hasn't.
+const unpinned = process.env.E2E_PINNED_FFMPEG === "1" && parallel === 1 && !wasPinned(ownTools.ffmpeg);
+if (unpinned) console.error("E2E_PINNED_FFMPEG: these scenarios didn't run with the ffmpeg pinned in deps.rs");
+process.exit(failed.length || unpinned ? 1 : 0);
+
+/** Whether the app had the build pinned, and no other, in all it ran (`isPinned`, by scenario). */
+function wasPinned(seen) {
+  return seen.includes(true) && !seen.includes(false);
+}
 
 /** One run of a scenario: its result, for results.json. */
 async function runTurn({ name, run }) {
@@ -379,6 +394,7 @@ async function runTurn({ name, run }) {
     // The app's memory at the end, with its children's (Linux; lib/memory.mjs).
     memory = current ? memoryOf(app) : null;
     if (current) await close(current.driver);
+    for (const tool of Object.keys(ownTools)) ownTools[tool].push(isPinned(tool));
     // What it had the file host answer isn't the next one's.
     const wrong = endServing();
     if (wrong && !error) {

@@ -102,6 +102,15 @@ test("the line names the YouTube helper being downloaded, after the speech model
   );
 });
 
+/** jobs.ts `summary`: "a newer ffmpeg or Deno said before that", by the name setup has for it. */
+test("the line names the newer tool being downloaded", () => {
+  assert.equal(summary([job("newer", 0, true)]), "Downloading a newer video reader");
+  assert.equal(
+    summary([job("newer", 1, true), job("addon", 0, true)]),
+    "Downloading a newer YouTube helper · Downloading the GPU add-on",
+  );
+});
+
 /** jobs.ts `jobLine`: "A job's line under its name: what it's doing and how far, that it waits, ..., or why it failed". */
 test("a job waiting says it waits, whatever it is", () => {
   for (const kind of /** @type {const} */ (["clip", "edit", "erase"])) assert.equal(jobLine(job(kind, 1)), "Waiting");
@@ -132,6 +141,8 @@ test("the GPU add-on and the YouTube helper say they're downloading and how far"
   assert.equal(jobLine(job("addon", 0, true, 0.424)), "Downloading · 42%");
   assert.equal(jobLine(job("deno", 0, true)), "Downloading…");
   assert.equal(jobLine(job("deno", 0, true, 0.424)), "Downloading · 42%");
+  assert.equal(jobLine(job("newer", 0, true)), "Downloading…");
+  assert.equal(jobLine(job("newer", 0, true, 0.424)), "Downloading · 42%");
 });
 
 /** jobs.ts `jobLine`: "what it's doing and how far, that it waits, ..., or why it failed". */
@@ -155,6 +166,7 @@ test("Cancel says what comes of an erasure and of the downloads that something w
   assert.equal(cancelHint(job("model", 0)), paused);
   assert.equal(cancelHint(job("erase", 1)), "Cancel: the rest is erased when VODscribe next starts");
   assert.equal(cancelHint(job("deno", 0)), "Cancel: it downloads when VODscribe next starts");
+  assert.equal(cancelHint(job("newer", 0)), "Cancel: the one you have stays in use");
 });
 
 /** jobs.ts `jobLine`: "that it waits, its turn or for ffmpeg"; `summary`: "`ffmpeg` ... comes first of all if one waits for it". */

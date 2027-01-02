@@ -155,6 +155,7 @@ It prints one summary in `run.mjs`'s words, with a line per shard and per failur
 
 - `E2E_OUT`: where `run.mjs` writes its results; default `tests/e2e/out`.
 - `E2E_RESET_DATA`: `1` lets a scenario empty a data folder that already holds a library; without it the run refuses. On Linux it never allows the home's own.
+- `E2E_PINNED_FFMPEG`: `1` fails a run the app didn't have its own ffmpeg in, the build pinned in `crates/core/src/deps.rs`; set on CI. Every run deletes a kept one of another build, or that isn't known for it, and its summary says which the app had (`lib/ownTools.mjs`).
 - `E2E_NETWORK`: `1` runs the scenarios that reach Twitch, YouTube or Kick.
 - `E2E_SITE`: the site the site scenarios play, `twitch` by default, or `youtube` or `kick`.
 - `E2E_SHOTS`: set, `site-embed` keeps a whole-screen screenshot at each step.

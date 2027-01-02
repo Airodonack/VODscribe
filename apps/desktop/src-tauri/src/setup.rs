@@ -865,7 +865,7 @@ pub(crate) async fn cache_size(state: State<'_, AppState>) -> CmdResult<u64> {
 
 /// Deletes everything that can be downloaded again (models, tools, the GPU
 /// pack, unfinished downloads), pausing transcriptions, stopping the speech
-/// model's download, and Deno's behind the library, and closing the player
+/// model's download, and the tools' behind the library, and closing the player
 /// first; refused while clips, edits or videos are on their way. The library,
 /// transcripts and settings are kept; setup runs again afterwards, and the
 /// next transcription asks what to download for it.
@@ -881,6 +881,8 @@ pub(crate) async fn clear_cache(app: AppHandle, state: State<'_, AppState>) -> C
         }
         // With the add-on no longer held too.
         crate::speech_model::carry_on(&app2);
+        // And one that's still here may be behind its pin.
+        crate::newer_tools::begin(&app2);
         cleared
     })
     .await
@@ -919,6 +921,7 @@ fn clear(app: &AppHandle) -> CmdResult<CmdResult<()>> {
     // Nothing may start while files are deleted; the holds end as they drop.
     let _model = crate::speech_model::hold(app, stopping).map_err(err)?;
     state.gpu.set_failed(None);
+    let _newer = crate::newer_tools::hold(app, stopping).map_err(err)?;
     let _held = state.worker.hold(stopping).map_err(err)?;
     // Nor may ffmpeg run, for the player (as long as something's open,
     // paused too) or a storyboard: on Windows it couldn't be deleted.

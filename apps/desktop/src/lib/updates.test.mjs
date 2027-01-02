@@ -485,6 +485,7 @@ test("Restart to update says the speech model's download carries on, and Deno's"
     "VODscribe restarts to update. The download in progress carries on from where it was after the restart.";
   assert.equal(await asks({ jobs: [job("model")] }), carriesOn);
   assert.equal(await asks({ jobs: [job("deno")], setup: { running: true } }), carriesOn);
+  assert.equal(await asks({ jobs: [job("newer")] }), carriesOn);
   // It failed: nothing of it is under way.
   assert.equal(await asks({ jobs: [job("model", false)] }), null);
 });

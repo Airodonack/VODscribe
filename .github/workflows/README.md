@@ -15,6 +15,8 @@ GitHub Actions for this repository.
 
 A last job merges the shards' results into one summary, which names the skipped scenarios, and fails on a failed scenario or a shard that never reported.
 
+A push or a pull request that pins another ffmpeg or Deno gets the full lane too: how a pin moves is in [`crates/core/src/deps`](../../crates/core/src/deps).
+
 The full lane also updates the last release to the new build on Linux and Windows, as the app updates itself.
 
 ```sh

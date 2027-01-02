@@ -19,7 +19,7 @@ Svelte components (`.svelte`), modules (`.ts`) and stores (`.svelte.ts`). The we
 - `pane.ts`: whether the chapters and highlights pane is there, and open.
 - `LibraryProblem.svelte`: the recovery screen when the library won't open, or has a linked folder.
 - `NewerLibrary.svelte`: the screen for a library that needs a newer version, which this one doesn't open.
-- `setup.ts`: whether the library shows or setup, and what's still to come behind it.
+- `setup.ts`: whether the library shows or setup.
 - `Setup.svelte`: first-run setup, which downloads the tools.
 - `UpdateBanner.svelte`: the note that a newer version is ready to install.
 - `updates.svelte.ts`: checks for updates, downloads one and installs it when asked.

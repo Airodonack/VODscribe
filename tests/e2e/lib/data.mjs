@@ -362,7 +362,9 @@ export function putBackFfmpeg(bin = tools()) {
  * Moves the app's ffmpeg aside in its tools, for a scenario to write a
  * stand-in at `ffmpeg` that passes what it doesn't change on to `real`: the
  * one aside, or PATH's if the app has none of its own. `putBack` ends it. A
- * stand-in a killed run left goes first: it's no real one to move aside.
+ * stand-in a killed run left goes first: it's no real one to move aside. Not
+ * over a start of the app: it would take the stand-in for a build behind its
+ * pin, and download that in its place (newer_tools.rs).
  */
 export function ffmpegAside(bin = tools()) {
   mkdirSync(bin, { recursive: true });

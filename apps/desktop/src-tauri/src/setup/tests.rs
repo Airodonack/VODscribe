@@ -18,6 +18,7 @@ use crate::testkit::{TestApp, empty_file, install_model, on_the_path};
 mod deno;
 mod first_run;
 mod gpu_add_on;
+mod newer_tools;
 mod settings;
 mod storage;
 

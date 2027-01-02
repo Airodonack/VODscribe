@@ -11,6 +11,8 @@ Builds, release packaging and checks, run by hand and by CI.
 - `third-party-notices.py`: writes `THIRD-PARTY-NOTICES.txt`; `--check` fails when it's out of date, `--page` and `--libs` when the built interface or the worker's libraries hold something it doesn't list.
 - `fetch-cargo-about.sh`: downloads the pinned cargo-about for the notices.
 - `check-pinned-downloads.py`: checks every pinned download is still there, at its size.
+- `pins-moved.py`: whether a commit's ffmpeg or Deno is pinned to another build than this checkout's, for `build.yml`.
+- `test_pins_moved.py`: its tests.
 - `check-nsis-template.py`: fails when Tauri's installer template moved on from our copy.
 - `check-workflows.mjs`: checks every workflow file's shape.
 - `check-linux-packages.mjs`: checks `packaging/`'s files against the rest of the repository, and that the .deb and .rpm ask for nothing new.

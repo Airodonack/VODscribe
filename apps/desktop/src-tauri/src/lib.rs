@@ -29,6 +29,7 @@ mod leaving;
 mod loopback;
 mod media;
 mod muted;
+mod newer_tools;
 mod page;
 mod player;
 mod receive;
@@ -89,6 +90,8 @@ struct AppState {
     speech_model: speech_model::SpeechModel,
     /// The GPU add-on's download, listed with the jobs.
     gpu: setup::Install,
+    /// The newer ffmpeg and Deno this version is pinned to, listed with the jobs.
+    newer_tools: newer_tools::NewerTools,
     media: media::MediaServer,
     chat: chats::ChatQueue,
     /// Clips being cut and edits being rendered, one at a time (`clips`).
@@ -465,6 +468,7 @@ fn manage_library(app: &AppHandle, paths: Paths, db: Db) -> anyhow::Result<std::
         setup: setup::Install::new(),
         speech_model: speech_model::SpeechModel::default(),
         gpu: setup::Install::new(),
+        newer_tools: newer_tools::NewerTools::default(),
         media,
         chat,
         clips: clips::Cutter::new(),

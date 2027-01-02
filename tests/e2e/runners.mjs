@@ -91,10 +91,13 @@ const passedOn = ["E2E_SITE", "E2E_COMMIT", "E2E_OTHER_DISK"].flatMap((v) =>
 /** Copies the harness (tests/e2e and what it imports, as committed plus what's new) to the runner's folder. */
 function sendHarness(mkdir) {
   ssh(mkdir);
-  // And what of the app the harness imports (media.ts: what an unplayable video says).
+  // And what of the app the harness reads (media.ts: what an unplayable video says; deps.rs: which tools are pinned).
   const files = execFileSync(
     "git",
-    ["ls-files", "-co", "--exclude-standard", "tests/e2e", "apps/desktop/src/lib/media.ts"],
+    [
+      ...["ls-files", "-co", "--exclude-standard", "tests/e2e"],
+      ...["apps/desktop/src/lib/media.ts", "crates/core/src/deps.rs"],
+    ],
     {
       cwd: repo,
       encoding: "utf8",

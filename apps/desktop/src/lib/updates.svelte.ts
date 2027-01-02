@@ -170,7 +170,7 @@ class Updates {
     const running = (kind: Job["kind"]) => jobs.filter((j) => j.kind === kind && j.running).length;
     const said = [];
     if (this.busy) said.push("The VOD in progress carries on from where it was after the restart.");
-    else if (videos.length || running("addon") || running("model") || running("deno"))
+    else if (videos.length || running("addon") || running("model") || running("deno") || running("newer"))
       said.push("The download in progress carries on from where it was after the restart.");
     // (Deno alone downloads behind the library, where there's no Download to press.)
     if (setup.includes(true) && !running("deno")) said.push("Setting up stops, and Download starts it again.");

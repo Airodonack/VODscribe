@@ -9,7 +9,8 @@ const coming = (job: Job) => (job.error === null ? "Downloading" : "Couldn't dow
 
 /** The button's line: the clips being made, the edits being rendered, then
  *  what's being erased, then the edits being transcribed, then what's being
- *  received, then the speech model, then Deno, then the GPU add-on ("Making 2
+ *  received, then the speech model, then Deno, then the GPU add-on, a newer
+ *  ffmpeg or Deno said before that ("Making 2
  *  clips · Rendering 1 edit · Erasing 1 removed VOD · Transcribing 1 edit ·
  *  Receiving 1 file · Downloading the speech model · Downloading the YouTube
  *  helper · Downloading the GPU add-on"); empty with no jobs. A speech model
@@ -29,6 +30,8 @@ export function summary(jobs: Job[], ffmpeg: string | null = null): string {
   const model = jobs.find((j) => j.kind === "model");
   if (model) parts.push(`${coming(model)} the speech model`);
   if (of("deno")) parts.push("Downloading the YouTube helper");
+  const newer = jobs.find((j) => j.kind === "newer");
+  if (newer) parts.push(`Downloading a newer ${newer.id === 0 ? "video reader" : "YouTube helper"}`);
   const addon = jobs.find((j) => j.kind === "addon");
   if (addon) parts.push(`${coming(addon)} the GPU add-on`);
   return parts.join(" · ");
@@ -52,6 +55,7 @@ export function jobLine(job: Job, ffmpeg: string | null = null): string {
     clip: "Making the clip",
     model: "Downloading",
     deno: "Downloading",
+    newer: "Downloading",
     addon: "Downloading",
   }[job.kind];
   return job.progress === null ? `${doing}…` : `${doing} · ${Math.round(job.progress * 100)}%`;
@@ -62,6 +66,7 @@ export function cancelHint({ kind, awaited }: Pick<Job, "kind" | "awaited">): st
   if (kind === "erase") return "Cancel: the rest is erased when VODscribe next starts";
   if (kind === "model" || awaited) return "Cancel: transcriptions waiting for it are paused";
   if (kind === "deno") return "Cancel: it downloads when VODscribe next starts";
+  if (kind === "newer") return "Cancel: the one you have stays in use";
   return "Cancel";
 }
 

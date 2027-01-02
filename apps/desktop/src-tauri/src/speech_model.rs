@@ -321,12 +321,14 @@ pub(crate) fn ask(app: &AppHandle) -> CmdResult<()> {
 
 /// As the page opens, once the tools are here (not before: setup is still to
 /// be done): what was cut short goes on. Where setup never shows, Deno comes
-/// this way too (`setup::begin_deno`).
+/// this way too (`setup::begin_deno`), and so do the newer ffmpeg and Deno
+/// this version is pinned to (`newer_tools`).
 #[tauri::command]
 pub(crate) async fn carry_on_downloads(app: AppHandle) -> CmdResult<()> {
     let carried = move || {
         if crate::setup::tools_here(&app.state::<AppState>().paths.bin()) {
             crate::setup::begin_deno(&app);
+            crate::newer_tools::begin(&app);
         }
         carry_on(&app);
     };

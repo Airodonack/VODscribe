@@ -184,6 +184,8 @@ jobs:
           VODSCRIBE_NO_UPDATE_CHECK: "1"
           # Each scenario starts on an empty library (tests/e2e/lib/data.mjs).
           E2E_RESET_DATA: "1"
+          # Passed without the ffmpeg pinned in deps.rs, it hasn't (tests/e2e/lib/ownTools.mjs).
+          E2E_PINNED_FFMPEG: "1"
           SHARD: ${{ matrix.shard }}
           # The perf budgets (tests/e2e/budgets.json) were measured on a fast
           # desktop; the hosted runners get twice the room until their own

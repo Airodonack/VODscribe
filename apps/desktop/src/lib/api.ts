@@ -375,14 +375,15 @@ export type ClipStatus = "waiting" | "cutting" | "ready" | "error";
 /** A job in the library's list (desktop job_list.rs): a clip or an edit
  *  being made, one at a time, or a removed VOD being erased, beside them,
  *  or what an edit plays being transcribed, or a file dropped on the window
- *  being received, or the speech model, Deno or the GPU add-on downloading. */
+ *  being received, or the speech model, Deno, an ffmpeg or a Deno newer than
+ *  the one here, or the GPU add-on downloading. */
 export interface Job {
-  kind: "clip" | "edit" | "erase" | "transcribe" | "receive" | "model" | "deno" | "addon";
+  kind: "clip" | "edit" | "erase" | "transcribe" | "receive" | "model" | "deno" | "newer" | "addon";
   /** The clip's or edit's id (the edit's, for its transcription); the VOD's, for an erasure; the file's own, for
-   *  one received; 0 for the speech model, Deno and the GPU add-on. */
+   *  one received; 0 for the speech model, Deno and the GPU add-on; for a newer one, 0 is ffmpeg and 1 Deno. */
   id: number;
   /** The clip's or edit's title; the VOD's, for an erasure; the file's name; "Speech model"; "YouTube helper"
-   *  (Deno); "GPU add-on". */
+   *  (Deno); "Video reader" (ffmpeg); "GPU add-on". */
   label: string;
   /** Begun: the one each queue is at. */
   running: boolean;

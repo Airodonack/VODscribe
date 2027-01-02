@@ -84,6 +84,11 @@ pub fn fake(path: impl Into<PathBuf>, answer: impl Fn(&mut Run) -> i32 + Send + 
     Fake { path, answer, ended }
 }
 
+/// Whether the app whose program is at `path` has quit (`stop_tracked_in`).
+pub(crate) fn has_quit(path: &Path) -> bool {
+    tracking().quit.iter().any(|dir| path.starts_with(dir))
+}
+
 fn answer_for(cmd: &Command) -> Option<(Arc<Answer>, Arc<AtomicBool>)> {
     let program = Path::new(cmd.get_program());
     FAKES.lock().unwrap().iter().find(|(p, _, _)| p == program).map(|(_, a, e)| (a.clone(), e.clone()))

@@ -3,7 +3,8 @@
 //! JavaScript runtime yt-dlp needs for some YouTube VODs). Each download is
 //! pinned by size and SHA-256, so a replaced file is refused, and only the
 //! program itself is unpacked from its archive. It's put in place once it's
-//! whole and has run here, in one step.
+//! whole and has run here, in one step. A later version pinned to another
+//! build replaces the one there (`renew`).
 
 use std::fs::{self, File};
 use std::io::{self, BufReader};
@@ -17,6 +18,12 @@ use crate::fresh::{self, create_fresh};
 #[cfg(any(test, feature = "testkit"))]
 use crate::testkit::tools as tools_kit;
 use crate::{Progress, net, tools};
+
+mod renew;
+#[cfg(test)]
+pub(crate) use renew::is_kept;
+pub(crate) use renew::keep;
+pub use renew::{is_behind, renew, turn_down};
 
 const EXE: &str = std::env::consts::EXE_SUFFIX;
 
@@ -140,18 +147,29 @@ pub fn managed_path(bin_dir: &Path, name: &str) -> PathBuf {
     bin_dir.join(format!("{name}{EXE}"))
 }
 
+/// What a program that doesn't run on this computer is refused with
+/// (`try_out`): its name, for the message.
+#[derive(Debug)]
+pub struct DoesntRun(String);
+
+impl std::fmt::Display for DoesntRun {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} doesn't run on this computer, so it wasn't installed", self.0)
+    }
+}
+
 /// Makes the downloaded program at `new` executable and runs it for its
 /// version (`version_flag` asks it), which it returns. One that doesn't run
 /// here (this system is too old for it, or something on it stops it) is an
-/// error naming it as `what`, and isn't to take the place of a copy that does.
+/// error naming it as `what` (`DoesntRun`), and isn't to take the place of a
+/// copy that does.
 pub fn try_out(new: &Path, what: &str, version_flag: &str, cancel: &AtomicBool) -> Result<String> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(new, fs::Permissions::from_mode(0o755))?;
     }
-    tools::version(new, version_flag, tools::FIRST_RUN_TIMEOUT, cancel)
-        .with_context(|| format!("{what} doesn't run on this computer, so it wasn't installed"))
+    tools::version(new, version_flag, tools::FIRST_RUN_TIMEOUT, cancel).with_context(|| DoesntRun(what.to_string()))
 }
 
 /// Moves the program at `new`, which runs here (`try_out`), to `dest`,
@@ -207,27 +225,29 @@ const ASIDE: &str = "old";
 
 /// Deletes the programs in `bin_dir` that were replaced as they ran
 /// (`replace_running`). One whose new one isn't there, as the app was killed
-/// before it came, is the only copy left, and is put back. For a start, when
-/// none of them runs.
+/// before it came, is the only copy left, and is put back. What's left of a
+/// build that was turned down (`turn_down`) goes too. For a start, when none
+/// of them runs.
 pub fn tidy(bin_dir: &Path) {
     for name in ["yt-dlp", "ffmpeg", "deno"] {
         let program = managed_path(bin_dir, name);
         let aside = program.with_extension(ASIDE);
         let _ = if program.is_file() { fresh::remove(&aside) } else { fs::rename(&aside, &program) };
+        renew::tidy(bin_dir, name);
     }
 }
 
-/// Where `dep` is downloaded to, before it's unpacked.
-fn archive_of(dep: &Dep, bin_dir: &Path) -> PathBuf {
-    bin_dir.join(format!("{}.download", dep.name))
+/// Where program `name` is downloaded to, before it's unpacked.
+fn archive_of(name: &str, bin_dir: &Path) -> PathBuf {
+    bin_dir.join(format!("{name}.download"))
 }
 
 /// Downloads and checks `dep`, then unpacks just its program into `bin_dir`,
-/// if it runs here (`try_out`). One at a time (`its_turn`). What an earlier
-/// one that was stopped, or lost its connection, had downloaded isn't
+/// if it runs here (`try_out`). Each one at a time (`its_turn`). What an
+/// earlier one that was stopped, or lost its connection, had downloaded isn't
 /// downloaded again (`net::download_resumable`).
 pub fn install(dep: &Dep, bin_dir: &Path, cancel: &AtomicBool, on_progress: impl FnMut(Progress)) -> Result<PathBuf> {
-    let _turn = its_turn(cancel)?;
+    let _turn = its_turn(dep.name, cancel)?;
     install_now(dep, bin_dir, cancel, on_progress)
 }
 
@@ -241,26 +261,29 @@ pub fn install_missing(
     cancel: &AtomicBool,
     coming: &dyn Fn(Option<f64>),
 ) -> Result<PathBuf> {
-    let _turn = its_turn(cancel)?;
+    let _turn = its_turn(dep.name, cancel)?;
     let own = managed_path(bin_dir, dep.name);
     if own.is_file() {
         return Ok(own);
     }
     let far = |done: u64| coming(Some(done as f64 / dep.size as f64));
-    far(net::had_of(&archive_of(dep, bin_dir), dep.size));
+    far(net::had_of(&archive_of(dep.name, bin_dir), dep.size));
     let installed = install_now(dep, bin_dir, cancel, |p| far(p.done));
     coming(None);
     installed
 }
 
-/// Waits till no program is being installed, and keeps others waiting while
-/// what it returns is held: setup, a transcription and a clip can need the
-/// same one at once, and would write the same files. An error if `cancel` is
-/// set meanwhile.
-fn its_turn(cancel: &AtomicBool) -> Result<MutexGuard<'static, ()>> {
-    static ONE: Mutex<()> = Mutex::new(());
+/// Waits till program `name` isn't being installed, and keeps others waiting
+/// while what it returns is held: setup, a transcription and a clip can need
+/// the same one at once, and would write the same files. An error if `cancel`
+/// is set meanwhile. Not for the other program's: an ffmpeg that's needed
+/// doesn't wait for a newer Deno nobody does.
+fn its_turn(name: &str, cancel: &AtomicBool) -> Result<MutexGuard<'static, ()>> {
+    static FFMPEG: Mutex<()> = Mutex::new(());
+    static DENO: Mutex<()> = Mutex::new(());
+    let one = if name == "ffmpeg" { &FFMPEG } else { &DENO };
     loop {
-        match ONE.try_lock() {
+        match one.try_lock() {
             Ok(one) => return Ok(one),
             Err(TryLockError::Poisoned(e)) => return Ok(e.into_inner()),
             Err(TryLockError::WouldBlock) if cancel.load(Ordering::Relaxed) => return Err(crate::Canceled.into()),
@@ -277,7 +300,7 @@ fn install_now(
     mut on_progress: impl FnMut(Progress),
 ) -> Result<PathBuf> {
     fs::create_dir_all(bin_dir)?;
-    let archive = archive_of(dep, bin_dir);
+    let archive = archive_of(dep.name, bin_dir);
     // Where versions before 0.7.4 downloaded it, and left what they had if
     // they quit meanwhile (`net::download_verified`'s part file).
     let _ = fs::remove_file(archive.with_extension("part"));
@@ -291,7 +314,13 @@ fn install_now(
     let version_flag = if dep.name == "ffmpeg" { "-version" } else { "--version" };
     let result = unpack(dep, &archive, &new, cancel)
         .and_then(|()| try_out(&new, dep.label, version_flag, cancel))
-        .and_then(|_| install_executable(&new, &dest));
+        .and_then(|_| {
+            // (It takes a while: before anything's kept waiting for the move.)
+            crate::db::flush_file(&new)?;
+            let _free = renew::free_to_replace(&dest, cancel)?;
+            renew::record(dep, bin_dir, &new)?;
+            install_executable(&new, &dest)
+        });
     let _ = fs::remove_file(&new);
     // A cancel during the unpack surfaces as a short read; report it as the
     // cancel it was. Its download stays, for the next.
@@ -301,6 +330,7 @@ fn install_now(
     // Else nothing is left behind, whether it worked or not.
     let _ = fs::remove_file(&archive);
     result?;
+    renew::forget_turned_down(dep, bin_dir);
     Ok(dest)
 }
 

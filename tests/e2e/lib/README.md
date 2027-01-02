@@ -6,6 +6,7 @@ What the scenarios and the runners share.
 - `drivers.mjs`: the two ways into the page, WebDriver and the app's own test hook, behind one interface.
 - `os.mjs`: the OS's side: whole-screen screenshots, colours read from them, and real clicks and keys.
 - `data.mjs`: empties the app's data folders before each scenario, keeping the tools and model.
+- `ownTools.mjs`: whether the app's own ffmpeg and Deno are the builds pinned; deletes before a run those that aren't.
 - `migrations.mjs`: the library's migrations read out of a release's `db.rs`.
 - `keepLibrary.mjs`: keeps a library a release left as a fixture, nothing of this computer in it.
 - `fixtures.mjs`: test files made at test time with ffmpeg, and a synthetic chat.

@@ -3,9 +3,10 @@
 //! erasures of removed VODs (`vods::Sweeper`), which run beside it, then the
 //! edits being transcribed (`vods::transcribe_edit`), which no VOD's row may
 //! show, then the files dropped on the window being received (`receive`), then
-//! the speech model's download (`speech_model`), Deno's (`setup::begin_deno`)
-//! and the GPU add-on's (`setup::start_addon`), each with how far it is. Sent
-//! whole as `jobs` whenever it changes, by a thread of its own: the queues
+//! the speech model's download (`speech_model`), Deno's (`setup::begin_deno`),
+//! that of an ffmpeg or a Deno newer than the one here (`newer_tools`) and the
+//! GPU add-on's (`setup::start_addon`), each with how far it is. Sent whole as
+//! `jobs` whenever it changes, by a thread of its own: the queues
 //! (`Jobs::watch`) and the progress of what's running only send it word, so
 //! nothing that changes a queue while holding the library's lock waits on
 //! the list's reads.
@@ -41,6 +42,8 @@ pub(crate) enum Kind {
     Model,
     /// Deno, which some YouTube VODs need, downloading.
     Deno,
+    /// An ffmpeg or a Deno newer than the one here, downloading.
+    Newer,
     /// The GPU add-on, downloading.
     Addon,
 }
@@ -60,7 +63,7 @@ pub(crate) struct Job {
     kind: Kind,
     /// The clip's or edit's id (the entry's it was asked from, for a
     /// transcription); the VOD's, for an erasure; the file's own
-    /// (`receive`), for one received.
+    /// (`receive`), for one received; which of the two, for a newer tool.
     id: i64,
     /// The clip's or edit's title; the VOD's, for an erasure; the file's name.
     label: String,
@@ -227,6 +230,7 @@ fn listed(app: &AppHandle) -> Vec<Job> {
     jobs.extend(receiving(&state));
     jobs.extend(speech_model(&state));
     jobs.extend(deno(&state));
+    jobs.extend(newer_tool(&state));
     jobs.extend(addon(&state));
     jobs
 }
@@ -278,6 +282,13 @@ fn deno(state: &AppState) -> Option<Job> {
     let progress = state.setup.progress().filter(|p| p["item"] == "deno").and_then(|p| along(&p));
     let label = "YouTube helper".into();
     Some(Job { kind: Kind::Deno, id: 0, label, running: true, progress, error: None, awaited: false })
+}
+
+/// The download of an ffmpeg or a Deno newer than the one here, as a job, while
+/// it's under way.
+fn newer_tool(state: &AppState) -> Option<Job> {
+    let crate::newer_tools::Listed { id, label, progress } = state.newer_tools.listed()?;
+    Some(Job { kind: Kind::Newer, id, label: label.into(), running: true, progress, error: None, awaited: false })
 }
 
 /// The GPU add-on's download, as a job, while it's under way, how far it is
@@ -398,7 +409,8 @@ pub(crate) async fn reorder_jobs(app: AppHandle, ids: Vec<i64>) -> CmdResult<()>
 /// stops, and what came of it goes (`Receives::cancel`); the speech model's
 /// download stops, or is given up once it has failed, and what it had goes
 /// (`speech_model::cancel`), as the GPU add-on's does (`setup::cancel_addon`);
-/// Deno's stops, and begins again at the next start (`setup::begin_deno`).
+/// Deno's stops, and begins again at the next start (`setup::begin_deno`); a
+/// newer ffmpeg's or Deno's stops, and the one here stays (`newer_tools::cancel`).
 #[tauri::command]
 pub(crate) async fn cancel_job(app: AppHandle, kind: Kind, id: i64) -> CmdResult<()> {
     let state = app.state::<AppState>();
@@ -417,6 +429,7 @@ pub(crate) async fn cancel_job(app: AppHandle, kind: Kind, id: i64) -> CmdResult
             tauri::async_runtime::spawn_blocking(cancel).await.map_err(crate::err)?;
         }
         Kind::Deno => state.setup.cancel(),
+        Kind::Newer => crate::newer_tools::cancel(&state, id),
         Kind::Addon => {
             let app = app.clone();
             let cancel = move || crate::setup::cancel_addon(&app);
