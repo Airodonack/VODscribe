@@ -55,6 +55,7 @@ Clips now resize by dragging their edges, whole VODs and edits drag out of the l
   - Clip drags every stretch you picked. With several selected on a VOD's timeline, dragging the Clip button took only the one at the playhead.
   - Only still presses lift a stretch. On the picture, one that moved slowly or ended off it picked the stretch up too.
   - Dragging names a clip that failed. With one among those picked, nothing went out and nothing said why.
+  - An open clip's stretches drag out. Several picked in a clip open in the editor gave another app no files.
   - Quick trims are no longer dropped. An edge grabbed right after another piece was trimmed in the editor was let go of by itself.
   - Dragging a stretch again keeps it. Picked up while another app was still getting its clip, or made a clip with C meanwhile, it could be lost.
   - Slow Macs give Twitch its time. VODscribe could say to press Play in its player while that was still loading.

@@ -1362,6 +1362,76 @@ fn a_clip_only_dragged_out_and_then_clipped_is_put_on_the_bar() {
     assert_eq!((kept.id, kept.shown), (out.id, true));
 }
 
+/// A stretch of a clip that's on a clip bar, a VOD's or an edit's, made a
+/// clip goes on that bar: the clip has none of its own (edits.rs
+/// `Db::bar_for`: "its stretches' go on that one"). Only dragged out it's
+/// off that bar, asked for again it's the same one, and clipped after it's
+/// that one, put on the bar. All of a clip is the clip itself.
+#[test]
+fn a_stretch_of_a_clip_on_a_bar_is_a_clip_on_that_bar() {
+    use crate::db::ClipBar;
+    let (db, vod, edit) = with_a_stretch_out();
+    let of_vod = db.add_clip(vod, 10.0, 20.0, "of the VOD", true).unwrap();
+    let of_edit = db.add_edit_clip(edit, 1.0, 10.0, "of the edit", true).unwrap();
+    for (clip, bar) in [(&of_vod, ClipBar::Vod { id: vod }), (&of_edit, ClipBar::Edit { id: edit })] {
+        let out = db.add_edit_clip(clip.id, 2.0, 4.0, "out", false).unwrap();
+        assert_eq!((out.bar, out.shown), (Some(bar), false));
+        assert!(db.bar_clips(clip.id).unwrap().is_empty(), "on a bar of the clip's own");
+        assert_eq!(db.edit_clip_of(clip.id, 2.0, 4.0).unwrap().map(|c| c.id), Some(out.id));
+        assert_eq!(db.add_edit_clip(clip.id, 2.0, 4.0, "again", false).unwrap().id, out.id, "made twice");
+        let kept = db.add_edit_clip(clip.id, 2.0, 4.0, "out", true).unwrap();
+        assert_eq!((kept.id, kept.shown, kept.bar), (out.id, true, Some(bar)));
+    }
+    assert_eq!(db.add_edit_clip(of_vod.id, 0.0, 10.0, "all of it", false).unwrap().id, of_vod.id);
+}
+
+/// All of a clip on a clip bar is that clip though another on the bar plays
+/// the same, pasted beside it and renamed since (edits.rs `Db::bar_clip_of`:
+/// "for all of itself, is that clip, whatever else there plays the same"):
+/// the file that goes out has its name and chapters, not its twin's.
+#[test]
+fn all_of_a_clip_is_that_clip_though_another_plays_the_same() {
+    let (db, vod, _) = with_a_stretch_out();
+    let one = db.add_clip(vod, 10.0, 12.0, "One", true).unwrap().id;
+    db.add_piece(one, vod, (30.0, 32.0), "b", None).unwrap();
+    let bar = db.vod_clip(vod).unwrap().unwrap();
+    let two = db.add_bar_clip(bar, &db.edit_state(one).unwrap().unwrap()).unwrap();
+    db.rename_clip(two, "Two").unwrap();
+    assert_eq!(db.add_edit_clip(two, 0.0, 4.0, "all", false).unwrap().id, two);
+    assert_eq!(db.add_edit_clip(one, 0.0, 4.0, "all", false).unwrap().id, one);
+    assert_eq!(db.edit_clip_of(two, 0.0, 4.0).unwrap().map(|c| c.id), Some(two));
+}
+
+/// C on a VOD's stretch gives no clip made of several stretches of an open
+/// clip for a drag, whose first plays that stretch (edits.rs
+/// `Db::vod_clip_of`: "Nor one only dragged out that plays more than it's
+/// listed at"). One of just that stretch, only dragged out, it still gives.
+#[test]
+fn a_vod_s_stretch_is_no_clip_dragged_out_that_plays_more() {
+    let (db, vod, _) = with_a_stretch_out();
+    let open = db.add_clip(vod, 5.0, 6.0, "Open", true).unwrap().id;
+    db.add_piece(open, vod, (10.0, 12.0), "a", None).unwrap();
+    db.add_piece(open, vod, (30.0, 32.0), "b", None).unwrap();
+    db.add_edit_clip(open, 1.0, 5.0, "out", false).unwrap();
+    assert_eq!(db.vod_clip_of(vod, 10.0, 12.0).unwrap().map(|c| c.id), None);
+    let plain = db.add_clip(vod, 40.0, 42.0, "out", false).unwrap();
+    assert_eq!(db.vod_clip_of(vod, 40.0, 42.0).unwrap().map(|c| c.id), Some(plain.id));
+}
+
+/// A stretch of a clip on a clip bar, only dragged out, then put on the bar
+/// goes last on the bar the clip is on (edits.rs `Db::put`: "goes last as
+/// one made does").
+#[test]
+fn a_clip_s_stretch_put_on_the_bar_goes_last_on_the_one_it_is_on() {
+    let (db, vod, _) = with_a_stretch_out();
+    let open = db.add_clip(vod, 10.0, 20.0, "Open", true).unwrap().id;
+    let out = db.add_edit_clip(open, 1.0, 5.0, "out", false).unwrap();
+    let put = db.put(open, &[Put::Span { clip: open, from: 1.0, to: 5.0 }], Onto::Bar).unwrap();
+    assert_eq!(put, [out.id]);
+    let order: Vec<_> = db.clips(vod).unwrap().iter().map(|c| c.id).collect();
+    assert_eq!(order, [open, out.id]);
+}
+
 /// A stretch of an edit dropped on its clip bar whose clip is off the bar
 /// (dragged out of the window and brought back, or cut) is that clip, put on
 /// the bar, as C on the stretch does (edits.rs `Db::put`: "on its clip bar

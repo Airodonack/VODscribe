@@ -586,6 +586,46 @@ fn a_stretch_dragged_out_and_back_onto_the_edit_s_clip_bar_stays_there() {
     assert_eq!(app.made(out).status, ClipStatus::Ready, "redone with no file");
 }
 
+/// Stretches of a clip open in the editor dragged out of the window are made
+/// as an edit's are, each with its file, off the clip bar the clip is on (a
+/// VOD's or an edit's: it has none of its own), and leave nothing to undo.
+/// One kept (let go on an app that takes finished files only) is put on that
+/// bar, as a change its undo takes back (core edits.rs `Db::bar_for`: "its
+/// stretches' go on that one"; CHANGELOG.md, 0.7.5: "An open clip's stretches
+/// drag out.").
+#[test]
+fn a_clip_s_stretches_dragged_out_are_made_off_the_clip_bar_it_is_on() {
+    let app = TestApp::new();
+    let vod = app.add_video_file("Day 3.mp4", 60.0).id;
+    let edit = app.edit_of(&[(vod, 0.0, 30.0)]);
+    let of_vod = app.add_clip(vod, "0:10", "0:20").unwrap().id;
+    let args = json!({ "editId": edit, "from": 5.0, "to": 15.0 });
+    let of_edit = app.invoke("add_edit_clip", args).unwrap()["id"].as_i64().unwrap();
+    let shown = |bar: &Value| -> Vec<i64> {
+        let clips = if bar["kind"] == "vod" { app.clips(vod) } else { self::bar(&app, edit) };
+        clips.iter().filter(|c| c.shown).map(|c| c.id).collect()
+    };
+    let undone =
+        |view: &Value| app.invoke("undo", json!({ "view": view })).unwrap()["label"].as_str().map(String::from);
+    for (clip, bar) in [(of_vod, json!({ "kind": "vod", "id": vod })), (of_edit, json!({ "kind": "edit", "id": edit }))]
+    {
+        app.made(clip);
+        let before = shown(&bar);
+        let out = [dragged_out(&app, clip, 1.0, 3.0), dragged_out(&app, clip, 5.0, 8.5)];
+        for (id, length) in out.into_iter().zip([2.0, 3.5]) {
+            let made = app.made(id);
+            assert_eq!((made.status, made.shown), (ClipStatus::Ready, false), "{bar}: {:?}", made.error);
+            assert!(Path::new(made.file_path.as_deref().unwrap()).is_file(), "{bar}: no file");
+            assert_eq!(made.end - made.start, length, "{bar}");
+        }
+        assert_eq!(shown(&bar), before, "{bar}: on the bar");
+        app.invoke("keep_clip", json!({ "id": out[0] })).unwrap();
+        assert_eq!(shown(&bar), [before.clone(), vec![out[0]]].concat(), "{bar}");
+        assert_eq!(undone(&bar).as_deref(), Some("Clip added"), "{bar}");
+        assert_eq!(shown(&bar), before, "{bar}: still on the bar once undone");
+    }
+}
+
 /// A stretch dropped on the edit's clip bar whose clip couldn't be made for
 /// the drag is made again, as C on it makes it (clips.rs `make_edit_clips`:
 /// "gives that one, made again only if it failed, …, or it was made otherwise

@@ -368,14 +368,45 @@ test("stretches picked in a clip open in the editor are of the clip, not of the 
       { kind: "span", clip: 5, from: 6, to: 8 },
     ];
     assert.deepEqual(bulk.chosenPuts(), items, kind);
-    // Carried, they look and go as the clip's own; with no file, since a clip has no bar to make one on.
+    // Carried, they look and go as the clip's own.
     await bulk.carryChosen(box, 0, 0);
     const [carried] = fake.carried;
-    assert.deepEqual(
-      [carried.items, carried.stretches, carried.vodId, carried.files],
-      [items, [], undefined, undefined],
-    );
+    assert.deepEqual([carried.items, carried.stretches, carried.vodId], [items, [], undefined]);
     assert.deepEqual(carried.faces[0], { inEdit: true, start: 1, end: 3 });
+  }
+});
+
+// bulk.ts `chosenFiles`: "a stretch's made for the drag (not in the clip bar)"; `fileOf`: "it's asked of the app".
+// CHANGELOG 0.7.5: "An open clip's stretches drag out."
+test("stretches picked in a clip open in the editor go out of the window as a file each, made of the clip", async () => {
+  for (const kind of /** @type {const} */ (["vod", "edit"])) {
+    fresh();
+    fake.direct.length = 0;
+    fake.clips.doc = { kind, id: 1 };
+    fake.cuts.doc = { kind: "edit", id: 5 };
+    fake.edits.openId = 5;
+    fake.edits.open = { id: 5, snippet_of: { kind, id: 1 } };
+    snippets.set([segment(6, 8), segment(1, 3)]);
+    await bulk.carryChosen(box, 0, 0);
+    const files = await fake.carried[0].files();
+    assert.deepEqual(
+      files.map((/** @type {{ id: number, shown: boolean }} */ f) => [f.id, f.shown]),
+      [
+        [4006, false],
+        [4001, false],
+      ],
+      kind,
+    );
+    // Of the clip's own timeline, in the order picked, and not through the clip bar showing (its VOD's or edit's).
+    assert.deepEqual(
+      fake.direct,
+      [
+        ["edit", 5, 6, 8, false],
+        ["edit", 5, 1, 3, false],
+      ],
+      kind,
+    );
+    assert.deepEqual(fake.pulls, [], kind);
   }
 });
 
@@ -838,7 +869,7 @@ test("on an edit a stretch's file is made on its clip bar's account, not shown t
   assert.deepEqual(files, [{ id: 2005, shown: false }]);
 });
 
-// bulk.ts `fileOf`: "Its clip bar gone from the page (an edit opened under the carry), it's asked of the app".
+// bulk.ts `fileOf`: "Where the clip bar on the page isn't `doc`'s, it's asked of the app".
 test("with another document opened under the carry, the files are still of what they were picked in", async () => {
   for (const [doc, id] of /** @type {[Doc, number][]} */ ([
     [{ kind: "vod", id: 1 }, 3005],

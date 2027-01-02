@@ -315,7 +315,8 @@
     const picked = what === "clip" ? cuts.selection : null;
     const range = picked ?? stretchNow;
     const unit = unitNow;
-    if (!range || !unit || snippet) return null;
+    // (A clip open here has no Clip to drag: C makes none of it.)
+    if (!range || !unit || (snippet && what === "clip")) return null;
     return (x: number, y: number) => {
       const box = from?.() ?? rectOf(range.start, range.end) ?? host?.getBoundingClientRect();
       if (!box) return;
@@ -796,7 +797,7 @@
       if (!piece || !band) return;
       // Its VOD out of the library, it goes as a stretch of this edit.
       if (!vod) {
-        if (!snippet) void carrySnippets([{ kind: "segment", start: band.start, end: band.end }], from, x, y, home);
+        void carrySnippets([{ kind: "segment", start: band.start, end: band.end }], from, x, y, home);
         return;
       }
       const { start, end } = piece;

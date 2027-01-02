@@ -121,9 +121,10 @@ const chosenSaid = (items: Snippet[]) =>
     [chosenClips(items).length, "clip", "clips"],
   ]);
 
-/** A clip of stretch `start`..`end` of `doc`, only for a drag. Its clip bar
- *  gone from the page (an edit opened under the carry), it's asked of the
- *  app: the store would make it of what's open now. */
+/** A clip of stretch `start`..`end` of `doc`, only for a drag. Where the
+ *  clip bar on the page isn't `doc`'s, it's asked of the app, since the store
+ *  would make it of that bar's VOD or edit: an edit opened under the carry,
+ *  or a clip open in the editor, which has no bar of its own. */
 async function fileOf(doc: Doc, start: number, end: number): Promise<Clip | null> {
   if (clips.doc && docKey(clips.doc) === docKey(doc))
     return doc.kind === "edit" ? clips.make(start, end, false) : pullStretch(start, end, false);
@@ -182,14 +183,12 @@ export function carrySnippets(list: Snippet[], from: DOMRect, x: number, y: numb
   const faces = list.slice(0, 3).flatMap((i) => faceOf(i) ?? []);
   // One alone is said as a stretch carried by itself is; several, by how many.
   const one = items.length === 1 && faces[0];
-  // A clip open in the editor has no clip bar to make its stretches' files on.
-  const inClip = doc.kind === "edit" && edits.open?.id === doc.id && edits.open.snippet_of !== null;
   return carrySet({
     items,
     label: one ? stretchSaid(one.start, one.end ?? one.start) : chosenSaid(list),
     faces,
     stretches: doc.kind === "vod" ? chosenSegments(list).map((s) => ({ start: s.start, end: s.end })) : [],
-    files: inClip ? undefined : () => chosenFiles(list, doc),
+    files: () => chosenFiles(list, doc),
     // Made as the carry begins where the footage is here: a VOD playing from
     // a file here, an edit whose pieces all do. A site's is downloaded only
     // once the carry leaves the window, not for one dropped inside it.

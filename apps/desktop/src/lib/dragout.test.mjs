@@ -232,6 +232,8 @@ const fake = {
   },
   edits: {
     openId: null,
+    /** The edit open, as far as a drag looks at it. @type {{ id: number, snippet_of: object | null } | undefined} */
+    open: undefined,
     dropTarget: null,
     inserting: null,
     /** @param {unknown[]} a */
@@ -1553,6 +1555,27 @@ test("a piece's clip refused by such an app is said to be in its VOD's clip bar"
     }
   });
 });
+
+/** dragout.ts `finishedOnly`: "a clip open in the editor has no clip bar under it": what's kept of
+ *  its stretches is on the bar the clip is on, and that's what's named. */
+test("an open clip's stretches refused by such an app are said to be in the clip bar the clip is on", () =>
+  inEditFour(async (items) => {
+    fake.edits.open = { id: 4, snippet_of: { kind: "vod", id: 1 } };
+    try {
+      const done = carriedSet(true, async () => pair(), true, items);
+      move(120, 120);
+      move(0, 300);
+      await tick();
+      fake.ended({ delivered: false, failed: null, finished_only: true, receiver: "Kdenlive" });
+      await done;
+      assert.deepEqual(fake.toasts, [
+        "Kdenlive takes finished files only. The clips are being made; drag them from the clip bar this clip is on when they're ready.",
+      ]);
+      assert.deepEqual(fake.kept, [3, 4]);
+    } finally {
+      fake.edits.open = undefined;
+    }
+  }));
 
 /** Several clips refused by such an app are said as they (dragout.ts `finishedOnly`). */
 test("several clips refused by such an app are said as they", () => {

@@ -1563,11 +1563,19 @@ fn make_edit_clips(app: &AppHandle, edit_id: i64, ranges: Vec<(f64, f64)>, shown
     let state = app.state::<AppState>();
     let now = Settings::load(&state.paths.settings()).clip_encoding();
     let db = state.db.lock().unwrap();
-    let doc = Doc::Edit(edit_id);
+    let doc = stretch_doc(&db, edit_id);
     let (made, queued) = make_edit_clips_in(&db, &state.history, edit_id, ranges, shown, now).map_err(err)?;
     history::changed(app, &db, doc);
     state.clips.queue_given(&db, &made, queued, shown);
     Ok(made)
+}
+
+/// The history a clip made of a stretch of edit `edit_id` goes in: the
+/// edit's, whose clip bar it's on; of a clip that's on a clip bar, that bar's
+/// (core edits.rs `Db::bar_for`).
+fn stretch_doc(db: &Db, edit_id: i64) -> Doc {
+    let on_a_bar = db.clip(edit_id).ok().flatten().filter(|clip| clip.bar.is_some());
+    on_a_bar.map_or(Doc::Edit(edit_id), |clip| bar_doc(&clip))
 }
 
 /// What `make_edit_clips` does in the library, recorded in `history`: the
@@ -1581,7 +1589,7 @@ fn make_edit_clips_in(
     now: ClipEncoding,
 ) -> Result<(Vec<Clip>, Vec<i64>)> {
     let label = if ranges.len() == 1 { "Clip added" } else { "Clips added" };
-    history.change(db, Doc::Edit(edit_id), label, |db| {
+    history.change(db, stretch_doc(db, edit_id), label, |db| {
         let (mut made, mut queued) = (Vec::new(), Vec::new());
         for (from, to) in ranges {
             let title = db.span_title(edit_id, from, to)?;

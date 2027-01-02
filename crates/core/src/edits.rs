@@ -1643,6 +1643,7 @@ impl Db {
     /// the edit's chapters and highlights in it, copied.
     /// A clip there already of exactly that stretch is given instead (C
     /// pressed twice), put on the bar if `shown` and it was only dragged out.
+    /// Of a clip that's on a clip bar, the bar is that one (`bar_for`).
     pub fn add_edit_clip(&self, edit: i64, from: f64, to: f64, title: &str, shown: bool) -> Result<crate::db::Clip> {
         self.check_edit_span(edit, from, to)?;
         let pieces = self.edit_pieces(edit)?;
@@ -1650,6 +1651,7 @@ impl Db {
         if parts.is_empty() {
             bail!("Nothing of the edit plays there.");
         }
+        let bar = self.bar_for(edit)?;
         if let Some(clip) = self.bar_clip_of(edit, &parts)? {
             if shown && !clip.shown {
                 self.show_clip(clip.id)?;
@@ -1658,7 +1660,7 @@ impl Db {
         }
         let inside = self.marks_inside(edit, &pieces, from, to)?;
         let add = |db: &Db| {
-            let id = db.new_clip(title, Place::Bar(edit))?;
+            let id = db.new_clip(title, Place::Bar(bar))?;
             db.conn.execute("UPDATE clips SET shown = ?2 WHERE id = ?1", params![id, shown])?;
             for (i, p) in parts.iter().enumerate() {
                 let range = (Flicks::from_seconds(p.start), Flicks::from_seconds(p.end));
@@ -1670,8 +1672,18 @@ impl Db {
             }
             Ok(id)
         };
-        let id = if shown { self.change(edit, None, add)? } else { self.atomically(add)? };
+        let id = if shown { self.change(bar, None, add)? } else { self.atomically(add)? };
         Ok(self.clip(id)?.expect("just inserted"))
+    }
+
+    /// The clip bar that a clip made of a stretch of `edit` goes on: the
+    /// edit's own. A clip that's on a clip bar has none of its own (open in
+    /// the editor, it has a way back to the bar it's on and no bar under it),
+    /// so its stretches' go on that one, a VOD's or an edit's.
+    pub(crate) fn bar_for(&self, edit: i64) -> Result<i64> {
+        let sql = "SELECT bar_of FROM clips WHERE id = ?1";
+        let on: Option<i64> = self.conn.query_row(sql, [edit], |r| r.get(0)).optional()?.flatten();
+        Ok(on.unwrap_or(edit))
     }
 
     /// Clip `clip`'s chapters and highlights (of `pieces`, its pieces) whose
@@ -1704,8 +1716,11 @@ impl Db {
     /// editor changed after it (a piece added), as the page finds it
     /// (clips.svelte.ts `find`). The app gives it (C on its stretch), as
     /// `edit_clip_of` for an edit. Not one deleted (`hold_clip`).
+    /// Nor one only dragged out that plays more than it's listed at (several
+    /// stretches of a clip open in the editor, `add_edit_clip`): nobody's
+    /// changed that one, it was made of more.
     pub fn vod_clip_of(&self, vod_id: i64, start: f64, end: f64) -> Result<Option<crate::db::Clip>> {
-        Ok(self.vod_clips_at(vod_id, start, end)?.into_iter().next())
+        Ok(self.vod_clips_at(vod_id, start, end)?.into_iter().find(|c| c.shown || c.plain))
     }
 
     /// The clip on VOD `vod_id`'s clip bar (in it, or only dragged out) that
@@ -1737,16 +1752,20 @@ impl Db {
         Ok(clips.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// The clip on edit `edit`'s clip bar that plays just what `parts` do: of
-    /// several (one pasted beside itself), one that's shown before one that
-    /// isn't (cut).
+    /// The clip on the clip bar of edit `edit`'s stretches (`bar_for`) that
+    /// plays just what `parts` of it do. A clip that's on that bar, asked
+    /// for all of itself, is that clip, whatever else there plays the same
+    /// (one pasted beside it, renamed since). Else of several (one pasted
+    /// beside itself), one that's shown before one that isn't (cut).
     fn bar_clip_of(&self, edit: i64, parts: &[StretchPiece]) -> Result<Option<crate::db::Clip>> {
         let near = |a: f64, b: f64| (a - b).abs() < 0.001;
         let same_spans = |a: &[(f64, f64)], b: &[(f64, f64)]| {
             a.len() == b.len() && a.iter().zip(b).all(|(x, y)| near(x.0, y.0) && near(x.1, y.1))
         };
         let mut hidden = None;
-        for clip in self.clips_to_give(edit)? {
+        let mut clips = self.clips_to_give(self.bar_for(edit)?)?;
+        clips.sort_by_key(|clip| clip.id != edit);
+        for clip in clips {
             let pieces = self.edit_pieces(clip.id)?;
             let same = pieces.len() == parts.len()
                 && pieces
@@ -1754,7 +1773,7 @@ impl Db {
                     .zip(parts)
                     .all(|(p, s)| p.vod_id == s.vod_id && same_spans(&p.spans(), &spans(s.start, s.end)));
             if same {
-                if clip.shown {
+                if clip.shown || clip.id == edit {
                     return Ok(Some(clip));
                 }
                 hidden = hidden.or(Some(clip));
@@ -1863,7 +1882,7 @@ impl Db {
                             let title = db.span_title(edit, *from, *to)?;
                             let id = db.add_edit_clip(edit, *from, *to, &title, true)?.id;
                             if had.is_some() {
-                                db.last_on_bar(edit, id)?;
+                                db.last_on_bar(db.bar_for(edit)?, id)?;
                             }
                             made.push(id);
                         }

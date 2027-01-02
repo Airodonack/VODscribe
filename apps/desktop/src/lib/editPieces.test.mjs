@@ -67,6 +67,8 @@ page.window = { addEventListener() {}, removeEventListener() {} };
 /** @typedef {{ id: number, vod_id: number, start: number, end: number, group: { id: number, title: string } | null }} Piece */
 /** The pieces of edit 1 as the app has them. @type {Piece[]} */
 let pieces = [];
+/** The clip bar the edit is on, when it's a clip open in the editor. @type {{ kind: string, id: number } | null} */
+let onBar = null;
 const edit = () => ({
   id: 1,
   title: "Best of",
@@ -77,7 +79,7 @@ const edit = () => ({
   length: pieces.reduce((sum, p) => sum + p.end - p.start, 0),
   vod_ids: [...new Set(pieces.map((p) => p.vod_id))].sort((a, b) => a - b),
   ranges: pieces.map(({ vod_id, start, end }) => ({ vod_id, start, end })),
-  snippet_of: null,
+  snippet_of: onBar,
 });
 const view = () => ({ edit: edit(), pieces: [...pieces] });
 /** What the page has asked the app for of the edit: [what, its arguments]. @type {[string, any][]} */
@@ -221,6 +223,27 @@ test("a piece whose VOD was removed is pulled off the timeline as a stretch of t
   );
   look.onpiece.carry(1, 50, 90, {});
   assert.deepEqual([carried[1].vod.id, carried[1].start, carried[1].end], [7, 1, 11], "one in the library, as before");
+});
+
+// Source: EditView.svelte `onpiece.carry` ("Its VOD out of the library, it goes as a stretch of this edit"):
+// of a clip open in the editor as of an edit.
+test("a piece whose VOD was removed is pulled out of an open clip as a stretch of it", async () => {
+  onBar = { kind: "vod", id: 7 };
+  // A clip on a bar is no row of the list, and news of it is the editor's only once it's open.
+  edits.list = [];
+  try {
+    const look = await opened([ten(1), ten(2, { vod_id: 9, start: 0 })]);
+    tell("edit", edit());
+    await settle();
+    assert.deepEqual(edits.open?.snippet_of, onBar);
+    look.onpiece.carry(2, 50, 90, {});
+    assert.deepEqual(
+      carried.map((c) => c.items),
+      [[{ kind: "span", clip: 1, from: 10, to: 20 }]],
+    );
+  } finally {
+    onBar = null;
+  }
 });
 
 // Source: edits.svelte.ts `#readMoved`.
