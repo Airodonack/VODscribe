@@ -17,6 +17,7 @@ import { openLink } from "./openLink";
 import { chaptersSaid, chaptersText, hasSitePlayer, siteName, watchUrl } from "./platform";
 import { REMOVE, removeVod } from "./removal.svelte";
 import { removeQuestion } from "./removeWords";
+import { copying, showing } from "./showing";
 import { onDisk } from "./stretches";
 import { toast } from "./toasts.svelte";
 
@@ -60,7 +61,8 @@ export const showVodFile = (vod: Vod) => api.showFile(vod.id).catch((e) => toast
 export const hasVideo = (edit: Edit) => !!edit.file_path && (edit.status === "ready" || edit.status === "error");
 
 /** Shows edit `edit`'s rendered video in its folder. */
-export const showEditFile = (edit: Edit) => api.showEdit(edit.id).catch((e) => (edits.error = String(e)));
+export const showEditFile = (edit: Edit) =>
+  showing(edit.id, () => api.showEdit(edit.id)).catch((e) => (edits.error = String(e)));
 
 /** Copies a link to VOD `vod` on its site, at `at` seconds where its links can say one. */
 export async function copyVodLink(vod: Vod, at = 0): Promise<boolean> {
@@ -145,7 +147,12 @@ export function actionsFor(target: Target, hooks: Hooks = {}): Action[] {
   } else {
     const { edit } = target;
     if (hasVideo(edit))
-      out.push({ id: "folder", label: "Show in folder", icon: "folder", run: () => showEditFile(edit) });
+      out.push({
+        id: "folder",
+        label: copying(edit.id) ? "Copying…" : "Show in folder",
+        icon: "folder",
+        run: () => showEditFile(edit),
+      });
     if (hooks.addToEdit) out.push({ id: "add", label: "Add to edit…", icon: "plus", run: hooks.addToEdit });
     out.push({
       id: "remove",

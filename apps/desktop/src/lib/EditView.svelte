@@ -47,6 +47,7 @@
   import { carryChosen, carrySnippets, chosenClips, chosenSegments, clipSegments, onSelected } from "./bulk";
   import { count, snippets } from "./selection.svelte";
   import { legendBindings } from "./copyPaste";
+  import { copying } from "./showing";
 
   let {
     vods,
@@ -908,10 +909,16 @@
           class="out"
           use:pressToDrag={{ start: onOutDrag }}
           onclick={() => showEditFile(edit)}
+          aria-disabled={copying(edit.id)}
           title="Drag it into a video editor or a folder, or click to show it in its folder"
         >
-          <Icon name="film" size={14} />
-          {edit.current ? "Rendered" : "Rendered (changed since)"}
+          {#if copying(edit.id)}
+            <Spinner size={12} />
+            Copying…
+          {:else}
+            <Icon name="film" size={14} />
+            {edit.current ? "Rendered" : "Rendered (changed since)"}
+          {/if}
         </button>
       {/if}
       <!-- Making the video: after the link to it, so it stays put when that appears. -->

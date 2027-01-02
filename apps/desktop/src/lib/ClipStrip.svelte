@@ -44,6 +44,7 @@
   import { is, keyHint, labelOf } from "./keys.svelte";
   import { carryChosen, carrySnippets, chosenPuts } from "./bulk";
   import AddToEdit from "./AddToEdit.svelte";
+  import { copying } from "./showing";
   import { forPlayer } from "./playerKeys";
   import { background, dragBox, howOf, overlaps, snippets, type Snippet } from "./selection.svelte";
 
@@ -419,8 +420,17 @@
       <!-- One that couldn't be made again still has the file it had. -->
       {#if clip.status === "ready" || (clip.status === "error" && clip.file_path)}
         {@const show = clip.status === "ready" ? "Show in folder" : "Show the clip from before in its folder"}
-        <button class="act" onclick={() => clips.show(clip.id)} title={show} aria-label={show}>
-          <Icon name="folder" size={13} />
+        {@const slow = copying(clip.id)}
+        <!-- One button throughout, which keeps the focus. -->
+        <button
+          class="act"
+          class:slow
+          onclick={() => clips.show(clip.id)}
+          aria-disabled={slow}
+          title={slow ? undefined : show}
+          aria-label={slow ? undefined : show}
+        >
+          {#if slow}<Spinner size={11} /> Copying…{:else}<Icon name="folder" size={13} />{/if}
         </button>
       {/if}
       <button class="act" onclick={() => clips.remove(clip.id)} title="Delete clip" aria-label="Delete clip">
@@ -626,6 +636,14 @@
   .act:hover {
     background: var(--surface-3);
     color: var(--text);
+  }
+
+  /* It says so, as wide as its words. */
+  .act.slow {
+    width: auto;
+    padding: 0 6px;
+    gap: 4px;
+    font-size: 12px;
   }
 
   .bad {

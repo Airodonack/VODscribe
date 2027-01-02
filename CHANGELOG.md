@@ -13,6 +13,7 @@ Clips now resize by dragging their edges, whole VODs and edits drag out of the l
 - The timeline's thumbnail follows slow pointers. Zoomed in, it shows the exact frame under one that moves slowly, not only once it rests.
 - Clips resize by their edges. Drag an edge of a clip's pill, or of a clip in an edit's timeline, without opening it.
 - VODs and edits drag out together. Pick downloaded VODs, your own files and rendered edits in the library, or drag the open VOD by Show in folder.
+- Show in folder says it's copying. On an exFAT drive that takes minutes for a long edit, and nothing said so.
 - Edits open under a carried clip. Hold it still over an edit in the library, then drop it on the edit's timeline or clip bar.
 - The library scrolls while you drag. Hold clips, stretches or VODs near its top or bottom to reach another edit.
 - Search finds words said apart. Typing `eagle landed` finds "the eagle has landed" too, below the exact matches, and quotes still find only the phrase.

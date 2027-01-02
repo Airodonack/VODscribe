@@ -7,6 +7,7 @@
 import { SvelteMap } from "svelte/reactivity";
 import { api, docKey, events, type Clip, type Doc } from "./api";
 import { hideNote, noteHidden } from "./permission";
+import { showing } from "./showing";
 import { toast } from "./toasts.svelte";
 
 /** What a clip canceled from the list of jobs has for its error (src-tauri clips.rs). */
@@ -434,7 +435,7 @@ class Clips {
     this.hovered = null;
     return this.#run(api.deleteClip(id));
   };
-  show = (id: number) => this.#run(api.showClip(id));
+  show = (id: number) => this.#run(showing(id, () => api.showClip(id)));
 }
 
 export const clips = new Clips();

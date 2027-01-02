@@ -51,6 +51,7 @@ Object.assign(globalThis, { heard });
 const { render } = await import("svelte/server");
 const { default: EditRow } = await import("./EditRow.svelte");
 const { edits } = await import("./edits.svelte.ts");
+const { COPYING_AFTER, showing } = await import("./showing.ts");
 
 /** The rows of the edits listed, as text. */
 const rows = () =>
@@ -83,6 +84,24 @@ test("a rendered edit's row says it's changed since as the app sends news of it,
   assert.match(rows()[0], /1 piece · 0:10 · changed since rendered$/);
   heard.edit(rendered);
   assert.match(rows()[0], /1 piece · 0:10 · rendered$/);
+});
+
+// Source: src-tauri clips.rs `shown`: "Where the disk takes no hard link it's
+// a copy, which can take minutes for a long one".
+test("an edit's row says it's copying its video once that takes a while, and no more once it's shown", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  edits.start();
+  heard.edit({ ...RENDERED, id: 9, title: "Long" });
+  const row = () => rows().find((said) => said.includes("Long")) ?? "";
+  let shown = () => {};
+  const asked = showing(9, () => new Promise((resolve) => (shown = resolve)));
+  t.mock.timers.tick(COPYING_AFTER - 1);
+  assert.match(row(), /rendered$/, "said before it's slow");
+  t.mock.timers.tick(1);
+  assert.match(row(), /copying…$/);
+  shown();
+  await asked;
+  assert.match(row(), /rendered$/);
 });
 
 /** An edit as the app sends it, rendered. */

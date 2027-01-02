@@ -13,6 +13,7 @@
   import { latest } from "./latest";
   import { keyHint } from "./keys.svelte";
   import { formatTime } from "./platform";
+  import { copying } from "./showing";
   import Spinner from "./Spinner.svelte";
 
   let {
@@ -61,6 +62,7 @@
     if (edit.pieces === 0) return "Empty";
     const what = `${edit.pieces} piece${edit.pieces === 1 ? "" : "s"} · ${formatTime(edit.length)}`;
     if (edit.status === "cutting") return `${what} · rendering${progress ? ` ${Math.round(progress * 100)}%` : "…"}`;
+    if (copying(edit.id)) return `${what} · copying…`;
     if (edit.status === "error") return `${what} · couldn't render`;
     if (edit.status === "ready") return `${what} · ${edit.current ? "rendered" : "changed since rendered"}`;
     return what;
@@ -98,11 +100,16 @@
     <button
       class="row-act"
       onclick={() => showEditFile(edit)}
-      title={edit.status === "ready"
-        ? "Show the rendered video in its folder"
-        : "Show the video from before in its folder"}
-      aria-label="Show in folder"><Icon name="folder" size={15} /></button
+      aria-disabled={copying(edit.id)}
+      title={copying(edit.id)
+        ? "Copying…"
+        : edit.status === "ready"
+          ? "Show the rendered video in its folder"
+          : "Show the video from before in its folder"}
+      aria-label={copying(edit.id) ? "Copying…" : "Show in folder"}
     >
+      {#if copying(edit.id)}<Spinner size={12} />{:else}<Icon name="folder" size={15} />{/if}
+    </button>
   {/if}
   <button
     class="row-act"
